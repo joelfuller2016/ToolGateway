@@ -1,0 +1,284 @@
+@page "/setup"
+@rendermode InteractiveServer
+@using CliWrap.Buffered
+@inject InstructionService Instructions
+@inject OpenCliService OpenCli
+
+<PageTitle>ToolGateway - Setup</PageTitle>
+
+<div class="page-header">
+    <h1>Setup & Instructions</h1>
+    <button class="tg-btn sm" @onclick="RunPreflightChecksAsync" disabled="@_checkingPreflight">
+        @if (_checkingPreflight)
+        {
+            <span class="tg-spinner"></span>
+            <span>Checking...</span>
+        }
+        else
+        {
+            <span>Re-run Checks</span>
+        }
+    </button>
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error">@_error</div>
+}
+
+<!-- Pre-flight Checks -->
+<h2 style="font-size: 1.1rem; margin-bottom: 0.75rem;">Pre-flight Checks</h2>
+
+<div class="preflight-grid">
+    @foreach (var check in _preflightChecks)
+    {
+        <div class="preflight-item">
+            @if (check.Checking)
+            {
+                <span class="preflight-icon checking">
+                    <span class="tg-spinner"></span>
+                </span>
+            }
+            else
+            {
+                <span class="preflight-icon @(check.Passed ? "ok" : "fail")">
+                    @(check.Passed ? "OK" : "X")
+                </span>
+            }
+            <div>
+                <div>@check.Label</div>
+                @if (check.Detail is not null)
+                {
+                    <div style="font-size: 0.72rem; color: var(--tg-text-dim);">@check.Detail</div>
+                }
+            </div>
+        </div>
+    }
+</div>
+
+<!-- Instruction Tabs -->
+<h2 style="font-size: 1.1rem; margin-bottom: 0.75rem;">Documentation</h2>
+
+<div class="tg-tabs">
+    @foreach (var cat in _categories)
+    {
+        <button class="tg-tab @(_activeCategory == cat ? "active" : "")"
+                @onclick="() => SetActiveCategory(cat)">
+            @cat
+        </button>
+    }
+</div>
+
+@if (_loading)
+{
+    <div class="tg-card">
+        <span class="tg-spinner"></span> Loading instructions...
+    </div>
+}
+else
+{
+    var activeInstructions = _allInstructions
+        .Where(i => i.Category == _activeCategory)
+        .OrderBy(i => i.Order)
+        .ToList();
+
+    @if (activeInstructions.Count == 0)
+    {
+        <div class="tg-card text-dim">No instructions available for this category.</div>
+    }
+    else
+    {
+        @foreach (var instruction in activeInstructions)
+        {
+            <div class="instruction-block">
+                <h4>@instruction.Title</h4>
+                <div class="instruction-content">@instruction.Content</div>
+            </div>
+        }
+    }
+}
+
+@code {
+    private List<PreflightCheck> _preflightChecks = new();
+    private IReadOnlyList<PluginInstruction> _allInstructions = [];
+    private InstructionCategory _activeCategory = InstructionCategory.Setup;
+    private InstructionCategory[] _categories = Enum.GetValues<InstructionCategory>();
+    private bool _loading = true;
+    private bool _checkingPreflight;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        InitializePreflightChecks();
+        await Task.WhenAll(
+            RunPreflightChecksAsync(),
+            LoadInstructionsAsync());
+    }
+
+    private void InitializePreflightChecks()
+    {
+        _preflightChecks = new List<PreflightCheck>
+        {
+            new("Node.js Installed", "node") { Checking = true },
+            new("npm Installed", "npm") { Checking = true },
+            new("OpenCLI Installed", "opencli") { Checking = true },
+            new("Daemon Running", "daemon") { Checking = true },
+            new("Extension Connected", "extension") { Checking = true },
+        };
+    }
+
+    private async Task LoadInstructionsAsync()
+    {
+        _loading = true;
+        StateHasChanged();
+
+        try
+        {
+            await Task.Yield();
+            _allInstructions = Instructions.GetAllInstructions();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load instructions: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task RunPreflightChecksAsync()
+    {
+        _checkingPreflight = true;
+
+        // Reset all checks to "checking" state
+        foreach (var check in _preflightChecks)
+        {
+            check.Checking = true;
+            check.Passed = false;
+            check.Detail = null;
+        }
+        StateHasChanged();
+
+        // Node.js check
+        await RunCommandCheckAsync("node", "node --version", "--version");
+
+        // npm check
+        await RunCommandCheckAsync("npm", "npm --version", "--version");
+
+        // OpenCLI check
+        await RunCommandCheckAsync("opencli", "opencli --version", "--version");
+
+        // Daemon check
+        await RunDaemonCheckAsync();
+
+        // Extension check (depends on daemon result)
+        await RunExtensionCheckAsync();
+
+        _checkingPreflight = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task RunCommandCheckAsync(string key, string command, string args)
+    {
+        var check = _preflightChecks.First(c => c.Key == key);
+
+        try
+        {
+            var result = await CliWrap.Cli.Wrap("cmd.exe")
+                .WithArguments(new[] { "/c", command })
+                .WithValidation(CliWrap.CommandResultValidation.None)
+                .ExecuteBufferedAsync(CancellationToken.None);
+
+            if (result.ExitCode == 0)
+            {
+                check.Passed = true;
+                check.Detail = result.StandardOutput.Trim();
+            }
+            else
+            {
+                check.Passed = false;
+                check.Detail = "Not found or returned error";
+            }
+        }
+        catch
+        {
+            check.Passed = false;
+            check.Detail = "Not found on PATH";
+        }
+        finally
+        {
+            check.Checking = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task RunDaemonCheckAsync()
+    {
+        var check = _preflightChecks.First(c => c.Key == "daemon");
+
+        try
+        {
+            var status = await OpenCli.GetStatusAsync(CancellationToken.None);
+            check.Passed = status.IsRunning;
+            check.Detail = status.IsRunning
+                ? $"Running on port {status.Port} (PID: {status.ProcessId})"
+                : "Daemon is not running";
+        }
+        catch (Exception ex)
+        {
+            check.Passed = false;
+            check.Detail = $"Check failed: {ex.Message}";
+        }
+        finally
+        {
+            check.Checking = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task RunExtensionCheckAsync()
+    {
+        var check = _preflightChecks.First(c => c.Key == "extension");
+
+        try
+        {
+            var status = await OpenCli.GetStatusAsync(CancellationToken.None);
+            check.Passed = status.ExtensionConnected;
+            check.Detail = status.ExtensionConnected
+                ? "Chrome extension connected via WebSocket"
+                : "Extension not connected";
+        }
+        catch (Exception ex)
+        {
+            check.Passed = false;
+            check.Detail = $"Check failed: {ex.Message}";
+        }
+        finally
+        {
+            check.Checking = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void SetActiveCategory(InstructionCategory category)
+    {
+        _activeCategory = category;
+    }
+
+    private class PreflightCheck
+    {
+        public string Label { get; set; }
+        public string Key { get; set; }
+        public bool Passed { get; set; }
+        public bool Checking { get; set; }
+        public string? Detail { get; set; }
+
+        public PreflightCheck(string label, string key)
+        {
+            Label = label;
+            Key = key;
+        }
+    }
+}

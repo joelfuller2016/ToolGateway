@@ -1,0 +1,199 @@
+@page "/logs"
+@rendermode InteractiveServer
+@implements IDisposable
+@inject OpenCliService OpenCli
+
+<PageTitle>ToolGateway - Logs</PageTitle>
+
+<div class="page-header">
+    <h1>Log Viewer</h1>
+    <div style="display: flex; align-items: center; gap: 0.75rem;">
+        @if (_autoRefresh)
+        {
+            <span class="text-dim" style="font-size: 0.78rem;">Auto-refresh: 5s</span>
+        }
+        <button class="tg-btn sm" @onclick="ToggleAutoRefresh">
+            @(_autoRefresh ? "Pause" : "Resume")
+        </button>
+        <button class="tg-btn sm" @onclick="RefreshLogsAsync" disabled="@_refreshing">
+            @if (_refreshing)
+            {
+                <span class="tg-spinner"></span>
+            }
+            else
+            {
+                <span>Refresh</span>
+            }
+        </button>
+        <button class="tg-btn sm danger" @onclick="ClearLogs">
+            Clear
+        </button>
+    </div>
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error">@_error</div>
+}
+
+<!-- Filter toolbar -->
+<div class="log-toolbar">
+    <span class="text-dim" style="font-size: 0.82rem;">Filter:</span>
+    <div class="log-filter">
+        <input type="checkbox" id="filter-info" @bind="_showInfo" />
+        <label for="filter-info">Info</label>
+    </div>
+    <div class="log-filter">
+        <input type="checkbox" id="filter-warn" @bind="_showWarn" />
+        <label for="filter-warn" style="color: var(--tg-warning);">Warn</label>
+    </div>
+    <div class="log-filter">
+        <input type="checkbox" id="filter-error" @bind="_showError" />
+        <label for="filter-error" style="color: var(--tg-error);">Error</label>
+    </div>
+    <span class="text-dim" style="font-size: 0.78rem; margin-left: auto;">
+        @_filteredLines.Count line(s) shown
+    </span>
+</div>
+
+<!-- Log output -->
+<div class="log-viewer" @ref="_logContainer">
+    @if (_loading)
+    {
+        <span class="tg-spinner"></span> <text>Fetching logs...</text>
+    }
+    else if (_filteredLines.Count == 0)
+    {
+        <span class="text-dim">No log entries match the current filter.</span>
+    }
+    else
+    {
+        @foreach (var line in _filteredLines)
+        {
+            <div class="log-line @line.Level">@line.Text</div>
+        }
+    }
+</div>
+
+@code {
+    private List<LogLine> _allLines = new();
+    private List<LogLine> _filteredLines = new();
+    private bool _showInfo = true;
+    private bool _showWarn = true;
+    private bool _showError = true;
+    private bool _autoRefresh = true;
+    private bool _loading = true;
+    private bool _refreshing;
+    private string? _error;
+    private Timer? _timer;
+    private ElementReference _logContainer;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RefreshLogsAsync();
+        StartAutoRefresh();
+    }
+
+    private void StartAutoRefresh()
+    {
+        _timer?.Dispose();
+        if (_autoRefresh)
+        {
+            _timer = new Timer(async _ =>
+            {
+                await RefreshLogsAsync();
+                await InvokeAsync(StateHasChanged);
+            }, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+        }
+    }
+
+    private void ToggleAutoRefresh()
+    {
+        _autoRefresh = !_autoRefresh;
+        if (_autoRefresh)
+        {
+            StartAutoRefresh();
+        }
+        else
+        {
+            _timer?.Dispose();
+            _timer = null;
+        }
+    }
+
+    private async Task RefreshLogsAsync()
+    {
+        _refreshing = true;
+        _error = null;
+
+        try
+        {
+            var rawLogs = await OpenCli.GetLogsAsync(CancellationToken.None);
+            ParseLogs(rawLogs);
+            ApplyFilter();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to fetch logs: {ex.Message}";
+        }
+        finally
+        {
+            _refreshing = false;
+            _loading = false;
+        }
+    }
+
+    private void ParseLogs(string rawLogs)
+    {
+        _allLines.Clear();
+
+        if (string.IsNullOrWhiteSpace(rawLogs))
+            return;
+
+        var lines = rawLogs.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+        foreach (var line in lines)
+        {
+            var trimmed = line.TrimEnd('\r');
+            var level = ClassifyLogLevel(trimmed);
+            _allLines.Add(new LogLine(trimmed, level));
+        }
+    }
+
+    private static string ClassifyLogLevel(string line)
+    {
+        var upper = line.ToUpperInvariant();
+
+        if (upper.Contains("ERROR") || upper.Contains("ERR") ||
+            upper.Contains("FATAL") || upper.Contains("CRIT"))
+            return "error";
+
+        if (upper.Contains("WARN") || upper.Contains("WRN"))
+            return "warn";
+
+        return "info";
+    }
+
+    private void ApplyFilter()
+    {
+        _filteredLines = _allLines.Where(line =>
+            (line.Level == "info" && _showInfo) ||
+            (line.Level == "warn" && _showWarn) ||
+            (line.Level == "error" && _showError))
+            .ToList();
+    }
+
+    private void ClearLogs()
+    {
+        _allLines.Clear();
+        _filteredLines.Clear();
+        _error = null;
+    }
+
+    public void Dispose()
+    {
+        _timer?.Dispose();
+    }
+
+    private record LogLine(string Text, string Level);
+}

@@ -1,0 +1,7 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ToolGateway.Contracts/ToolGateway.Contracts.csproj" />
+    <Project Path="src/ToolGateway.Host/ToolGateway.Host.csproj" />
+    <Project Path="src/ToolGateway.Plugins.OpenCli/ToolGateway.Plugins.OpenCli.csproj" />
+  </Folder>
+</Solution>

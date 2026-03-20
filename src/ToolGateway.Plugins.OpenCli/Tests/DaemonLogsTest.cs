@@ -1,0 +1,56 @@
+using System.Diagnostics;
+using Microsoft.Extensions.Options;
+using ToolGateway.Contracts;
+using ToolGateway.Contracts.Models;
+
+namespace ToolGateway.Plugins.OpenCli.Tests;
+
+/// <summary>
+/// Verifies that the daemon /logs endpoint returns a valid response.
+/// </summary>
+public sealed class DaemonLogsTest : IPluginTest<OpenCliPlugin>
+{
+    private readonly OpenCliConfig _config;
+
+    public DaemonLogsTest(IOptions<OpenCliConfig> config)
+    {
+        _config = config.Value;
+    }
+
+    public string TestName => "daemon-logs";
+    public string Description => "Verifies GET /logs on the daemon returns a valid response";
+    public TestCategory Category => TestCategory.Integration;
+    public string PluginName => "opencli";
+
+    public async Task<TestResult> RunAsync(CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            using var httpClient = new HttpClient
+            {
+                BaseAddress = new Uri($"http://localhost:{_config.DaemonPort}"),
+                Timeout = TimeSpan.FromSeconds(5)
+            };
+
+            var response = await httpClient.GetAsync("/logs", ct);
+            sw.Stop();
+
+            if (response.IsSuccessStatusCode)
+            {
+                var body = await response.Content.ReadAsStringAsync(ct);
+                return new TestResult(true, TestName, PluginName, Category,
+                    $"Daemon /logs returned {body.Length} characters", sw.Elapsed, null);
+            }
+
+            return new TestResult(false, TestName, PluginName, Category,
+                $"Daemon /logs returned status {response.StatusCode}", sw.Elapsed, null);
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            return new TestResult(false, TestName, PluginName, Category,
+                $"Daemon logs check failed: {ex.Message}", sw.Elapsed, ex);
+        }
+    }
+}

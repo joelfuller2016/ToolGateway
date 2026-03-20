@@ -1,0 +1,152 @@
+@page "/"
+@rendermode InteractiveServer
+@inject IPluginManager PluginManager
+@inject ITestDiscoveryService TestDiscovery
+
+<PageTitle>ToolGateway - Dashboard</PageTitle>
+
+<div class="page-header">
+    <h1>Dashboard</h1>
+    @if (_systemHealthy.HasValue)
+    {
+        <span class="status-badge @(_systemHealthy.Value ? "ready" : "error")">
+            @(_systemHealthy.Value ? "System Healthy" : "System Unhealthy")
+        </span>
+    }
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error">@_error</div>
+}
+
+@if (_loading)
+{
+    <div class="tg-card">
+        <span class="tg-spinner"></span> Loading system status...
+    </div>
+}
+else
+{
+    <!-- Quick Stats -->
+    <div class="tg-stat-grid">
+        <div class="tg-stat">
+            <div class="stat-value text-success">@_plugins.Count</div>
+            <div class="stat-label">Plugins Registered</div>
+        </div>
+        <div class="tg-stat">
+            <div class="stat-value" style="color: var(--tg-success);">@_readyCount</div>
+            <div class="stat-label">Plugins Ready</div>
+        </div>
+        <div class="tg-stat">
+            <div class="stat-value" style="color: var(--tg-warning);">@_totalTests</div>
+            <div class="stat-label">Tests Discovered</div>
+        </div>
+        <div class="tg-stat">
+            <div class="stat-value text-dim">@_lastRefresh.ToString("HH:mm:ss")</div>
+            <div class="stat-label">Last Refresh</div>
+        </div>
+    </div>
+
+    <!-- Plugin Cards -->
+    <h2 style="font-size: 1.15rem; margin-bottom: 1rem;">Registered Plugins</h2>
+
+    @if (_plugins.Count == 0)
+    {
+        <div class="tg-card text-dim">No plugins registered.</div>
+    }
+    else
+    {
+        <div class="tg-plugin-grid">
+            @foreach (var plugin in _plugins)
+            {
+                var status = _statuses.GetValueOrDefault(plugin.Name, PluginStatus.Unloaded);
+                var statusClass = status.ToString().ToLowerInvariant();
+
+                <div class="tg-card">
+                    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75rem;">
+                        <h3 style="font-size: 1.05rem; margin: 0;">@plugin.DisplayName</h3>
+                        <span class="status-badge @statusClass">
+                            <span class="status-dot @statusClass"></span>
+                            @status
+                        </span>
+                    </div>
+                    <p style="font-size: 0.85rem; color: var(--tg-text-dim); margin-bottom: 0.75rem;">
+                        @plugin.Description
+                    </p>
+                    <div style="display: flex; align-items: center; justify-content: space-between; font-size: 0.78rem;">
+                        <span class="text-dim">v@(plugin.Version)</span>
+                        @if (plugin.Author is not null)
+                        {
+                            <span class="text-dim">by @plugin.Author</span>
+                        }
+                    </div>
+                    @if (plugin.Tags.Count > 0)
+                    {
+                        <div style="margin-top: 0.6rem;">
+                            @foreach (var tag in plugin.Tags)
+                            {
+                                <span class="tg-tag">@tag</span>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    }
+}
+
+@code {
+    private IReadOnlyList<PluginMetadata> _plugins = [];
+    private Dictionary<string, PluginStatus> _statuses = new();
+    private int _totalTests;
+    private int _readyCount;
+    private bool _loading = true;
+    private bool? _systemHealthy;
+    private string? _error;
+    private DateTime _lastRefresh;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadDashboardAsync();
+    }
+
+    private async Task LoadDashboardAsync()
+    {
+        _loading = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            await Task.Yield(); // Allow UI to render loading state
+
+            _plugins = PluginManager.GetRegisteredPlugins();
+            _statuses = _plugins.ToDictionary(
+                p => p.Name,
+                p => PluginManager.GetPluginStatus(p.Name));
+
+            _readyCount = _statuses.Values.Count(s => s == PluginStatus.Ready);
+
+            var testGroups = TestDiscovery.DiscoverTests();
+            _totalTests = testGroups.Values
+                .SelectMany(g => g.TestsByCategory.Values)
+                .Sum(tests => tests.Count);
+
+            _systemHealthy = _plugins.Count > 0 &&
+                             _statuses.Values.All(s => s is PluginStatus.Ready or PluginStatus.Disabled);
+
+            _lastRefresh = DateTime.Now;
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load dashboard: {ex.Message}";
+            _systemHealthy = false;
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+}

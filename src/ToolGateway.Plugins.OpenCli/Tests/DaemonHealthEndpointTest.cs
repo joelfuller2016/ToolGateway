@@ -1,0 +1,65 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Microsoft.Extensions.Options;
+using ToolGateway.Contracts;
+using ToolGateway.Contracts.Models;
+
+namespace ToolGateway.Plugins.OpenCli.Tests;
+
+/// <summary>
+/// Verifies that the daemon /status endpoint returns valid JSON.
+/// </summary>
+public sealed class DaemonHealthEndpointTest : IPluginTest<OpenCliPlugin>
+{
+    private readonly OpenCliConfig _config;
+
+    public DaemonHealthEndpointTest(IOptions<OpenCliConfig> config)
+    {
+        _config = config.Value;
+    }
+
+    public string TestName => "daemon-health-endpoint";
+    public string Description => "Verifies GET /status returns valid JSON with expected fields";
+    public TestCategory Category => TestCategory.Integration;
+    public string PluginName => "opencli";
+
+    public async Task<TestResult> RunAsync(CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            using var httpClient = new HttpClient
+            {
+                BaseAddress = new Uri($"http://localhost:{_config.DaemonPort}"),
+                Timeout = TimeSpan.FromSeconds(5)
+            };
+
+            var response = await httpClient.GetAsync("/status", ct);
+            response.EnsureSuccessStatusCode();
+
+            var body = await response.Content.ReadAsStringAsync(ct);
+            var doc = JsonDocument.Parse(body);
+            sw.Stop();
+
+            // Validate expected fields exist
+            var root = doc.RootElement;
+            var hasExpectedFields = root.TryGetProperty("extensionConnected", out _)
+                || root.TryGetProperty("pendingCommands", out _);
+
+            if (hasExpectedFields)
+            {
+                return new TestResult(true, TestName, PluginName, Category,
+                    "Daemon /status returns valid JSON with expected fields", sw.Elapsed, null);
+            }
+
+            return new TestResult(false, TestName, PluginName, Category,
+                "Daemon /status JSON is missing expected fields", sw.Elapsed, null);
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            return new TestResult(false, TestName, PluginName, Category,
+                $"Daemon health endpoint check failed: {ex.Message}", sw.Elapsed, ex);
+        }
+    }
+}

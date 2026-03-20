@@ -1,0 +1,213 @@
+@page "/plugins"
+@rendermode InteractiveServer
+@inject IPluginManager PluginManager
+@inject GitUpdateService GitUpdate
+
+<PageTitle>ToolGateway - Plugins</PageTitle>
+
+<div class="page-header">
+    <h1>Plugin Management</h1>
+    <span class="text-dim" style="font-size: 0.85rem;">@_plugins.Count plugin(s) registered</span>
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error">@_error</div>
+}
+
+@if (_loading)
+{
+    <div class="tg-card">
+        <span class="tg-spinner"></span> Loading plugins...
+    </div>
+}
+else if (_plugins.Count == 0)
+{
+    <div class="tg-card text-dim">No plugins registered.</div>
+}
+else
+{
+    @foreach (var plugin in _plugins)
+    {
+        var status = PluginManager.GetPluginStatus(plugin.Name);
+        var statusClass = status.ToString().ToLowerInvariant();
+        var isUpdating = _updatingPlugins.Contains(plugin.Name);
+        var updateResult = _updateResults.GetValueOrDefault(plugin.Name);
+
+        <div class="tg-card" style="margin-bottom: 1.25rem;">
+            <!-- Header row -->
+            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75rem;">
+                <div style="display: flex; align-items: center; gap: 0.75rem;">
+                    <h3 style="font-size: 1.1rem; margin: 0;">@plugin.DisplayName</h3>
+                    <span class="status-badge @statusClass">
+                        <span class="status-dot @statusClass"></span>
+                        @status
+                    </span>
+                </div>
+                <span class="text-dim" style="font-size: 0.78rem;">v@(plugin.Version)</span>
+            </div>
+
+            <!-- Description -->
+            <p style="font-size: 0.85rem; color: var(--tg-text-dim); margin-bottom: 1rem;">
+                @plugin.Description
+            </p>
+
+            <!-- Metadata grid -->
+            <div style="display: grid; grid-template-columns: auto 1fr; gap: 0.35rem 1.25rem; font-size: 0.82rem; margin-bottom: 1rem;">
+                <span class="text-dim">Name:</span>
+                <span>@plugin.Name</span>
+
+                @if (plugin.Author is not null)
+                {
+                    <span class="text-dim">Author:</span>
+                    <span>@plugin.Author</span>
+                }
+
+                @if (plugin.RepositoryUrl is not null)
+                {
+                    <span class="text-dim">Repository:</span>
+                    <span>
+                        <a href="@plugin.RepositoryUrl" target="_blank" style="font-size: 0.82rem;">
+                            @plugin.RepositoryUrl
+                        </a>
+                    </span>
+                }
+            </div>
+
+            <!-- Tags -->
+            @if (plugin.Tags.Count > 0)
+            {
+                <div style="margin-bottom: 1rem;">
+                    @foreach (var tag in plugin.Tags)
+                    {
+                        <span class="tg-tag">@tag</span>
+                    }
+                </div>
+            }
+
+            <!-- Actions -->
+            <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+                @if (plugin.RepositoryUrl is not null)
+                {
+                    <button class="tg-btn sm"
+                            disabled="@isUpdating"
+                            @onclick="() => UpdateFromGitAsync(plugin)">
+                        @if (isUpdating)
+                        {
+                            <span class="tg-spinner"></span>
+                            <span>Updating...</span>
+                        }
+                        else
+                        {
+                            <span>Update from Git</span>
+                        }
+                    </button>
+                }
+
+                <!-- Visual-only enable/disable toggle for v1 -->
+                @if (status == PluginStatus.Disabled)
+                {
+                    <button class="tg-btn sm success" disabled title="Enable/disable not yet implemented">
+                        Enable
+                    </button>
+                }
+                else if (status != PluginStatus.Unloaded)
+                {
+                    <button class="tg-btn sm danger" disabled title="Enable/disable not yet implemented">
+                        Disable
+                    </button>
+                }
+            </div>
+
+            <!-- Update result -->
+            @if (updateResult is not null)
+            {
+                <div class="mt-1">
+                    @if (updateResult.Success)
+                    {
+                        <div class="tg-alert success">
+                            Update successful: @updateResult.FilesChanged file(s) changed, @updateResult.NewCommits new commit(s)
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="tg-alert error">
+                            Update failed
+                        </div>
+                    }
+                    <div class="update-output">@updateResult.Output</div>
+                </div>
+            }
+        </div>
+    }
+}
+
+@code {
+    private IReadOnlyList<PluginMetadata> _plugins = [];
+    private bool _loading = true;
+    private string? _error;
+    private HashSet<string> _updatingPlugins = new();
+    private Dictionary<string, UpdateResult> _updateResults = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadPluginsAsync();
+    }
+
+    private async Task LoadPluginsAsync()
+    {
+        _loading = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            await Task.Yield();
+            _plugins = PluginManager.GetRegisteredPlugins();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load plugins: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task UpdateFromGitAsync(PluginMetadata plugin)
+    {
+        if (plugin.RepositoryUrl is null) return;
+
+        _updatingPlugins.Add(plugin.Name);
+        _updateResults.Remove(plugin.Name);
+        StateHasChanged();
+
+        try
+        {
+            // Use the plugin name as a subfolder under a common plugins directory.
+            var localPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ToolGateway", "plugins", plugin.Name);
+
+            var result = await GitUpdate.UpdatePluginRepoAsync(
+                plugin.RepositoryUrl, localPath, CancellationToken.None);
+
+            _updateResults[plugin.Name] = result;
+        }
+        catch (Exception ex)
+        {
+            _updateResults[plugin.Name] = new UpdateResult(
+                Success: false,
+                FilesChanged: 0,
+                NewCommits: 0,
+                Output: $"Error: {ex.Message}");
+        }
+        finally
+        {
+            _updatingPlugins.Remove(plugin.Name);
+            StateHasChanged();
+        }
+    }
+}

@@ -1,0 +1,339 @@
+@page "/tests"
+@rendermode InteractiveServer
+@inject ITestDiscoveryService TestDiscovery
+@inject ITestRunnerService TestRunner
+
+<PageTitle>ToolGateway - Tests</PageTitle>
+
+<div class="page-header">
+    <h1>Test Runner</h1>
+    <div style="display: flex; align-items: center; gap: 0.75rem;">
+        <span class="text-dim" style="font-size: 0.85rem;">
+            @_totalTestCount test(s) discovered
+        </span>
+        <button class="tg-btn success"
+                disabled="@_runningAll"
+                @onclick="RunAllTestsAsync">
+            @if (_runningAll)
+            {
+                <span class="tg-spinner"></span>
+                <span>Running All...</span>
+            }
+            else
+            {
+                <span>Run All Tests</span>
+            }
+        </button>
+    </div>
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error">@_error</div>
+}
+
+<!-- Summary bar -->
+@if (_results.Count > 0)
+{
+    var passed = _results.Values.Count(r => r is not null && r.Passed);
+    var failed = _results.Values.Count(r => r is not null && !r.Passed);
+    var pending = _totalTestCount - passed - failed;
+
+    <div class="tg-stat-grid" style="margin-bottom: 1.5rem;">
+        <div class="tg-stat">
+            <div class="stat-value text-success">@passed</div>
+            <div class="stat-label">Passed</div>
+        </div>
+        <div class="tg-stat">
+            <div class="stat-value text-error">@failed</div>
+            <div class="stat-label">Failed</div>
+        </div>
+        <div class="tg-stat">
+            <div class="stat-value text-dim">@pending</div>
+            <div class="stat-label">Pending</div>
+        </div>
+    </div>
+}
+
+@if (_loading)
+{
+    <div class="tg-card">
+        <span class="tg-spinner"></span> Discovering tests...
+    </div>
+}
+else if (_testGroups.Count == 0)
+{
+    <div class="tg-card text-dim">No tests discovered. Ensure plugins are registered and have test suites.</div>
+}
+else
+{
+    @foreach (var (pluginName, group) in _testGroups)
+    {
+        var isPluginRunning = _runningPlugins.Contains(pluginName);
+
+        <div class="test-plugin-section">
+            <!-- Plugin header -->
+            <div class="test-plugin-header">
+                <span>@pluginName</span>
+                <button class="tg-btn sm"
+                        disabled="@(isPluginRunning || _runningAll)"
+                        @onclick="() => RunPluginTestsAsync(pluginName)">
+                    @if (isPluginRunning)
+                    {
+                        <span class="tg-spinner"></span>
+                        <span>Running...</span>
+                    }
+                    else
+                    {
+                        <span>Run Plugin Tests</span>
+                    }
+                </button>
+            </div>
+
+            <!-- Categories -->
+            @foreach (var (category, testNames) in group.TestsByCategory)
+            {
+                <div class="test-category-section">
+                    <div class="test-category-header">@category</div>
+
+                    @foreach (var testName in testNames)
+                    {
+                        var testKey = $"{pluginName}::{testName}";
+                        var result = _results.GetValueOrDefault(testKey);
+                        var isRunning = _runningTests.Contains(testKey);
+
+                        <div>
+                            <div class="test-item">
+                                <div class="test-item-left">
+                                    @if (isRunning)
+                                    {
+                                        <span class="tg-spinner"></span>
+                                    }
+                                    else if (result is not null)
+                                    {
+                                        <span class="test-icon @(result.Passed ? "pass" : "fail")">
+                                            @(result.Passed ? "P" : "F")
+                                        </span>
+                                    }
+                                    else
+                                    {
+                                        <span class="test-icon none">-</span>
+                                    }
+                                    <span class="test-name">@testName</span>
+                                </div>
+                                <div class="test-item-right">
+                                    @if (result is not null)
+                                    {
+                                        <span class="test-duration">@FormatDuration(result.Duration)</span>
+                                    }
+                                    <button class="tg-btn sm"
+                                            disabled="@(isRunning || _runningAll || isPluginRunning)"
+                                            @onclick="() => RunSingleTestAsync(pluginName, testName)">
+                                        Run
+                                    </button>
+                                </div>
+                            </div>
+
+                            @if (result is not null && !result.Passed)
+                            {
+                                <div style="padding: 0 1.5rem 0.5rem 1.5rem;">
+                                    <div class="test-error">
+                                        @if (result.Message is not null)
+                                        {
+                                            @result.Message
+                                        }
+                                        @if (result.Exception is not null)
+                                        {
+                                            @("\n")@result.Exception.Message
+                                        }
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+
+            <!-- Bottom border for the plugin section -->
+            <div style="border: 1px solid var(--tg-border); border-top: none; border-radius: 0 0 6px 6px; height: 4px;"></div>
+        </div>
+    }
+}
+
+@code {
+    private IReadOnlyDictionary<string, PluginTestGroup> _testGroups = new Dictionary<string, PluginTestGroup>();
+    private Dictionary<string, TestResult?> _results = new();
+    private HashSet<string> _runningTests = new();
+    private HashSet<string> _runningPlugins = new();
+    private bool _runningAll;
+    private bool _loading = true;
+    private int _totalTestCount;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await DiscoverTestsAsync();
+    }
+
+    private async Task DiscoverTestsAsync()
+    {
+        _loading = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            await Task.Yield();
+            _testGroups = TestDiscovery.DiscoverTests();
+            _totalTestCount = _testGroups.Values
+                .SelectMany(g => g.TestsByCategory.Values)
+                .Sum(tests => tests.Count);
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to discover tests: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task RunAllTestsAsync()
+    {
+        _runningAll = true;
+        _error = null;
+        _results.Clear();
+        StateHasChanged();
+
+        try
+        {
+            // Mark all tests as running
+            foreach (var (pluginName, group) in _testGroups)
+            {
+                foreach (var testNames in group.TestsByCategory.Values)
+                {
+                    foreach (var testName in testNames)
+                    {
+                        _runningTests.Add($"{pluginName}::{testName}");
+                    }
+                }
+            }
+            StateHasChanged();
+
+            await foreach (var result in TestRunner.RunAllTestsAsync(CancellationToken.None))
+            {
+                var testKey = $"{result.PluginName}::{result.TestName}";
+                _results[testKey] = result;
+                _runningTests.Remove(testKey);
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Test run failed: {ex.Message}";
+        }
+        finally
+        {
+            _runningAll = false;
+            _runningTests.Clear();
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task RunPluginTestsAsync(string pluginName)
+    {
+        _runningPlugins.Add(pluginName);
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            // Mark this plugin's tests as running
+            if (_testGroups.TryGetValue(pluginName, out var group))
+            {
+                foreach (var testNames in group.TestsByCategory.Values)
+                {
+                    foreach (var testName in testNames)
+                    {
+                        var testKey = $"{pluginName}::{testName}";
+                        _results.Remove(testKey);
+                        _runningTests.Add(testKey);
+                    }
+                }
+            }
+            StateHasChanged();
+
+            await foreach (var result in TestRunner.RunPluginTestsAsync(pluginName, CancellationToken.None))
+            {
+                var testKey = $"{result.PluginName}::{result.TestName}";
+                _results[testKey] = result;
+                _runningTests.Remove(testKey);
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Plugin test run failed: {ex.Message}";
+        }
+        finally
+        {
+            _runningPlugins.Remove(pluginName);
+            // Clean up any remaining running indicators for this plugin
+            if (_testGroups.TryGetValue(pluginName, out var grp))
+            {
+                foreach (var testNames in grp.TestsByCategory.Values)
+                {
+                    foreach (var testName in testNames)
+                    {
+                        _runningTests.Remove($"{pluginName}::{testName}");
+                    }
+                }
+            }
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task RunSingleTestAsync(string pluginName, string testName)
+    {
+        var testKey = $"{pluginName}::{testName}";
+        _runningTests.Add(testKey);
+        _results.Remove(testKey);
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await TestRunner.RunTestAsync(pluginName, testName, CancellationToken.None);
+            _results[testKey] = result;
+        }
+        catch (Exception ex)
+        {
+            _results[testKey] = new TestResult(
+                Passed: false,
+                TestName: testName,
+                PluginName: pluginName,
+                Category: TestCategory.Unit,
+                Message: $"Execution error: {ex.Message}",
+                Duration: TimeSpan.Zero,
+                Exception: ex);
+        }
+        finally
+        {
+            _runningTests.Remove(testKey);
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private static string FormatDuration(TimeSpan duration)
+    {
+        if (duration.TotalMilliseconds < 1)
+            return "<1ms";
+        if (duration.TotalSeconds < 1)
+            return $"{duration.TotalMilliseconds:F0}ms";
+        if (duration.TotalMinutes < 1)
+            return $"{duration.TotalSeconds:F2}s";
+        return $"{duration.TotalMinutes:F1}m";
+    }
+}
