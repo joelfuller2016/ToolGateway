@@ -36,7 +36,9 @@ public sealed class ConfigValidTest : IPluginTest<OpenCliPlugin>
         if (string.IsNullOrWhiteSpace(_config.LocalPath))
             errors.Add("LocalPath is empty or null");
 
-        if (!string.IsNullOrWhiteSpace(_config.NodePath) && !File.Exists(_config.NodePath))
+        if (!string.IsNullOrWhiteSpace(_config.NodePath)
+            && Path.IsPathRooted(_config.NodePath)
+            && !File.Exists(_config.NodePath))
             errors.Add($"Configured NodePath does not exist: {_config.NodePath}");
 
         sw.Stop();

@@ -34,15 +34,16 @@ public sealed class DaemonLogsTest : IPluginTest<OpenCliPlugin>
             };
 
             var response = await httpClient.GetAsync("/logs", ct);
-            sw.Stop();
 
             if (response.IsSuccessStatusCode)
             {
                 var body = await response.Content.ReadAsStringAsync(ct);
+                sw.Stop();
                 return new TestResult(true, TestName, PluginName, Category,
                     $"Daemon /logs returned {body.Length} characters", sw.Elapsed, null);
             }
 
+            sw.Stop();
             return new TestResult(false, TestName, PluginName, Category,
                 $"Daemon /logs returned status {response.StatusCode}", sw.Elapsed, null);
         }

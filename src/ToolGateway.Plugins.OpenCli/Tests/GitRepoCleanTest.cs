@@ -58,7 +58,7 @@ public sealed class GitRepoCleanTest : IPluginTest<OpenCliPlugin>
                     "Repository working tree is clean", sw.Elapsed, null);
             }
 
-            var modifiedCount = result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
+            var modifiedCount = result.StandardOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Length;
             return new TestResult(false, TestName, PluginName, Category,
                 $"Repository has {modifiedCount} uncommitted changes", sw.Elapsed, null);
         }

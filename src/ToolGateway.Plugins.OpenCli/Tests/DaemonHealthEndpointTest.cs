@@ -44,7 +44,7 @@ public sealed class DaemonHealthEndpointTest : IPluginTest<OpenCliPlugin>
             // Validate expected fields exist
             var root = doc.RootElement;
             var hasExpectedFields = root.TryGetProperty("extensionConnected", out _)
-                || root.TryGetProperty("pendingCommands", out _);
+                && root.TryGetProperty("pendingCommands", out _);
 
             if (hasExpectedFields)
             {

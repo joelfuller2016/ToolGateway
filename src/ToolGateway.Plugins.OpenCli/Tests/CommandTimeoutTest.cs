@@ -13,7 +13,7 @@ public sealed class CommandTimeoutTest : IPluginTest<OpenCliPlugin>
 {
     public string TestName => "command-timeout";
     public string Description => "Verifies that command execution respects the configured timeout";
-    public TestCategory Category => TestCategory.Unit;
+    public TestCategory Category => TestCategory.Smoke;
     public string PluginName => "opencli";
 
     public async Task<TestResult> RunAsync(CancellationToken ct)
@@ -22,29 +22,34 @@ public sealed class CommandTimeoutTest : IPluginTest<OpenCliPlugin>
         try
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            // Set an extremely short timeout (1ms) to trigger cancellation
             timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(1));
 
             try
             {
-                // Run a command that would normally take longer than 1ms
                 await Cli.Wrap("cmd.exe")
                     .WithArguments(["/c", "ping -n 5 127.0.0.1"])
                     .WithValidation(CommandResultValidation.None)
                     .ExecuteBufferedAsync(timeoutCts.Token);
 
                 sw.Stop();
-                // If it completed instantly without cancellation, the timeout mechanism
-                // did not trigger, but the command may have just been fast
-                return new TestResult(true, TestName, PluginName, Category,
-                    "Command completed before timeout (may not have triggered cancellation)", sw.Elapsed, null);
+                // If command completed without cancellation, timeout did NOT trigger
+                return new TestResult(false, TestName, PluginName, Category,
+                    "Timeout mechanism did not trigger - command completed before 1ms token fired",
+                    sw.Elapsed, null);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 sw.Stop();
                 return new TestResult(true, TestName, PluginName, Category,
-                    $"Timeout correctly cancelled command after {sw.Elapsed.TotalMilliseconds:F0}ms", sw.Elapsed, null);
+                    $"Timeout correctly cancelled command after {sw.Elapsed.TotalMilliseconds:F0}ms",
+                    sw.Elapsed, null);
             }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            sw.Stop();
+            return new TestResult(false, TestName, PluginName, Category,
+                "Test was cancelled by the runner", sw.Elapsed, null);
         }
         catch (Exception ex)
         {

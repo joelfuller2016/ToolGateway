@@ -33,8 +33,8 @@ public sealed class DaemonStartupTest : IPluginTest<OpenCliPlugin>
             if (!_daemonManager.IsRunning)
             {
                 await _daemonManager.RestartAsync(ct);
-                // Give it time to come up
-                await Task.Delay(3000, ct);
+                // RestartAsync already waits 3s internally (1s kill + 2s spawn)
+                await Task.Delay(500, ct);
             }
 
             using var httpClient = new HttpClient

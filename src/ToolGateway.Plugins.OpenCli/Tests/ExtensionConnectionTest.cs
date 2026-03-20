@@ -41,14 +41,22 @@ public sealed class ExtensionConnectionTest : IPluginTest<OpenCliPlugin>
             var doc = JsonDocument.Parse(body);
             sw.Stop();
 
-            if (doc.RootElement.TryGetProperty("extensionConnected", out var connected) && connected.GetBoolean())
+            if (!doc.RootElement.TryGetProperty("extensionConnected", out var connected))
+            {
+                return new TestResult(false, TestName, PluginName, Category,
+                    "Daemon /status response missing 'extensionConnected' field - daemon may be outdated",
+                    sw.Elapsed, null);
+            }
+
+            if (connected.GetBoolean())
             {
                 return new TestResult(true, TestName, PluginName, Category,
                     "Chrome extension is connected to the daemon", sw.Elapsed, null);
             }
 
             return new TestResult(false, TestName, PluginName, Category,
-                "Chrome extension is not connected. Load it at chrome://extensions", sw.Elapsed, null);
+                "Chrome extension is not connected. Load it in chrome://extensions and refresh",
+                sw.Elapsed, null);
         }
         catch (Exception ex)
         {

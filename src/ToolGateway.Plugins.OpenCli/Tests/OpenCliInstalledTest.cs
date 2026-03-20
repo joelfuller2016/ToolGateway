@@ -40,14 +40,14 @@ public sealed class OpenCliInstalledTest : IPluginTest<OpenCliPlugin>
                 .WithValidation(CommandResultValidation.None)
                 .ExecuteBufferedAsync(ct);
 
-            sw.Stop();
-
             if (result.ExitCode == 0)
             {
+                sw.Stop();
                 return new TestResult(true, TestName, PluginName, Category,
                     "OpenCLI is installed (list command succeeded)", sw.Elapsed, null);
             }
 
+            sw.Stop();
             return new TestResult(false, TestName, PluginName, Category,
                 "OpenCLI is not installed. Run: npm install -g @jackwener/opencli", sw.Elapsed, null);
         }

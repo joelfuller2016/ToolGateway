@@ -28,7 +28,10 @@ public sealed class DaemonPortAvailableTest : IPluginTest<OpenCliPlugin>
         var sw = Stopwatch.StartNew();
         try
         {
-            // First try to reach the daemon
+            // Use a dedicated timeout independent of the outer ct to avoid confusion
+            using var httpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            httpCts.CancelAfter(TimeSpan.FromSeconds(3));
+
             using var httpClient = new HttpClient
             {
                 BaseAddress = new Uri($"http://localhost:{_config.DaemonPort}"),
@@ -37,7 +40,7 @@ public sealed class DaemonPortAvailableTest : IPluginTest<OpenCliPlugin>
 
             try
             {
-                var response = await httpClient.GetAsync("/status", ct);
+                var response = await httpClient.GetAsync("/status", httpCts.Token);
                 sw.Stop();
 
                 if (response.IsSuccessStatusCode)
@@ -45,29 +48,50 @@ public sealed class DaemonPortAvailableTest : IPluginTest<OpenCliPlugin>
                     return new TestResult(true, TestName, PluginName, Category,
                         $"Daemon is already running on port {_config.DaemonPort}", sw.Elapsed, null);
                 }
+
+                // Non-2xx: something is listening but it's not the daemon
+                return new TestResult(false, TestName, PluginName, Category,
+                    $"Port {_config.DaemonPort} responded but not as a daemon (HTTP {(int)response.StatusCode})",
+                    sw.Elapsed, null);
             }
             catch (HttpRequestException)
             {
-                // Port not reachable - check if it is free
+                // Connection refused - port is free, that's fine
+            }
+            catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // HTTP timeout (not the outer ct) - daemon may exist but is slow
             }
 
-            // Check if the port is free by attempting a TCP connect
+            // Verify port is actually free via TCP
             using var tcpClient = new TcpClient();
             try
             {
-                await tcpClient.ConnectAsync("127.0.0.1", _config.DaemonPort, ct);
+                using var tcpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                tcpCts.CancelAfter(TimeSpan.FromSeconds(2));
+                await tcpClient.ConnectAsync("127.0.0.1", _config.DaemonPort, tcpCts.Token);
                 sw.Stop();
-                // If connect succeeds, something else is listening
                 return new TestResult(false, TestName, PluginName, Category,
                     $"Port {_config.DaemonPort} is in use by another process", sw.Elapsed, null);
             }
             catch (SocketException)
             {
                 sw.Stop();
-                // Connection refused means the port is free
                 return new TestResult(true, TestName, PluginName, Category,
                     $"Port {_config.DaemonPort} is available", sw.Elapsed, null);
             }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                sw.Stop();
+                return new TestResult(false, TestName, PluginName, Category,
+                    $"Port {_config.DaemonPort} TCP probe timed out", sw.Elapsed, null);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            sw.Stop();
+            return new TestResult(false, TestName, PluginName, Category,
+                "Test was cancelled", sw.Elapsed, null);
         }
         catch (Exception ex)
         {
