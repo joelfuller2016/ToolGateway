@@ -8,7 +8,7 @@
 <div class="page-header">
     <h1>Log Viewer</h1>
     <div style="display: flex; align-items: center; gap: 0.75rem;">
-        @if (_autoRefresh)
+        @if (_autoRefresh && _daemonConnected)
         {
             <span class="text-dim" style="font-size: 0.78rem;">Auto-refresh: 5s</span>
         }
@@ -31,7 +31,18 @@
     </div>
 </div>
 
-@if (_error is not null)
+@if (!_daemonConnected)
+{
+    <div class="tg-alert error" style="margin-bottom: 1rem;">
+        <strong>Daemon not connected</strong> -- The OpenCLI daemon is not running on port @_port.
+        Logs will appear here once the daemon starts. Check the <a href="/setup" style="color: var(--tg-success);">Setup</a> page for instructions.
+        <br />
+        <button class="tg-btn sm" style="margin-top: 0.5rem;" @onclick="RetryConnectionAsync">
+            @if (_refreshing) { <span class="tg-spinner"></span> } Retry Connection
+        </button>
+    </div>
+}
+else if (_error is not null)
 {
     <div class="tg-alert error">@_error</div>
 }
@@ -40,15 +51,15 @@
 <div class="log-toolbar">
     <span class="text-dim" style="font-size: 0.82rem;">Filter:</span>
     <div class="log-filter">
-        <input type="checkbox" id="filter-info" @bind="_showInfo" />
+        <input type="checkbox" id="filter-info" @bind="_showInfo" @bind:after="ApplyFilter" />
         <label for="filter-info">Info</label>
     </div>
     <div class="log-filter">
-        <input type="checkbox" id="filter-warn" @bind="_showWarn" />
+        <input type="checkbox" id="filter-warn" @bind="_showWarn" @bind:after="ApplyFilter" />
         <label for="filter-warn" style="color: var(--tg-warning);">Warn</label>
     </div>
     <div class="log-filter">
-        <input type="checkbox" id="filter-error" @bind="_showError" />
+        <input type="checkbox" id="filter-error" @bind="_showError" @bind:after="ApplyFilter" />
         <label for="filter-error" style="color: var(--tg-error);">Error</label>
     </div>
     <span class="text-dim" style="font-size: 0.78rem; margin-left: auto;">
@@ -57,10 +68,14 @@
 </div>
 
 <!-- Log output -->
-<div class="log-viewer" @ref="_logContainer">
+<div class="log-viewer">
     @if (_loading)
     {
         <span class="tg-spinner"></span> <text>Fetching logs...</text>
+    }
+    else if (!_daemonConnected)
+    {
+        <span class="text-dim">Waiting for daemon connection...</span>
     }
     else if (_filteredLines.Count == 0)
     {
@@ -76,21 +91,23 @@
 </div>
 
 @code {
-    private List<LogLine> _allLines = new();
-    private List<LogLine> _filteredLines = new();
+    private List<LogLine> _allLines = [];
+    private List<LogLine> _filteredLines = [];
     private bool _showInfo = true;
     private bool _showWarn = true;
     private bool _showError = true;
     private bool _autoRefresh = true;
     private bool _loading = true;
     private bool _refreshing;
+    private bool _daemonConnected;
+    private int _port = 19825;
     private string? _error;
     private Timer? _timer;
-    private ElementReference _logContainer;
+    private int _consecutiveFailures;
 
     protected override async Task OnInitializedAsync()
     {
-        await RefreshLogsAsync();
+        await CheckDaemonAndRefreshAsync();
         StartAutoRefresh();
     }
 
@@ -101,8 +118,15 @@
         {
             _timer = new Timer(async _ =>
             {
-                await RefreshLogsAsync();
-                await InvokeAsync(StateHasChanged);
+                try
+                {
+                    await CheckDaemonAndRefreshAsync();
+                    await InvokeAsync(StateHasChanged);
+                }
+                catch
+                {
+                    // Swallow exceptions from disposed circuits
+                }
             }, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
         }
     }
@@ -111,14 +135,61 @@
     {
         _autoRefresh = !_autoRefresh;
         if (_autoRefresh)
-        {
             StartAutoRefresh();
-        }
         else
         {
             _timer?.Dispose();
             _timer = null;
         }
+    }
+
+    private async Task CheckDaemonAndRefreshAsync()
+    {
+        // First check if daemon is reachable
+        try
+        {
+            var status = await OpenCli.GetStatusAsync(CancellationToken.None);
+            _daemonConnected = status.IsRunning;
+            _port = status.Port;
+            _consecutiveFailures = 0;
+        }
+        catch
+        {
+            _daemonConnected = false;
+            _consecutiveFailures++;
+
+            // Back off: after 3 consecutive failures, slow the timer to 15s
+            if (_consecutiveFailures >= 3 && _autoRefresh)
+            {
+                _timer?.Dispose();
+                _timer = new Timer(async _ =>
+                {
+                    try
+                    {
+                        await CheckDaemonAndRefreshAsync();
+                        await InvokeAsync(StateHasChanged);
+                    }
+                    catch { }
+                }, null, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15));
+            }
+        }
+
+        if (_daemonConnected)
+            await RefreshLogsAsync();
+
+        _loading = false;
+    }
+
+    private async Task RetryConnectionAsync()
+    {
+        _refreshing = true;
+        _consecutiveFailures = 0;
+        StateHasChanged();
+        await CheckDaemonAndRefreshAsync();
+        _refreshing = false;
+        if (_daemonConnected && _autoRefresh)
+            StartAutoRefresh(); // Reset to normal 5s interval
+        StateHasChanged();
     }
 
     private async Task RefreshLogsAsync()
@@ -135,6 +206,7 @@
         catch (Exception ex)
         {
             _error = $"Failed to fetch logs: {ex.Message}";
+            _daemonConnected = false;
         }
         finally
         {
@@ -146,12 +218,10 @@
     private void ParseLogs(string rawLogs)
     {
         _allLines.Clear();
-
-        if (string.IsNullOrWhiteSpace(rawLogs))
+        if (string.IsNullOrWhiteSpace(rawLogs) || rawLogs.StartsWith("Error"))
             return;
 
         var lines = rawLogs.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-
         foreach (var line in lines)
         {
             var trimmed = line.TrimEnd('\r');
@@ -163,14 +233,10 @@
     private static string ClassifyLogLevel(string line)
     {
         var upper = line.ToUpperInvariant();
-
-        if (upper.Contains("ERROR") || upper.Contains("ERR") ||
-            upper.Contains("FATAL") || upper.Contains("CRIT"))
+        if (upper.Contains("ERROR") || upper.Contains("FATAL") || upper.Contains("CRIT"))
             return "error";
-
         if (upper.Contains("WARN") || upper.Contains("WRN"))
             return "warn";
-
         return "info";
     }
 

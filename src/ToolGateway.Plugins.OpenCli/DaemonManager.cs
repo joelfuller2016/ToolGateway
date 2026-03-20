@@ -20,6 +20,7 @@ public sealed class DaemonManager : BackgroundService
 
     private Process? _daemonProcess;
     private readonly object _processLock = new();
+    private int _consecutiveSpawnFailures;
 
     /// <summary>
     /// Whether the daemon process is currently running.
@@ -93,8 +94,24 @@ public sealed class DaemonManager : BackgroundService
 
             if (!await IsDaemonReachableAsync(stoppingToken))
             {
-                _logger.LogWarning("Daemon health check failed, attempting restart");
-                await SpawnDaemonAsync(stoppingToken);
+                _consecutiveSpawnFailures++;
+                if (_consecutiveSpawnFailures <= 3)
+                {
+                    _logger.LogWarning("Daemon health check failed (attempt {Attempt}/3), attempting restart",
+                        _consecutiveSpawnFailures);
+                    await SpawnDaemonAsync(stoppingToken);
+                }
+                else if (_consecutiveSpawnFailures == 4)
+                {
+                    _logger.LogWarning("Daemon repeatedly unreachable. Silencing restart attempts. Use /setup page to diagnose.");
+                }
+                // After 4 failures, stay silent but keep polling in case daemon comes up externally
+            }
+            else
+            {
+                if (_consecutiveSpawnFailures > 0)
+                    _logger.LogInformation("Daemon reconnected after {Failures} failure(s)", _consecutiveSpawnFailures);
+                _consecutiveSpawnFailures = 0;
             }
         }
     }

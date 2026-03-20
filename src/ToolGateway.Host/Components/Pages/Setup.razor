@@ -186,10 +186,11 @@ else
 
         try
         {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var result = await CliWrap.Cli.Wrap("cmd.exe")
                 .WithArguments(new[] { "/c", command })
                 .WithValidation(CliWrap.CommandResultValidation.None)
-                .ExecuteBufferedAsync(CancellationToken.None);
+                .ExecuteBufferedAsync(cts.Token);
 
             if (result.ExitCode == 0)
             {
@@ -226,10 +227,10 @@ else
                 ? $"Running on port {status.Port} (PID: {status.ProcessId})"
                 : "Daemon is not running";
         }
-        catch (Exception ex)
+        catch
         {
             check.Passed = false;
-            check.Detail = $"Check failed: {ex.Message}";
+            check.Detail = "Daemon not running on port 19825";
         }
         finally
         {
@@ -241,6 +242,17 @@ else
     private async Task RunExtensionCheckAsync()
     {
         var check = _preflightChecks.First(c => c.Key == "extension");
+        var daemonCheck = _preflightChecks.First(c => c.Key == "daemon");
+
+        // Skip extension check if daemon is down
+        if (!daemonCheck.Passed)
+        {
+            check.Passed = false;
+            check.Detail = "Requires daemon to be running first";
+            check.Checking = false;
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
 
         try
         {
@@ -248,12 +260,12 @@ else
             check.Passed = status.ExtensionConnected;
             check.Detail = status.ExtensionConnected
                 ? "Chrome extension connected via WebSocket"
-                : "Extension not connected";
+                : "Extension not connected - load it in chrome://extensions";
         }
-        catch (Exception ex)
+        catch
         {
             check.Passed = false;
-            check.Detail = $"Check failed: {ex.Message}";
+            check.Detail = "Could not reach daemon";
         }
         finally
         {
