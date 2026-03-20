@@ -66,7 +66,7 @@ public sealed class GitRepoCleanTest : IPluginTest<OpenCliPlugin>
         {
             sw.Stop();
             return new TestResult(false, TestName, PluginName, Category,
-                $"Git status check failed: {ex.Message}", sw.Elapsed, ex);
+                $"Git status check failed: {ex.Message}", sw.Elapsed, ex.Message) { Exception = ex };
         }
     }
 }

@@ -41,7 +41,7 @@ public sealed class NpmInstalledTest : IPluginTest<OpenCliPlugin>
         {
             sw.Stop();
             return new TestResult(false, TestName, PluginName, Category,
-                $"npm not found: {ex.Message}", sw.Elapsed, ex);
+                $"npm not found: {ex.Message}", sw.Elapsed, ex.Message) { Exception = ex };
         }
     }
 }

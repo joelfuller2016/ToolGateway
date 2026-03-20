@@ -54,7 +54,7 @@ public sealed class ExtensionConnectionTest : IPluginTest<OpenCliPlugin>
         {
             sw.Stop();
             return new TestResult(false, TestName, PluginName, Category,
-                $"Extension connection check failed: {ex.Message}", sw.Elapsed, ex);
+                $"Extension connection check failed: {ex.Message}", sw.Elapsed, ex.Message) { Exception = ex };
         }
     }
 }

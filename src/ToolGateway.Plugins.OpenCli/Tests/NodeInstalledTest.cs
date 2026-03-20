@@ -41,7 +41,7 @@ public sealed class NodeInstalledTest : IPluginTest<OpenCliPlugin>
         {
             sw.Stop();
             return new TestResult(false, TestName, PluginName, Category,
-                $"Node.js not found: {ex.Message}", sw.Elapsed, ex);
+                $"Node.js not found: {ex.Message}", sw.Elapsed, ex.Message) { Exception = ex };
         }
     }
 }

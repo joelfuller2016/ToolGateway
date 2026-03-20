@@ -116,19 +116,20 @@ else if (_error is not null)
         _timer?.Dispose();
         if (_autoRefresh)
         {
-            _timer = new Timer(async _ =>
-            {
-                try
-                {
-                    await CheckDaemonAndRefreshAsync();
-                    await InvokeAsync(StateHasChanged);
-                }
-                catch
-                {
-                    // Swallow exceptions from disposed circuits
-                }
-            }, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+            _timer = new Timer(OnTimerTick, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
         }
+    }
+
+    private async void OnTimerTick(object? state)
+    {
+        try
+        {
+            await CheckDaemonAndRefreshAsync();
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (ObjectDisposedException) { }
+        catch (InvalidOperationException) { }
+        catch { /* Swallow all - timer callbacks must never throw */ }
     }
 
     private void ToggleAutoRefresh()

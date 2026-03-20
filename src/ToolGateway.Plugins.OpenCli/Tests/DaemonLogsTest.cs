@@ -50,7 +50,7 @@ public sealed class DaemonLogsTest : IPluginTest<OpenCliPlugin>
         {
             sw.Stop();
             return new TestResult(false, TestName, PluginName, Category,
-                $"Daemon logs check failed: {ex.Message}", sw.Elapsed, ex);
+                $"Daemon logs check failed: {ex.Message}", sw.Elapsed, ex.Message) { Exception = ex };
         }
     }
 }

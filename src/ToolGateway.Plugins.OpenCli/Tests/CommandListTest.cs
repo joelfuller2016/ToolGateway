@@ -42,7 +42,7 @@ public sealed class CommandListTest : IPluginTest<OpenCliPlugin>
         {
             sw.Stop();
             return new TestResult(false, TestName, PluginName, Category,
-                $"Command list failed: {ex.Message}", sw.Elapsed, ex);
+                $"Command list failed: {ex.Message}", sw.Elapsed, ex.Message) { Exception = ex };
         }
     }
 }

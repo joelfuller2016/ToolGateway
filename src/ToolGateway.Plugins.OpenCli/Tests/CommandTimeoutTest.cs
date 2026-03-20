@@ -50,7 +50,7 @@ public sealed class CommandTimeoutTest : IPluginTest<OpenCliPlugin>
         {
             sw.Stop();
             return new TestResult(false, TestName, PluginName, Category,
-                $"Timeout test failed unexpectedly: {ex.Message}", sw.Elapsed, ex);
+                $"Timeout test failed unexpectedly: {ex.Message}", sw.Elapsed, ex.Message) { Exception = ex };
         }
     }
 }

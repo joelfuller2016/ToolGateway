@@ -77,7 +77,7 @@ public sealed class TestRunnerService : ITestRunnerService
                 Category: TestCategory.Unit,
                 Message: $"Test '{testName}' was not found for plugin '{pluginName}'.",
                 Duration: TimeSpan.Zero,
-                Exception: null);
+                ErrorDetail: null);
         }
 
         return await ExecuteTestSafe(pluginName, target, ct);
@@ -116,7 +116,7 @@ public sealed class TestRunnerService : ITestRunnerService
                     Category: category,
                     Message: "Test type does not expose a RunAsync method.",
                     Duration: sw.Elapsed,
-                    Exception: null);
+                    ErrorDetail: null);
             }
 
             var task = (Task<TestResult>)runMethod.Invoke(testInstance, [ct])!;
@@ -139,7 +139,7 @@ public sealed class TestRunnerService : ITestRunnerService
                 Category: category,
                 Message: "Test execution was cancelled.",
                 Duration: sw.Elapsed,
-                Exception: null);
+                ErrorDetail: null);
         }
         catch (Exception ex)
         {
@@ -152,7 +152,7 @@ public sealed class TestRunnerService : ITestRunnerService
                 Category: category,
                 Message: $"Unhandled exception: {ex.Message}",
                 Duration: sw.Elapsed,
-                Exception: ex);
+                ErrorDetail: ex.Message) { Exception = ex };
         }
     }
 

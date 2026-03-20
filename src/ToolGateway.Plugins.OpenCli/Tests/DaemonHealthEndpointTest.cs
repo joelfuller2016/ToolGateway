@@ -59,7 +59,7 @@ public sealed class DaemonHealthEndpointTest : IPluginTest<OpenCliPlugin>
         {
             sw.Stop();
             return new TestResult(false, TestName, PluginName, Category,
-                $"Daemon health endpoint check failed: {ex.Message}", sw.Elapsed, ex);
+                $"Daemon health endpoint check failed: {ex.Message}", sw.Elapsed, ex.Message) { Exception = ex };
         }
     }
 }

@@ -55,7 +55,7 @@ public sealed class OpenCliInstalledTest : IPluginTest<OpenCliPlugin>
         {
             sw.Stop();
             return new TestResult(false, TestName, PluginName, Category,
-                $"OpenCLI not found: {ex.Message}", sw.Elapsed, ex);
+                $"OpenCLI not found: {ex.Message}", sw.Elapsed, ex.Message) { Exception = ex };
         }
     }
 }

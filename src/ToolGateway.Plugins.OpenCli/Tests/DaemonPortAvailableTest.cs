@@ -73,7 +73,7 @@ public sealed class DaemonPortAvailableTest : IPluginTest<OpenCliPlugin>
         {
             sw.Stop();
             return new TestResult(false, TestName, PluginName, Category,
-                $"Port check failed: {ex.Message}", sw.Elapsed, ex);
+                $"Port check failed: {ex.Message}", sw.Elapsed, ex.Message) { Exception = ex };
         }
     }
 }

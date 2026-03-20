@@ -59,7 +59,7 @@ public sealed class DaemonStartupTest : IPluginTest<OpenCliPlugin>
         {
             sw.Stop();
             return new TestResult(false, TestName, PluginName, Category,
-                $"Daemon startup failed: {ex.Message}", sw.Elapsed, ex);
+                $"Daemon startup failed: {ex.Message}", sw.Elapsed, ex.Message) { Exception = ex };
         }
     }
 }

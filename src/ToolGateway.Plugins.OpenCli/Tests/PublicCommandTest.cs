@@ -30,7 +30,7 @@ public sealed class PublicCommandTest : IPluginTest<OpenCliPlugin>
             var request = new RunCommandRequest(
                 Site: "hackernews",
                 Command: "top",
-                Args: ["5"],
+                Args: ["--limit", "3"],
                 Format: "json");
 
             var result = await _service.RunCommandAsync(request, ct);
@@ -50,7 +50,7 @@ public sealed class PublicCommandTest : IPluginTest<OpenCliPlugin>
         {
             sw.Stop();
             return new TestResult(false, TestName, PluginName, Category,
-                $"Public command test failed: {ex.Message}", sw.Elapsed, ex);
+                $"Public command test failed: {ex.Message}", sw.Elapsed, ex.Message) { Exception = ex };
         }
     }
 }

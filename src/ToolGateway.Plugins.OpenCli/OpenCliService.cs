@@ -63,9 +63,10 @@ public sealed partial class OpenCliService : IDisposable
                 ProcessId: root.TryGetProperty("processId", out var pid) ? pid.GetInt32() : null,
                 Uptime: root.TryGetProperty("uptime", out var up) ? TimeSpan.FromSeconds(up.GetDouble()) : null);
         }
-        catch (Exception ex)
+        catch (HttpRequestException)
         {
-            _logger.LogWarning(ex, "Failed to reach OpenCLI daemon at port {Port}", _config.DaemonPort);
+            // Daemon not running - this is expected, don't log full stack trace
+            _logger.LogDebug("OpenCLI daemon not reachable on port {Port}", _config.DaemonPort);
             return new DaemonStatus(
                 IsRunning: false,
                 ExtensionConnected: false,
@@ -275,10 +276,14 @@ public sealed partial class OpenCliService : IDisposable
             response.EnsureSuccessStatusCode();
             return await response.Content.ReadAsStringAsync(ct);
         }
+        catch (HttpRequestException)
+        {
+            return "Daemon not connected";
+        }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to retrieve daemon logs");
-            return $"Error retrieving logs: {ex.Message}";
+            return $"Error: {ex.Message}";
         }
     }
 

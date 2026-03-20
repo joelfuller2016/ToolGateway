@@ -142,9 +142,9 @@ else
                                         {
                                             @result.Message
                                         }
-                                        @if (result.Exception is not null)
+                                        @if (result.ErrorDetail is not null)
                                         {
-                                            @("\n")@result.Exception.Message
+                                            @("\n")@result.ErrorDetail
                                         }
                                     </div>
                                 </div>
@@ -317,7 +317,7 @@ else
                 Category: TestCategory.Unit,
                 Message: $"Execution error: {ex.Message}",
                 Duration: TimeSpan.Zero,
-                Exception: ex);
+                ErrorDetail: ex.Message) { Exception = ex };
         }
         finally
         {
