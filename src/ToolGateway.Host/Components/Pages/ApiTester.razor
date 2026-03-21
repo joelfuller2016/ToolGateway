@@ -1,0 +1,279 @@
+@page "/api-tester"
+@rendermode InteractiveServer
+@implements IDisposable
+@inject ProxyApiRegistry Registry
+@inject NavigationManager Nav
+@inject IHttpClientFactory HttpClientFactory
+
+<PageTitle>ToolGateway - API Tester</PageTitle>
+
+<div class="page-header">
+    <h1>API Tester</h1>
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error">@_error</div>
+}
+
+<!-- Request Builder -->
+<div class="tg-card" style="margin-bottom: 1.5rem;">
+    <div style="display: flex; gap: 0.75rem; margin-bottom: 0.75rem; align-items: flex-end;">
+        <div>
+            <label class="form-label">API</label>
+            <select class="form-input" value="@_selectedApi"
+                    @onchange="e => OnApiChanged(e.Value?.ToString() ?? string.Empty)"
+                    style="min-width: 160px;">
+                <option value="">-- Select API --</option>
+                @foreach (var api in _apis)
+                {
+                    <option value="@api.Name">@api.Name (@api.BaseUrl)</option>
+                }
+            </select>
+        </div>
+
+        <div>
+            <label class="form-label">Method</label>
+            <select class="form-input" @bind="_method" style="min-width: 100px;">
+                <option>GET</option>
+                <option>POST</option>
+                <option>PUT</option>
+                <option>PATCH</option>
+                <option>DELETE</option>
+                <option>HEAD</option>
+                <option>OPTIONS</option>
+            </select>
+        </div>
+
+        <div style="flex: 1;">
+            <label class="form-label">Path</label>
+            <input type="text" class="form-input" @bind="_path" placeholder="/v1/models" />
+        </div>
+
+        <button class="tg-btn success" @onclick="SendRequestAsync" disabled="@_sending">
+            @if (_sending)
+            {
+                <span class="tg-spinner"></span>
+                <span>Sending...</span>
+            }
+            else
+            {
+                <span>Send</span>
+            }
+        </button>
+    </div>
+
+    <!-- Request Headers -->
+    <details style="margin-bottom: 0.75rem;">
+        <summary style="font-size: 0.85rem; color: var(--tg-text-dim); cursor: pointer; margin-bottom: 0.5rem;">
+            Request Headers (@_reqHeaderKeys.Count)
+        </summary>
+        @foreach (var (key, i) in _reqHeaderKeys.Select((k, i) => (k, i)))
+        {
+            var index = i;
+            <div style="display: flex; gap: 0.5rem; margin-bottom: 0.35rem;">
+                <input type="text" class="form-input" style="flex: 1;" value="@_reqHeaderKeys[index]"
+                       placeholder="Header name"
+                       @onchange="e => _reqHeaderKeys[index] = e.Value?.ToString() ?? string.Empty" />
+                <input type="text" class="form-input" style="flex: 2;" value="@_reqHeaderValues[index]"
+                       placeholder="Header value"
+                       @onchange="e => _reqHeaderValues[index] = e.Value?.ToString() ?? string.Empty" />
+                <button class="tg-btn sm danger" @onclick="() => RemoveReqHeader(index)">X</button>
+            </div>
+        }
+        <button class="tg-btn sm" @onclick="AddReqHeader" style="margin-top: 0.25rem;">+ Header</button>
+    </details>
+
+    <!-- Request Body -->
+    @if (_method is "POST" or "PUT" or "PATCH")
+    {
+        <div>
+            <label class="form-label">Request Body</label>
+            <textarea class="form-input" rows="6" @bind="_requestBody"
+                      placeholder='{"key": "value"}' style="font-family: 'Cascadia Code', monospace; font-size: 0.82rem;"></textarea>
+        </div>
+    }
+</div>
+
+<!-- Response -->
+@if (_response is not null)
+{
+    <div class="tg-card">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75rem;">
+            <h3 style="font-size: 1rem; margin: 0;">Response</h3>
+            <div style="display: flex; align-items: center; gap: 1rem; font-size: 0.85rem;">
+                <span class="status-badge @StatusClass(_response.StatusCode)">
+                    @_response.StatusCode
+                </span>
+                <span class="text-dim">@(_response.DurationMs)ms</span>
+            </div>
+        </div>
+
+        <!-- Response Headers -->
+        <details style="margin-bottom: 0.75rem;">
+            <summary style="font-size: 0.85rem; color: var(--tg-text-dim); cursor: pointer;">
+                Response Headers (@_response.Headers.Count)
+            </summary>
+            <div class="instruction-content" style="margin-top: 0.5rem; font-size: 0.78rem;">@foreach (var h in _response.Headers)
+{@($"{h.Key}: {h.Value}\n")}</div>
+        </details>
+
+        <!-- Response Body -->
+        <label class="form-label">Body</label>
+        <div class="instruction-content" style="max-height: 50vh; overflow-y: auto;">@_response.Body</div>
+    </div>
+}
+
+@code {
+    private List<ProxyApiConfig> _apis = new();
+    private string _selectedApi = string.Empty;
+    private string _method = "GET";
+    private string _path = "/";
+    private string _requestBody = string.Empty;
+    private List<string> _reqHeaderKeys = new();
+    private List<string> _reqHeaderValues = new();
+    private bool _sending;
+    private string? _error;
+    private TestResponse? _response;
+
+    private bool _disposed;
+
+    protected override void OnInitialized()
+    {
+        _apis = Registry.GetAll().Where(a => a.Enabled).ToList();
+
+        // Auto-select first API and set a default test path
+        if (_apis.Count > 0)
+        {
+            _selectedApi = _apis[0].Name;
+            _path = GetDefaultPath(_apis[0].Name);
+        }
+
+        Registry.OnConfigChanged += OnRegistryChanged;
+    }
+
+    private void OnRegistryChanged()
+    {
+        if (_disposed) return;
+        InvokeAsync(() =>
+        {
+            if (_disposed) return;
+            _apis = Registry.GetAll().Where(a => a.Enabled).ToList();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Registry.OnConfigChanged -= OnRegistryChanged;
+    }
+
+    private void OnApiChanged(string apiName)
+    {
+        _selectedApi = apiName;
+        _path = GetDefaultPath(apiName);
+        _method = "GET";
+        _requestBody = string.Empty;
+        _response = null;
+        _error = null;
+    }
+
+    private static string GetDefaultPath(string apiName) => apiName.ToLowerInvariant() switch
+    {
+        "zerorouter" => "/v1/models",
+        "resume-builder" => "/api/health",
+        "job-email-tracker" => "/api/health",
+        _ => "/"
+    };
+
+    private void AddReqHeader()
+    {
+        _reqHeaderKeys.Add(string.Empty);
+        _reqHeaderValues.Add(string.Empty);
+    }
+
+    private void RemoveReqHeader(int index)
+    {
+        _reqHeaderKeys.RemoveAt(index);
+        _reqHeaderValues.RemoveAt(index);
+    }
+
+    private async Task SendRequestAsync()
+    {
+        _error = null;
+        _response = null;
+
+        if (string.IsNullOrWhiteSpace(_selectedApi))
+        {
+            _error = "Select an API first.";
+            return;
+        }
+
+        _sending = true;
+        StateHasChanged();
+
+        try
+        {
+            // Build the proxy URL through our own gateway
+            var baseUri = Nav.BaseUri.TrimEnd('/');
+            var proxyPath = $"/proxy/{_selectedApi}{(_path.StartsWith('/') ? _path : "/" + _path)}";
+            var url = baseUri + proxyPath;
+
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(60);
+            var request = new HttpRequestMessage(new HttpMethod(_method), url);
+
+            // Add custom headers
+            for (int i = 0; i < _reqHeaderKeys.Count; i++)
+            {
+                var key = _reqHeaderKeys[i].Trim();
+                if (!string.IsNullOrEmpty(key))
+                    request.Headers.TryAddWithoutValidation(key, _reqHeaderValues[i]);
+            }
+
+            // Add body for POST/PUT/PATCH
+            if (_method is "POST" or "PUT" or "PATCH" && !string.IsNullOrWhiteSpace(_requestBody))
+            {
+                request.Content = new StringContent(_requestBody, System.Text.Encoding.UTF8, "application/json");
+            }
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var httpResponse = await client.SendAsync(request);
+            sw.Stop();
+
+            var body = await httpResponse.Content.ReadAsStringAsync();
+
+            var headers = new Dictionary<string, string>();
+            foreach (var h in httpResponse.Headers)
+                headers[h.Key] = string.Join(", ", h.Value);
+            foreach (var h in httpResponse.Content.Headers)
+                headers[h.Key] = string.Join(", ", h.Value);
+
+            _response = new TestResponse(
+                (int)httpResponse.StatusCode,
+                headers,
+                body,
+                sw.ElapsedMilliseconds);
+        }
+        catch (Exception ex)
+        {
+            _error = $"Request failed: {ex.Message}";
+        }
+        finally
+        {
+            _sending = false;
+            StateHasChanged();
+        }
+    }
+
+    private static string StatusClass(int code) => code switch
+    {
+        >= 200 and < 300 => "ready",
+        >= 400 and < 500 => "error",
+        >= 500 => "error",
+        _ => "initializing"
+    };
+
+    private sealed record TestResponse(int StatusCode, Dictionary<string, string> Headers, string Body, long DurationMs);
+}

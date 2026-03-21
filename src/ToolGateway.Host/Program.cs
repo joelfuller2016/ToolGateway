@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Net;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
@@ -6,6 +8,7 @@ using ToolGateway.Host.Components;
 using ToolGateway.Host.Services;
 using ToolGateway.Plugins.OpenCli;
 using ToolGateway.Plugins.OpenCli.HealthChecks;
+using Yarp.ReverseProxy.Forwarder;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -34,6 +37,14 @@ builder.Services.AddSingleton<TestRunnerService>();
 builder.Services.AddSingleton<ITestRunnerService>(sp => sp.GetRequiredService<TestRunnerService>());
 builder.Services.AddSingleton<GitUpdateService>();
 builder.Services.AddSingleton<InstructionService>();
+
+// ---------------------------------------------------------------------------
+// Proxy gateway services
+// ---------------------------------------------------------------------------
+builder.Services.AddSingleton<ProxyApiRegistry>();
+builder.Services.AddSingleton<ProxyLogService>();
+builder.Services.AddHttpForwarder();
+builder.Services.AddHttpClient();
 
 // ---------------------------------------------------------------------------
 // OpenCLI plugin registration
@@ -74,7 +85,7 @@ await pluginManager.InitializeAllAsync(CancellationToken.None);
 openCliPlugin.RegisterRoutes(app);
 
 // ---------------------------------------------------------------------------
-// Middleware pipeline
+// Middleware pipeline (order matters)
 // ---------------------------------------------------------------------------
 if (!app.Environment.IsDevelopment())
 {
@@ -82,9 +93,24 @@ if (!app.Environment.IsDevelopment())
     app.UseHsts();
 }
 
+// Proxy logging middleware captures request/response bodies for /proxy/* routes.
+// Placed after exception handler so unhandled errors get a proper error page.
+app.UseMiddleware<ProxyLoggingMiddleware>();
+
 app.UseStaticFiles();
 app.UseAntiforgery();
 app.MapOpenApi();
+
+// ---------------------------------------------------------------------------
+// Initialize proxy registry
+// ---------------------------------------------------------------------------
+var proxyRegistry = app.Services.GetRequiredService<ProxyApiRegistry>();
+proxyRegistry.LoadFromConfiguration();
+
+// Apply proxy log settings from configuration
+var proxyLogService = app.Services.GetRequiredService<ProxyLogService>();
+var maxLogEntries = app.Configuration.GetValue("Proxy:MaxLogEntries", 1000);
+proxyLogService.Configure(maxLogEntries);
 
 // ---------------------------------------------------------------------------
 // Health check endpoints
@@ -188,6 +214,108 @@ api.MapPost("/admin/update/{plugin}",
         var updateResult = await git.UpdatePluginRepoAsync(config.RepositoryUrl, config.LocalPath, ct);
         return Results.Ok(updateResult);
     });
+
+// -- Proxy Config API -------------------------------------------------------
+api.MapGet("/proxy/apis", (ProxyApiRegistry reg) =>
+    Results.Ok(reg.GetAll()));
+
+api.MapGet("/proxy/apis/{name}", (string name, ProxyApiRegistry reg) =>
+{
+    var config = reg.GetApi(name);
+    return config is null ? Results.NotFound() : Results.Ok(config);
+});
+
+api.MapPost("/proxy/apis", (ProxyApiConfig config, ProxyApiRegistry reg) =>
+{
+    if (string.IsNullOrWhiteSpace(config.Name) || string.IsNullOrWhiteSpace(config.BaseUrl))
+        return Results.BadRequest(new { Error = "Name and BaseUrl are required." });
+    if (!Uri.TryCreate(config.BaseUrl, UriKind.Absolute, out var uri) ||
+        (uri.Scheme != "http" && uri.Scheme != "https"))
+        return Results.BadRequest(new { Error = "BaseUrl must be a valid http or https URL." });
+    reg.AddOrUpdate(config);
+    return Results.Ok(config);
+});
+
+api.MapDelete("/proxy/apis/{name}", (string name, ProxyApiRegistry reg) =>
+    reg.Remove(name) ? Results.Ok() : Results.NotFound());
+
+api.MapGet("/proxy/logs", (ProxyLogService logs, string? apiName) =>
+    Results.Ok(apiName is not null ? logs.GetByApi(apiName) : logs.GetAll()));
+
+api.MapDelete("/proxy/logs", (ProxyLogService logs) =>
+{
+    logs.Clear();
+    return Results.Ok();
+});
+
+// ---------------------------------------------------------------------------
+// Proxy pass-through endpoint (YARP IHttpForwarder)
+// ---------------------------------------------------------------------------
+var proxyHttpClient = new HttpMessageInvoker(new SocketsHttpHandler
+{
+    UseProxy = false,
+    AllowAutoRedirect = false,
+    AutomaticDecompression = DecompressionMethods.None,
+    UseCookies = false,
+    EnableMultipleHttp2Connections = true,
+    ActivityHeadersPropagator = new ReverseProxyPropagator(DistributedContextPropagator.Current),
+    ConnectTimeout = TimeSpan.FromSeconds(15),
+});
+app.Lifetime.ApplicationStopping.Register(() => proxyHttpClient.Dispose());
+
+app.Map("/proxy/{apiName}/{**catchAll}", async (
+    HttpContext httpContext,
+    IHttpForwarder forwarder,
+    ProxyApiRegistry registry,
+    string apiName,
+    string? catchAll) =>
+{
+    var apiConfig = registry.GetApi(apiName);
+    if (apiConfig is null)
+    {
+        httpContext.Response.StatusCode = 404;
+        await httpContext.Response.WriteAsJsonAsync(new { Error = $"API '{apiName}' not configured." });
+        return;
+    }
+
+    if (!apiConfig.Enabled)
+    {
+        httpContext.Response.StatusCode = 503;
+        await httpContext.Response.WriteAsJsonAsync(new { Error = $"API '{apiName}' is disabled." });
+        return;
+    }
+
+    var requestConfig = new ForwarderRequestConfig
+    {
+        ActivityTimeout = TimeSpan.FromSeconds(apiConfig.TimeoutSeconds)
+    };
+
+    // Rewrite the request path to strip /proxy/{apiName} prefix before YARP sees it.
+    // YARP uses context.Request.Path to build the destination URL.
+    var originalPath = httpContext.Request.Path;
+    var prefix = $"/proxy/{apiName}";
+    if (originalPath.StartsWithSegments(prefix, out var remainder))
+    {
+        httpContext.Request.Path = remainder.HasValue ? remainder : "/";
+    }
+
+    // Custom transformer injects default headers on the outgoing request
+    var transformer = new ProxyHttpTransformer(apiName, apiConfig.DefaultHeaders);
+
+    var error = await forwarder.SendAsync(httpContext, apiConfig.BaseUrl.TrimEnd('/'),
+        proxyHttpClient, requestConfig, transformer);
+
+    // Restore original path (for logging middleware which reads it after)
+    httpContext.Request.Path = originalPath;
+
+    if (error != ForwarderError.None)
+    {
+        var errorFeature = httpContext.GetForwarderErrorFeature();
+        var logger = httpContext.RequestServices.GetRequiredService<ILogger<Program>>();
+        logger.LogError(errorFeature?.Exception,
+            "Proxy error forwarding to {Api}: {Error}", apiName, error);
+    }
+});
 
 // ---------------------------------------------------------------------------
 // Blazor

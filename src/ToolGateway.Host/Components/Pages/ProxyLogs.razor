@@ -1,0 +1,229 @@
+@page "/proxy-logs"
+@rendermode InteractiveServer
+@implements IDisposable
+@inject ProxyLogService LogService
+@inject ProxyApiRegistry Registry
+
+<PageTitle>ToolGateway - Proxy Logs</PageTitle>
+
+<div class="page-header">
+    <h1>Proxy Request Log</h1>
+    <div style="display: flex; align-items: center; gap: 0.75rem;">
+        <span class="text-dim" style="font-size: 0.78rem;">@_filteredLogs.Count of @_allLogs.Count entries</span>
+        <button class="tg-btn sm" @onclick="Refresh">Refresh</button>
+        <button class="tg-btn sm danger" @onclick="ClearLogs">Clear</button>
+    </div>
+</div>
+
+<!-- Filters -->
+<div class="log-toolbar">
+    <span class="text-dim" style="font-size: 0.82rem;">Filter:</span>
+
+    <select class="form-input" style="min-width: 130px; font-size: 0.82rem; padding: 0.25rem 0.5rem;"
+            @bind="_filterApi" @bind:after="ApplyFilter">
+        <option value="">All APIs</option>
+        @foreach (var api in _apis)
+        {
+            <option value="@api.Name">@api.Name</option>
+        }
+    </select>
+
+    <select class="form-input" style="min-width: 100px; font-size: 0.82rem; padding: 0.25rem 0.5rem;"
+            @bind="_filterMethod" @bind:after="ApplyFilter">
+        <option value="">All Methods</option>
+        <option>GET</option>
+        <option>POST</option>
+        <option>PUT</option>
+        <option>DELETE</option>
+        <option>PATCH</option>
+    </select>
+
+    <select class="form-input" style="min-width: 110px; font-size: 0.82rem; padding: 0.25rem 0.5rem;"
+            @bind="_filterStatus" @bind:after="ApplyFilter">
+        <option value="">All Status</option>
+        <option value="2xx">2xx Success</option>
+        <option value="4xx">4xx Client Error</option>
+        <option value="5xx">5xx Server Error</option>
+    </select>
+
+    <input type="text" class="form-input" placeholder="Search URL..."
+           style="flex: 1; min-width: 150px; font-size: 0.82rem; padding: 0.25rem 0.5rem;"
+           @bind="_searchText" @bind:after="ApplyFilter" />
+</div>
+
+<!-- Log entries -->
+@if (_filteredLogs.Count == 0)
+{
+    <div class="tg-card text-dim">No proxy requests logged yet. Make requests through /proxy/[apiName]/... to see them here.</div>
+}
+else
+{
+    @foreach (var entry in _filteredLogs)
+    {
+        var statusClass = entry.StatusCode switch
+        {
+            >= 200 and < 300 => "ready",
+            >= 400 and < 500 => "error",
+            >= 500 => "error",
+            _ => "initializing"
+        };
+
+        <div class="tg-card" style="padding: 0.75rem 1rem; margin-bottom: 0.5rem;">
+            <!-- Summary row -->
+            <div style="display: flex; align-items: center; gap: 0.75rem; cursor: pointer;"
+                 @onclick="() => ToggleExpand(entry.Id)">
+                <span class="status-badge @statusClass" style="min-width: 40px; text-align: center;">
+                    @entry.StatusCode
+                </span>
+                <span style="font-weight: 600; font-size: 0.82rem; min-width: 50px; color: var(--tg-warning);">
+                    @entry.Method
+                </span>
+                <span class="tg-tag">@entry.ApiName</span>
+                <span style="flex: 1; font-size: 0.82rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tg-text-dim);">
+                    @entry.RequestUrl
+                </span>
+                <span class="test-duration">@(entry.DurationMs)ms</span>
+                <span class="text-dim" style="font-size: 0.72rem; white-space: nowrap;">
+                    @entry.Timestamp.ToLocalTime().ToString("HH:mm:ss.fff")
+                </span>
+            </div>
+
+            <!-- Expanded details -->
+            @if (_expandedIds.Contains(entry.Id))
+            {
+                <div style="margin-top: 0.75rem; border-top: 1px solid var(--tg-border); padding-top: 0.75rem;">
+                    @if (entry.DestinationUrl is not null)
+                    {
+                        <div style="font-size: 0.78rem; margin-bottom: 0.5rem;">
+                            <span class="text-dim">Forwarded to:</span>
+                            <code style="color: var(--tg-success);">@entry.DestinationUrl</code>
+                        </div>
+                    }
+
+                    @if (entry.Error is not null)
+                    {
+                        <div class="test-error" style="margin-bottom: 0.5rem;">@entry.Error</div>
+                    }
+
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
+                        <!-- Request side -->
+                        <div>
+                            <div style="font-size: 0.78rem; font-weight: 600; margin-bottom: 0.35rem;">Request</div>
+                            <details>
+                                <summary style="font-size: 0.75rem; color: var(--tg-text-dim); cursor: pointer;">
+                                    Headers (@entry.RequestHeaders.Count)
+                                </summary>
+                                <div class="instruction-content" style="margin-top: 0.25rem; font-size: 0.72rem; max-height: 150px; overflow-y: auto;">@foreach (var h in entry.RequestHeaders)
+{@($"{h.Key}: {h.Value}\n")}</div>
+                            </details>
+                            @if (!string.IsNullOrWhiteSpace(entry.RequestBody))
+                            {
+                                <div style="margin-top: 0.5rem;">
+                                    <div style="font-size: 0.75rem; color: var(--tg-text-dim); margin-bottom: 0.25rem;">Body</div>
+                                    <div class="instruction-content" style="font-size: 0.72rem; max-height: 200px; overflow-y: auto;">@entry.RequestBody</div>
+                                </div>
+                            }
+                        </div>
+
+                        <!-- Response side -->
+                        <div>
+                            <div style="font-size: 0.78rem; font-weight: 600; margin-bottom: 0.35rem;">Response</div>
+                            <details>
+                                <summary style="font-size: 0.75rem; color: var(--tg-text-dim); cursor: pointer;">
+                                    Headers (@entry.ResponseHeaders.Count)
+                                </summary>
+                                <div class="instruction-content" style="margin-top: 0.25rem; font-size: 0.72rem; max-height: 150px; overflow-y: auto;">@foreach (var h in entry.ResponseHeaders)
+{@($"{h.Key}: {h.Value}\n")}</div>
+                            </details>
+                            @if (!string.IsNullOrWhiteSpace(entry.ResponseBody))
+                            {
+                                <div style="margin-top: 0.5rem;">
+                                    <div style="font-size: 0.75rem; color: var(--tg-text-dim); margin-bottom: 0.25rem;">Body</div>
+                                    <div class="instruction-content" style="font-size: 0.72rem; max-height: 200px; overflow-y: auto;">@entry.ResponseBody</div>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+}
+
+@code {
+    private List<ProxyLogEntry> _allLogs = new();
+    private List<ProxyLogEntry> _filteredLogs = new();
+    private List<ProxyApiConfig> _apis = new();
+    private HashSet<Guid> _expandedIds = new();
+    private string _filterApi = string.Empty;
+    private string _filterMethod = string.Empty;
+    private string _filterStatus = string.Empty;
+    private string _searchText = string.Empty;
+    private bool _disposed;
+
+    protected override void OnInitialized()
+    {
+        _apis = Registry.GetAll().ToList();
+        Refresh();
+        LogService.OnLogAdded += OnLogAdded;
+    }
+
+    private void OnLogAdded()
+    {
+        if (_disposed) return;
+        InvokeAsync(() =>
+        {
+            if (_disposed) return;
+            Refresh();
+            StateHasChanged();
+        });
+    }
+
+    private void Refresh()
+    {
+        _allLogs = LogService.GetAll().ToList();
+        // Prune expanded IDs for entries that no longer exist
+        var currentIds = _allLogs.Select(e => e.Id).ToHashSet();
+        _expandedIds.IntersectWith(currentIds);
+        ApplyFilter();
+    }
+
+    private void ApplyFilter()
+    {
+        _filteredLogs = _allLogs
+            .Where(e =>
+                (string.IsNullOrEmpty(_filterApi) || e.ApiName.Equals(_filterApi, StringComparison.OrdinalIgnoreCase)) &&
+                (string.IsNullOrEmpty(_filterMethod) || e.Method.Equals(_filterMethod, StringComparison.OrdinalIgnoreCase)) &&
+                (string.IsNullOrEmpty(_filterStatus) || MatchesStatusFilter(e.StatusCode, _filterStatus)) &&
+                (string.IsNullOrEmpty(_searchText) || e.RequestUrl.Contains(_searchText, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+    }
+
+    private static bool MatchesStatusFilter(int statusCode, string filter) => filter switch
+    {
+        "2xx" => statusCode is >= 200 and < 300,
+        "4xx" => statusCode is >= 400 and < 500,
+        "5xx" => statusCode >= 500,
+        _ => true
+    };
+
+    private void ToggleExpand(Guid id)
+    {
+        if (!_expandedIds.Remove(id))
+            _expandedIds.Add(id);
+    }
+
+    private void ClearLogs()
+    {
+        LogService.Clear();
+        _allLogs.Clear();
+        _filteredLogs.Clear();
+        _expandedIds.Clear();
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        LogService.OnLogAdded -= OnLogAdded;
+    }
+}

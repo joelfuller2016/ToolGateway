@@ -1,0 +1,323 @@
+@page "/help"
+@page "/help/{SelectedFeature}"
+@rendermode InteractiveServer
+@inject InstructionService Instructions
+@inject IPluginManager PluginManager
+@inject ProxyApiRegistry ProxyRegistry
+
+<PageTitle>ToolGateway - Help</PageTitle>
+
+<div class="page-header">
+    <h1>Help & Documentation</h1>
+</div>
+
+@if (_initError is not null)
+{
+    <div class="tg-alert error">@_initError</div>
+}
+
+<!-- Feature selector tabs -->
+<div class="tg-tabs" style="margin-bottom: 1.5rem;">
+    @foreach (var feature in _features)
+    {
+        <button class="tg-tab @(_activeFeature == feature.Key ? "active" : "")"
+                @onclick="() => SetFeature(feature.Key)">
+            @feature.DisplayName
+        </button>
+    }
+</div>
+
+@if (_activeFeatureData is not null)
+{
+    <!-- Feature Overview Card -->
+    <div class="tg-card" style="margin-bottom: 1.5rem; border-left: 3px solid var(--tg-success);">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75rem;">
+            <h2 style="font-size: 1.25rem; margin: 0;">@_activeFeatureData.DisplayName</h2>
+            <span class="status-badge ready">
+                <span class="status-dot ready"></span>
+                @_activeFeatureData.Status
+            </span>
+        </div>
+        <p style="font-size: 0.9rem; color: var(--tg-text-dim); margin-bottom: 1rem;">
+            @_activeFeatureData.Description
+        </p>
+
+        <!-- Feature highlights -->
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 0.75rem;">
+            @foreach (var feature in _activeFeatureData.Features)
+            {
+                <div style="display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.85rem;">
+                    <span style="color: var(--tg-success); font-weight: 700; flex-shrink: 0;">+</span>
+                    <span>@feature</span>
+                </div>
+            }
+        </div>
+    </div>
+
+    <!-- Quick Links -->
+    @if (_activeFeatureData.QuickLinks.Count > 0)
+    {
+        <div style="display: flex; gap: 0.5rem; margin-bottom: 1.5rem; flex-wrap: wrap;">
+            @foreach (var link in _activeFeatureData.QuickLinks)
+            {
+                <a href="@link.Url" class="tg-btn sm">@link.Label</a>
+            }
+        </div>
+    }
+
+    <!-- Instruction tabs by category -->
+    <div class="tg-tabs">
+        @foreach (var cat in _activeCategories)
+        {
+            <button class="tg-tab @(_activeCategory == cat ? "active" : "")"
+                    @onclick="() => { _activeCategory = cat; RefreshFilteredInstructions(); }">
+                @cat
+            </button>
+        }
+    </div>
+
+    @if (_activeFilteredInstructions.Count == 0)
+    {
+        <div class="tg-card text-dim">No documentation available for this category.</div>
+    }
+    else
+    {
+        @foreach (var instruction in _activeFilteredInstructions)
+        {
+            <div class="instruction-block">
+                <h4>@instruction.Title</h4>
+                <div class="instruction-content">@instruction.Content</div>
+            </div>
+        }
+    }
+}
+
+@code {
+    [Parameter]
+    public string? SelectedFeature { get; set; }
+
+    private List<FeatureData> _features = new();
+    private string _activeFeature = string.Empty;
+    private FeatureData? _activeFeatureData;
+    private IReadOnlyList<PluginInstruction> _activeInstructions = [];
+    private List<PluginInstruction> _activeFilteredInstructions = [];
+    private InstructionCategory[] _activeCategories = [];
+    private InstructionCategory _activeCategory = InstructionCategory.Setup;
+    private string? _initError;
+
+    protected override void OnInitialized()
+    {
+        try
+        {
+            BuildFeatureList();
+
+            if (!string.IsNullOrEmpty(SelectedFeature) &&
+                _features.Any(f => f.Key.Equals(SelectedFeature, StringComparison.OrdinalIgnoreCase)))
+            {
+                SetFeature(SelectedFeature);
+            }
+            else if (_features.Count > 0)
+            {
+                SetFeature(_features[0].Key);
+            }
+        }
+        catch (Exception ex)
+        {
+            _initError = $"Failed to load help content: {ex.Message}";
+        }
+    }
+
+    private void BuildFeatureList()
+    {
+        _features.Clear();
+
+        // Core gateway feature
+        _features.Add(new FeatureData
+        {
+            Key = "gateway",
+            DisplayName = "ToolGateway",
+            Description = "Modular local API gateway wrapping external tools behind a unified REST API with " +
+                "Blazor Server UI. Generic plugin architecture with auto-discovery of routes, health checks, " +
+                "tests, and instructions.",
+            Status = "Active",
+            Features =
+            [
+                "Generic plugin system: IPlugin<TConfig>",
+                "Auto-discovery of tests, health checks, instructions",
+                "Dark-themed Blazor Server dashboard",
+                "Real-time test runner with streaming results",
+                "Plugin health monitoring with liveness/readiness probes",
+                "Git-based plugin updates from the UI",
+                "OpenAPI / Swagger documentation",
+                "Per-plugin route registration"
+            ],
+            QuickLinks =
+            [
+                new("/", "Dashboard"),
+                new("/plugins", "Plugins"),
+                new("/tests", "Tests"),
+                new("/health", "Health Check")
+            ],
+            Instructions =
+            [
+                new("Architecture", """
+                    ToolGateway is built on .NET 10 with Blazor Server interactive rendering.
+
+                    Project structure:
+                      ToolGateway.Contracts     Interfaces: IPlugin, IPluginConfig, ICommandExecutor,
+                                                IPluginTest, IPluginHealthCheck, models, enums
+                      ToolGateway.Host          Blazor UI, API routes, core services
+                      ToolGateway.Plugins.*     Individual plugin implementations
+
+                    Plugins implement IPlugin<TConfig> and self-register their routes,
+                    services, tests, health checks, and documentation.
+                    """, InstructionCategory.Setup, 1),
+                new("Running the Gateway", """
+                    Start the gateway:
+
+                      cd C:\\Users\\joelf\\Projects\\ToolGateway\\src\\ToolGateway.Host
+                      dotnet run --urls "http://localhost:5234"
+
+                    The dashboard is at http://localhost:5234
+                    API docs at http://localhost:5234/openapi/v1.json
+                    """, InstructionCategory.Setup, 2),
+                new("Core API Endpoints", """
+                    GET  /api/plugins                    List all registered plugins
+                    GET  /api/plugins/{name}             Get plugin status
+                    GET  /api/plugins/{name}/instructions Plugin documentation
+                    GET  /api/instructions               All instructions
+                    GET  /api/instructions/{category}    Instructions by category
+                    GET  /api/tests                      Discover all tests
+                    POST /api/tests/run                  Run all tests
+                    POST /api/tests/{plugin}/run         Run plugin tests
+                    POST /api/tests/{plugin}/{test}/run  Run single test
+                    POST /api/admin/update/{plugin}      Git pull plugin update
+                    """, InstructionCategory.Api, 1),
+                new("Health Check Endpoints", """
+                    GET /health          All health checks
+                    GET /health/live     Liveness probe (process is up)
+                    GET /health/ready    Readiness probe
+                    GET /health/plugins  Plugin-specific health checks
+                    """, InstructionCategory.Api, 2),
+                new("Creating a New Plugin", """
+                    1. Create a new project: ToolGateway.Plugins.MyPlugin
+                    2. Create MyPluginConfig implementing IPluginConfig
+                    3. Create MyPlugin extending PluginBase<MyPluginConfig>
+                    4. Override Metadata with plugin details
+                    5. Implement RegisterServices() to register DI services
+                    6. Implement RegisterRoutes() to add API endpoints
+                    7. Override GetInstructions() for documentation
+                    8. Add tests implementing IPluginTest<MyPlugin>
+                    9. Add health checks implementing IPluginHealthCheck<MyPlugin>
+                    10. Register in Program.cs and add config to appsettings.json
+                    """, InstructionCategory.Configuration, 1)
+            ]
+        });
+
+        // Proxy feature
+        var proxyApis = ProxyRegistry.GetAll();
+        _features.Add(new FeatureData
+        {
+            Key = "proxy",
+            DisplayName = "API Proxy",
+            Description = "Pass-through reverse proxy powered by YARP. Forwards HTTP requests to configured " +
+                "backend APIs with full request/response logging. Configure, test, and monitor all your " +
+                "local APIs from a single gateway.",
+            Status = $"{proxyApis.Count} APIs",
+            Features =
+            [
+                "YARP-powered reverse proxy (direct forwarding)",
+                "Full request/response body and header logging",
+                "Configurable per-API: base URL, timeout, default headers",
+                "Interactive API tester with method/path/body builder",
+                "Filterable proxy log viewer with expandable details",
+                "Persistent config saved to appsettings.json",
+                "Pre-configured: Resume Builder, Job Email Tracker, ZeroRouter",
+                "Supports all HTTP methods, streaming, HTTP/2"
+            ],
+            QuickLinks =
+            [
+                new("/proxy-config", "Configure APIs"),
+                new("/api-tester", "Test APIs"),
+                new("/proxy-logs", "View Logs")
+            ],
+            Instructions = ProxyInstructions.GetAll()
+        });
+
+        // OpenCLI plugin
+        var plugins = PluginManager.GetRegisteredPlugins();
+        var opencliMeta = plugins.FirstOrDefault(p => p.Name == "opencli");
+        var opencliStatus = opencliMeta is not null ? PluginManager.GetPluginStatus("opencli") : PluginStatus.Unloaded;
+
+        _features.Add(new FeatureData
+        {
+            Key = "opencli",
+            DisplayName = "OpenCLI",
+            Description = "Browser automation plugin that turns any website into a CLI. Reuses your Chrome " +
+                "login sessions to interact with 35+ websites including Twitter, Reddit, YouTube, LinkedIn, " +
+                "and more. Powered by a Node.js daemon and Chrome extension.",
+            Status = opencliStatus.ToString(),
+            Features =
+            [
+                "35+ pre-built website adapters (Twitter, Reddit, YouTube, etc.)",
+                "Reuses Chrome login sessions -- no separate credentials needed",
+                "AI-powered site discovery and adapter generation",
+                "Dual engine: YAML declarative + TypeScript browser injection",
+                "Auto-start daemon with health monitoring",
+                "Public API adapters work without Chrome extension",
+                "Explore any website to generate new commands",
+                "JSON, text, table, and CSV output formats",
+                "Command timeout control per-request",
+                "Git-based updates from the dashboard"
+            ],
+            QuickLinks =
+            [
+                new("/setup", "Setup & Checks"),
+                new("/plugins", "Plugin Status"),
+                new("/logs", "Daemon Logs"),
+                new("/tests", "Run Tests")
+            ],
+            Instructions = Instructions.GetPluginInstructions("opencli").ToList()
+        });
+    }
+
+    private void SetFeature(string key)
+    {
+        _activeFeature = key;
+        _activeFeatureData = _features.FirstOrDefault(f => f.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+
+        if (_activeFeatureData is not null)
+        {
+            _activeInstructions = _activeFeatureData.Instructions;
+            _activeCategories = _activeInstructions
+                .Select(i => i.Category)
+                .Distinct()
+                .OrderBy(c => c)
+                .ToArray();
+
+            _activeCategory = _activeCategories.Length > 0 ? _activeCategories[0] : InstructionCategory.Setup;
+            RefreshFilteredInstructions();
+        }
+    }
+
+    private void RefreshFilteredInstructions()
+    {
+        _activeFilteredInstructions = _activeInstructions
+            .Where(i => i.Category == _activeCategory)
+            .OrderBy(i => i.Order)
+            .ToList();
+    }
+
+    private sealed class FeatureData
+    {
+        public string Key { get; init; } = string.Empty;
+        public string DisplayName { get; init; } = string.Empty;
+        public string Description { get; init; } = string.Empty;
+        public string Status { get; init; } = string.Empty;
+        public List<string> Features { get; init; } = new();
+        public List<QuickLink> QuickLinks { get; init; } = new();
+        public List<PluginInstruction> Instructions { get; init; } = new();
+    }
+
+    private sealed record QuickLink(string Url, string Label);
+}

@@ -52,7 +52,7 @@ public sealed partial class OpenCliService : IDisposable
             response.EnsureSuccessStatusCode();
 
             var json = await response.Content.ReadAsStringAsync(ct);
-            var doc = JsonDocument.Parse(json);
+            using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
 
             return new DaemonStatus(
@@ -82,7 +82,7 @@ public sealed partial class OpenCliService : IDisposable
     /// </summary>
     public async Task<IReadOnlyList<OpenCliCommandInfo>> ListCommandsAsync(CancellationToken ct = default)
     {
-        var result = await RunCliAsync("list -f json", ct);
+        var result = await RunCliStructuredAsync(["list", "-f", "json"], ct);
 
         if (result.ExitCode != 0)
         {
@@ -175,7 +175,7 @@ public sealed partial class OpenCliService : IDisposable
 
         try
         {
-            var doc = JsonDocument.Parse(result.Output);
+            using var doc = JsonDocument.Parse(result.Output);
             var root = doc.RootElement;
 
             var endpoints = root.TryGetProperty("endpoints", out var ep)

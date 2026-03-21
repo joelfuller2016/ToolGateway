@@ -1,0 +1,245 @@
+@page "/proxy-config"
+@rendermode InteractiveServer
+@inject ProxyApiRegistry Registry
+
+<PageTitle>ToolGateway - API Proxy Config</PageTitle>
+
+<div class="page-header">
+    <h1>API Proxy Configuration</h1>
+    <button class="tg-btn success" @onclick="ShowAddForm">Add API</button>
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error">@_error</div>
+}
+
+@if (_success is not null)
+{
+    <div class="tg-alert success">@_success</div>
+}
+
+<!-- Add/Edit Form -->
+@if (_showForm)
+{
+    <div class="tg-card" style="margin-bottom: 1.5rem; border-color: var(--tg-success);">
+        <h3 style="font-size: 1rem; margin-bottom: 1rem;">@(_editing ? "Edit" : "Add") API Configuration</h3>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem;">
+            <div>
+                <label class="form-label">Name</label>
+                <input type="text" class="form-input" @bind="_form.Name" placeholder="e.g. zerorouter"
+                       disabled="@_editing" />
+            </div>
+            <div>
+                <label class="form-label">Base URL</label>
+                <input type="text" class="form-input" @bind="_form.BaseUrl" placeholder="http://localhost:3000" />
+            </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem;">
+            <div>
+                <label class="form-label">Description</label>
+                <input type="text" class="form-input" @bind="_form.Description" placeholder="Optional description" />
+            </div>
+            <div>
+                <label class="form-label">Timeout (seconds)</label>
+                <input type="number" class="form-input" @bind="_form.TimeoutSeconds" min="1" max="300" />
+            </div>
+        </div>
+
+        <!-- Default Headers -->
+        <div style="margin-bottom: 0.75rem;">
+            <label class="form-label">Default Headers</label>
+            @foreach (var (key, i) in _headerKeys.Select((k, i) => (k, i)))
+            {
+                var index = i;
+                <div style="display: flex; gap: 0.5rem; margin-bottom: 0.35rem;">
+                    <input type="text" class="form-input" style="flex: 1;" value="@_headerKeys[index]"
+                           placeholder="Header name"
+                           @onchange="e => _headerKeys[index] = e.Value?.ToString() ?? string.Empty" />
+                    <input type="text" class="form-input" style="flex: 2;" value="@_headerValues[index]"
+                           placeholder="Header value"
+                           @onchange="e => _headerValues[index] = e.Value?.ToString() ?? string.Empty" />
+                    <button class="tg-btn sm danger" @onclick="() => RemoveHeader(index)">X</button>
+                </div>
+            }
+            <button class="tg-btn sm" @onclick="AddHeader" style="margin-top: 0.25rem;">+ Header</button>
+        </div>
+
+        <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem;">
+            <input type="checkbox" id="enabled" @bind="_form.Enabled" style="accent-color: var(--tg-success);" />
+            <label for="enabled" style="font-size: 0.85rem;">Enabled</label>
+        </div>
+
+        <div style="display: flex; gap: 0.5rem;">
+            <button class="tg-btn success" @onclick="SaveApi">Save</button>
+            <button class="tg-btn" @onclick="CancelForm">Cancel</button>
+        </div>
+    </div>
+}
+
+<!-- API List -->
+@if (_apis.Count == 0)
+{
+    <div class="tg-card text-dim">No proxy APIs configured. Click "Add API" to get started.</div>
+}
+else
+{
+    @foreach (var apiConfig in _apis)
+    {
+        <div class="tg-card">
+            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.5rem;">
+                <div style="display: flex; align-items: center; gap: 0.75rem;">
+                    <h3 style="font-size: 1.05rem; margin: 0;">@apiConfig.Name</h3>
+                    <span class="status-badge @(apiConfig.Enabled ? "ready" : "disabled")">
+                        <span class="status-dot @(apiConfig.Enabled ? "ready" : "disabled")"></span>
+                        @(apiConfig.Enabled ? "Enabled" : "Disabled")
+                    </span>
+                </div>
+                <div style="display: flex; gap: 0.5rem;">
+                    <button class="tg-btn sm" @onclick="() => EditApi(apiConfig)">Edit</button>
+                    <button class="tg-btn sm danger" @onclick="() => DeleteApi(apiConfig.Name)">Delete</button>
+                </div>
+            </div>
+
+            <div style="font-size: 0.85rem; color: var(--tg-text-dim); margin-bottom: 0.35rem;">
+                @apiConfig.BaseUrl
+            </div>
+
+            @if (!string.IsNullOrWhiteSpace(apiConfig.Description))
+            {
+                <div style="font-size: 0.82rem; color: var(--tg-text-dim); margin-bottom: 0.35rem;">
+                    @apiConfig.Description
+                </div>
+            }
+
+            <div style="display: flex; gap: 1rem; font-size: 0.78rem; color: var(--tg-text-dim); margin-top: 0.5rem;">
+                <span>Timeout: @(apiConfig.TimeoutSeconds)s</span>
+                <span>Proxy: <code style="color: var(--tg-success);">/proxy/@apiConfig.Name/...</code></span>
+                @if (apiConfig.DefaultHeaders.Count > 0)
+                {
+                    <span>@apiConfig.DefaultHeaders.Count default header(s)</span>
+                }
+            </div>
+        </div>
+    }
+}
+
+@code {
+    private List<ProxyApiConfig> _apis = new();
+    private ProxyApiConfig _form = new() { Enabled = true, TimeoutSeconds = 30 };
+    private List<string> _headerKeys = new();
+    private List<string> _headerValues = new();
+    private bool _showForm;
+    private bool _editing;
+    private string? _error;
+    private string? _success;
+
+    protected override void OnInitialized()
+    {
+        LoadApis();
+    }
+
+    private void LoadApis()
+    {
+        _apis = Registry.GetAll().ToList();
+    }
+
+    private void ShowAddForm()
+    {
+        _form = new ProxyApiConfig { Enabled = true, TimeoutSeconds = 30 };
+        _headerKeys.Clear();
+        _headerValues.Clear();
+        _editing = false;
+        _showForm = true;
+        _error = null;
+        _success = null;
+    }
+
+    private void EditApi(ProxyApiConfig api)
+    {
+        _form = new ProxyApiConfig
+        {
+            Name = api.Name,
+            BaseUrl = api.BaseUrl,
+            Description = api.Description,
+            Enabled = api.Enabled,
+            TimeoutSeconds = api.TimeoutSeconds,
+            DefaultHeaders = new Dictionary<string, string>(api.DefaultHeaders)
+        };
+        _headerKeys = api.DefaultHeaders.Keys.ToList();
+        _headerValues = api.DefaultHeaders.Values.ToList();
+        _editing = true;
+        _showForm = true;
+        _error = null;
+        _success = null;
+    }
+
+    private void CancelForm()
+    {
+        _showForm = false;
+        _error = null;
+    }
+
+    private void AddHeader()
+    {
+        _headerKeys.Add(string.Empty);
+        _headerValues.Add(string.Empty);
+    }
+
+    private void RemoveHeader(int index)
+    {
+        _headerKeys.RemoveAt(index);
+        _headerValues.RemoveAt(index);
+    }
+
+    private void SaveApi()
+    {
+        _error = null;
+        _success = null;
+
+        if (string.IsNullOrWhiteSpace(_form.Name) || string.IsNullOrWhiteSpace(_form.BaseUrl))
+        {
+            _error = "Name and Base URL are required.";
+            return;
+        }
+
+        if (!Uri.TryCreate(_form.BaseUrl, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != "http" && uri.Scheme != "https"))
+        {
+            _error = "Base URL must be a valid http or https URL (e.g. http://localhost:3000).";
+            return;
+        }
+
+        // Build headers from parallel lists
+        _form.DefaultHeaders.Clear();
+        for (int i = 0; i < _headerKeys.Count; i++)
+        {
+            var key = _headerKeys[i].Trim();
+            if (!string.IsNullOrEmpty(key))
+                _form.DefaultHeaders[key] = _headerValues[i];
+        }
+
+        Registry.AddOrUpdate(_form);
+        _showForm = false;
+        _success = $"API '{_form.Name}' saved successfully.";
+        LoadApis();
+    }
+
+    private void DeleteApi(string name)
+    {
+        _error = null;
+        _success = null;
+
+        if (Registry.Remove(name))
+        {
+            _success = $"API '{name}' deleted.";
+            LoadApis();
+        }
+        else
+        {
+            _error = $"API '{name}' not found.";
+        }
+    }
+}

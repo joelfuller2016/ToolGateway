@@ -42,7 +42,7 @@ public sealed class ExtensionHealthCheck : IPluginHealthCheck<OpenCliPlugin>
             }
 
             var json = await response.Content.ReadAsStringAsync(cancellationToken);
-            var doc = JsonDocument.Parse(json);
+            using var doc = JsonDocument.Parse(json);
 
             if (doc.RootElement.TryGetProperty("extensionConnected", out var connected) && connected.GetBoolean())
             {
