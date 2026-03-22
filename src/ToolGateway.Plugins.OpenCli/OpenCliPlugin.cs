@@ -30,11 +30,15 @@ public sealed class OpenCliPlugin : PluginBase<OpenCliConfig>
         Tags: ["cli", "browser-automation", "ai", "chrome-extension"]);
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Services are registered manually in Program.cs before Build() because
+    /// DI registration must happen before the service provider is created.
+    /// This method is intentionally empty to avoid duplicate registrations.
+    /// </remarks>
     public override void RegisterServices(IServiceCollection services)
     {
-        services.AddSingleton<OpenCliService>();
-        services.AddSingleton<DaemonManager>();
-        services.AddHostedService(sp => sp.GetRequiredService<DaemonManager>());
+        // No-op: OpenCliService, DaemonManager, and HostedService are registered
+        // in Program.cs before Build(). See the "OpenCLI plugin services" section.
     }
 
     /// <inheritdoc />
