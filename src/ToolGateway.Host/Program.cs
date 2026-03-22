@@ -85,9 +85,9 @@ var app = builder.Build();
 // ---------------------------------------------------------------------------
 // Ensure SQLite database is created + seed on first run
 // ---------------------------------------------------------------------------
-using (var scope = app.Services.CreateScope())
 {
-    var db = scope.ServiceProvider.GetRequiredService<ToolGatewayDbContext>();
+    var dbFactory = app.Services.GetRequiredService<IDbContextFactory<ToolGatewayDbContext>>();
+    await using var db = dbFactory.CreateDbContext();
     await db.Database.EnsureCreatedAsync();
 
     // Seed proxy API settings from appsettings.json if DB is empty (first run)
@@ -113,7 +113,7 @@ using (var scope = app.Services.CreateScope())
         }
         await db.SaveChangesAsync();
 
-        var startupLogger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
+        var startupLogger = app.Services.GetRequiredService<ILogger<Program>>();
         startupLogger.LogInformation("Seeded {Count} proxy API configurations from appsettings.json",
             proxySettings.Apis.Count);
     }
@@ -263,17 +263,14 @@ api.MapPost("/tests/{plugin}/{test}/run",
 
 // -- Admin -----------------------------------------------------------------
 api.MapPost("/admin/update/{plugin}",
-    async (string plugin, GitUpdateService git, IPluginManager pm, CancellationToken ct) =>
+    async (string plugin, GitUpdateService git, PluginManager pm, CancellationToken ct) =>
     {
-        // Resolve plugin config to obtain repo URL and local path.
+        // Resolve plugin and its config.
         var pluginInstance = pm.GetPlugin(plugin);
         if (pluginInstance is null)
             return Results.NotFound(new { Error = $"Plugin '{plugin}' not found." });
 
-        // Extract IPluginConfig properties via reflection (generic type is erased).
-        var configType = pluginInstance.GetType().GetProperty("Config",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        var config = configType?.GetValue(pluginInstance) as IPluginConfig;
+        var config = pm.GetPluginConfig(plugin) as IPluginConfig;
 
         if (config is null || string.IsNullOrWhiteSpace(config.RepositoryUrl) || string.IsNullOrWhiteSpace(config.LocalPath))
         {
