@@ -23,6 +23,28 @@ public sealed partial class OpenCliService : IDisposable
     [GeneratedRegex(@"^[a-zA-Z0-9_\-\.]+$")]
     private static partial Regex SafeIdentifierRegex();
 
+    /// <summary>Allowlist pattern for CLI arguments: alphanumeric, hyphens, underscores, dots, slashes, colons, equals, spaces, at-signs, commas.</summary>
+    [GeneratedRegex(@"^[a-zA-Z0-9_\-\./:\\= @,\+\*\?\#\[\]]+$")]
+    private static partial Regex SafeArgRegex();
+
+    /// <summary>
+    /// Validates CLI arguments for shell metacharacters that could indicate injection.
+    /// Returns the first invalid arg, or null if all args are valid.
+    /// </summary>
+    private static string? ValidateArgs(IReadOnlyList<string> args)
+    {
+        foreach (var arg in args)
+        {
+            if (string.IsNullOrEmpty(arg))
+                continue;
+
+            if (!SafeArgRegex().IsMatch(arg))
+                return arg;
+        }
+
+        return null;
+    }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -114,6 +136,14 @@ public sealed partial class OpenCliService : IDisposable
 
         if (!SafeIdentifierRegex().IsMatch(request.Command))
             return new RunCommandResult($"Invalid command name: {request.Command}", -1, null);
+
+        // SECURITY: Validate args for shell metacharacters (defense-in-depth)
+        var invalidArg = ValidateArgs(request.Args);
+        if (invalidArg is not null)
+        {
+            _logger.LogWarning("Rejected CLI argument at position {Index} due to invalid characters", Array.IndexOf(request.Args, invalidArg));
+            return new RunCommandResult("One or more arguments contain invalid characters.", -1, null);
+        }
 
         var validFormats = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "json", "yaml", "table", "csv", "md" };
         var format = validFormats.Contains(request.Format) ? request.Format : "json";

@@ -1,42 +1,48 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
-using Microsoft.Extensions.Options;
+using Microsoft.EntityFrameworkCore;
+using ToolGateway.Host.Data;
 
 namespace ToolGateway.Host.Services;
 
+/// <summary>
+/// Registry for proxy API configurations, backed by SQLite via EF Core.
+/// Maintains an in-memory <see cref="ConcurrentDictionary{TKey,TValue}"/> cache for fast reads.
+/// </summary>
 public sealed class ProxyApiRegistry
 {
     private readonly ConcurrentDictionary<string, ProxyApiConfig> _apis = new(StringComparer.OrdinalIgnoreCase);
-    private readonly IConfiguration _configuration;
+    private readonly IDbContextFactory<ToolGatewayDbContext> _dbFactory;
     private readonly ILogger<ProxyApiRegistry> _logger;
-    private readonly string _settingsPath;
-    private readonly object _saveLock = new();
 
     public event Action? OnConfigChanged;
 
-    public ProxyApiRegistry(IConfiguration configuration, ILogger<ProxyApiRegistry> logger, IWebHostEnvironment env)
+    public ProxyApiRegistry(IDbContextFactory<ToolGatewayDbContext> dbFactory, ILogger<ProxyApiRegistry> logger)
     {
-        _configuration = configuration;
+        _dbFactory = dbFactory;
         _logger = logger;
-        _settingsPath = Path.Combine(env.ContentRootPath, "appsettings.json");
     }
 
-    public void LoadFromConfiguration()
+    /// <summary>
+    /// Loads proxy API configurations from the SQLite database into the in-memory cache.
+    /// </summary>
+    public void LoadFromDatabase()
     {
-        var settings = new ProxySettings();
-        _configuration.GetSection("Proxy").Bind(settings);
+        using var db = _dbFactory.CreateDbContext();
+        var entities = db.ProxyApiSettings.ToList();
 
         _apis.Clear();
 
-        foreach (var api in settings.Apis)
+        foreach (var entity in entities)
         {
-            if (!string.IsNullOrWhiteSpace(api.Name) && !string.IsNullOrWhiteSpace(api.BaseUrl))
+            var config = MapToConfig(entity);
+            if (!string.IsNullOrWhiteSpace(config.Name) && !string.IsNullOrWhiteSpace(config.BaseUrl))
             {
-                _apis[api.Name] = api;
+                _apis[config.Name] = config;
             }
         }
 
-        _logger.LogInformation("Loaded {Count} proxy API configurations", _apis.Count);
+        _logger.LogInformation("Loaded {Count} proxy API configurations from database", _apis.Count);
     }
 
     public ProxyApiConfig? GetApi(string name) =>
@@ -47,8 +53,8 @@ public sealed class ProxyApiRegistry
 
     public void AddOrUpdate(ProxyApiConfig config)
     {
-        // Store a defensive copy so callers can't mutate the stored config
-        _apis[config.Name] = new ProxyApiConfig
+        // Store a defensive copy in cache
+        var cached = new ProxyApiConfig
         {
             Name = config.Name,
             BaseUrl = config.BaseUrl,
@@ -57,87 +63,81 @@ public sealed class ProxyApiRegistry
             TimeoutSeconds = Math.Clamp(config.TimeoutSeconds, 1, 300),
             DefaultHeaders = new Dictionary<string, string>(config.DefaultHeaders)
         };
-        SaveToSettings();
-        var handler = OnConfigChanged;
-        handler?.Invoke();
+
+        // Persist to SQLite
+        using var db = _dbFactory.CreateDbContext();
+        var existing = db.ProxyApiSettings.FirstOrDefault(x => x.Name == config.Name);
+        if (existing is not null)
+        {
+            existing.BaseUrl = cached.BaseUrl;
+            existing.Description = cached.Description;
+            existing.Enabled = cached.Enabled;
+            existing.TimeoutSeconds = cached.TimeoutSeconds;
+            existing.DefaultHeadersJson = JsonSerializer.Serialize(cached.DefaultHeaders);
+        }
+        else
+        {
+            db.ProxyApiSettings.Add(MapToEntity(cached));
+        }
+        db.SaveChanges();
+
+        // Update cache
+        _apis[cached.Name] = cached;
+
+        _logger.LogInformation("Saved proxy API configuration '{Name}' to database", cached.Name);
+        OnConfigChanged?.Invoke();
     }
 
     public bool Remove(string name)
     {
-        var removed = _apis.TryRemove(name, out _);
-        if (removed)
+        using var db = _dbFactory.CreateDbContext();
+        var entity = db.ProxyApiSettings.FirstOrDefault(x => x.Name == name);
+        if (entity is null)
         {
-            SaveToSettings();
-            var handler = OnConfigChanged;
-            handler?.Invoke();
+            _apis.TryRemove(name, out _);
+            return false;
         }
-        return removed;
+
+        db.ProxyApiSettings.Remove(entity);
+        db.SaveChanges();
+
+        var removed = _apis.TryRemove(name, out _);
+        _logger.LogInformation("Removed proxy API configuration '{Name}' from database", name);
+        OnConfigChanged?.Invoke();
+        return true;
     }
 
-    private void SaveToSettings()
+    private ProxyApiConfig MapToConfig(ProxyApiSettingEntity entity)
     {
-        lock (_saveLock)
+        Dictionary<string, string> headers;
         try
         {
-            var json = File.ReadAllText(_settingsPath);
-            using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-
-            using var ms = new MemoryStream();
-            using var writer = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true });
-
-            writer.WriteStartObject();
-
-            foreach (var prop in root.EnumerateObject())
-            {
-                if (prop.Name == "Proxy")
-                    continue; // We'll rewrite this section
-                prop.WriteTo(writer);
-            }
-
-            // Write updated Proxy section
-            writer.WritePropertyName("Proxy");
-            writer.WriteStartObject();
-            writer.WritePropertyName("Apis");
-            writer.WriteStartArray();
-
-            foreach (var api in _apis.Values.OrderBy(a => a.Name))
-            {
-                writer.WriteStartObject();
-                writer.WriteString("Name", api.Name);
-                writer.WriteString("BaseUrl", api.BaseUrl);
-                if (api.Description is not null)
-                    writer.WriteString("Description", api.Description);
-                writer.WriteBoolean("Enabled", api.Enabled);
-                writer.WriteNumber("TimeoutSeconds", api.TimeoutSeconds);
-
-                if (api.DefaultHeaders.Count > 0)
-                {
-                    writer.WritePropertyName("DefaultHeaders");
-                    writer.WriteStartObject();
-                    foreach (var (key, value) in api.DefaultHeaders)
-                        writer.WriteString(key, value);
-                    writer.WriteEndObject();
-                }
-
-                writer.WriteEndObject();
-            }
-
-            writer.WriteEndArray();
-            writer.WriteEndObject();
-
-            writer.WriteEndObject();
-            writer.Flush();
-
-            // Atomic write: write to temp file then rename to avoid corruption on crash
-            var tempPath = _settingsPath + ".tmp";
-            File.WriteAllBytes(tempPath, ms.ToArray());
-            File.Move(tempPath, _settingsPath, overwrite: true);
-            _logger.LogInformation("Saved {Count} proxy API configurations to appsettings.json", _apis.Count);
+            headers = JsonSerializer.Deserialize<Dictionary<string, string>>(entity.DefaultHeadersJson) ?? new();
         }
-        catch (Exception ex)
+        catch (JsonException ex)
         {
-            _logger.LogError(ex, "Failed to save proxy settings");
+            _logger.LogWarning(ex, "Failed to deserialize DefaultHeaders for proxy API '{Name}', using empty headers", entity.Name);
+            headers = new();
         }
+
+        return new ProxyApiConfig
+        {
+            Name = entity.Name,
+            BaseUrl = entity.BaseUrl,
+            Description = entity.Description,
+            Enabled = entity.Enabled,
+            TimeoutSeconds = entity.TimeoutSeconds,
+            DefaultHeaders = headers
+        };
     }
+
+    private static ProxyApiSettingEntity MapToEntity(ProxyApiConfig config) => new()
+    {
+        Name = config.Name,
+        BaseUrl = config.BaseUrl,
+        Description = config.Description,
+        Enabled = config.Enabled,
+        TimeoutSeconds = config.TimeoutSeconds,
+        DefaultHeadersJson = JsonSerializer.Serialize(config.DefaultHeaders)
+    };
 }

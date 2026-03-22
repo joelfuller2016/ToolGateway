@@ -1,0 +1,434 @@
+@page "/settings"
+@rendermode InteractiveServer
+@using Microsoft.EntityFrameworkCore
+@using ToolGateway.Host.Data
+@using ToolGateway.Host.Services
+@inject ProxyApiRegistry ProxyRegistry
+@inject SettingsService SettingsService
+
+<PageTitle>ToolGateway - Settings</PageTitle>
+
+<div class="page-header">
+    <h1>Settings</h1>
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error">@_error</div>
+}
+
+@if (_success is not null)
+{
+    <div class="tg-alert success">@_success</div>
+}
+
+<!-- Tab navigation -->
+<div style="display: flex; gap: 0; margin-bottom: 1.5rem; border-bottom: 1px solid var(--tg-border);">
+    <button class="tg-btn @(_activeTab == "proxy" ? "success" : "")"
+            style="border-radius: 6px 6px 0 0; border-bottom: none;"
+            @onclick='() => _activeTab = "proxy"'>
+        Proxy APIs
+    </button>
+    <button class="tg-btn @(_activeTab == "settings" ? "success" : "")"
+            style="border-radius: 6px 6px 0 0; border-bottom: none;"
+            @onclick='() => _activeTab = "settings"'>
+        App Settings
+    </button>
+</div>
+
+@if (_activeTab == "proxy")
+{
+    <!-- ===== PROXY API CONFIGURATION ===== -->
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+        <h2 style="font-size: 1.1rem; margin: 0;">Proxy API Configuration</h2>
+        <button class="tg-btn success" @onclick="ShowProxyAddForm">Add API</button>
+    </div>
+
+    @if (_showProxyForm)
+    {
+        <div class="tg-card" style="margin-bottom: 1.5rem; border-color: var(--tg-success);">
+            <h3 style="font-size: 1rem; margin-bottom: 1rem;">@(_proxyEditing ? "Edit" : "Add") API Configuration</h3>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem;">
+                <div>
+                    <label class="form-label">Name</label>
+                    <input type="text" class="form-input" @bind="_proxyForm.Name" placeholder="e.g. zerorouter"
+                           disabled="@_proxyEditing" />
+                </div>
+                <div>
+                    <label class="form-label">Base URL</label>
+                    <input type="text" class="form-input" @bind="_proxyForm.BaseUrl" placeholder="http://localhost:3000" />
+                </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem;">
+                <div>
+                    <label class="form-label">Description</label>
+                    <input type="text" class="form-input" @bind="_proxyForm.Description" placeholder="Optional description" />
+                </div>
+                <div>
+                    <label class="form-label">Timeout (seconds)</label>
+                    <input type="number" class="form-input" @bind="_proxyForm.TimeoutSeconds" min="1" max="300" />
+                </div>
+            </div>
+
+            <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem;">
+                <input type="checkbox" id="proxy-enabled" @bind="_proxyForm.Enabled" style="accent-color: var(--tg-success);" />
+                <label for="proxy-enabled" style="font-size: 0.85rem;">Enabled</label>
+            </div>
+
+            <div style="display: flex; gap: 0.5rem;">
+                <button class="tg-btn success" @onclick="SaveProxy">Save</button>
+                <button class="tg-btn" @onclick="CancelProxyForm">Cancel</button>
+            </div>
+        </div>
+    }
+
+    @if (_proxyApis.Count == 0)
+    {
+        <div class="tg-card text-dim">No proxy APIs configured.</div>
+    }
+    else
+    {
+        <table style="width: 100%; border-collapse: collapse;">
+            <thead>
+                <tr style="border-bottom: 2px solid var(--tg-border); text-align: left;">
+                    <th style="padding: 0.5rem;">Name</th>
+                    <th style="padding: 0.5rem;">Base URL</th>
+                    <th style="padding: 0.5rem;">Status</th>
+                    <th style="padding: 0.5rem;">Timeout</th>
+                    <th style="padding: 0.5rem;">Description</th>
+                    <th style="padding: 0.5rem; text-align: right;">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var apiConfig in _proxyApis)
+                {
+                    <tr style="border-bottom: 1px solid var(--tg-border);">
+                        <td style="padding: 0.5rem; font-weight: 600;">@apiConfig.Name</td>
+                        <td style="padding: 0.5rem; font-size: 0.85rem; color: var(--tg-text-dim);">@apiConfig.BaseUrl</td>
+                        <td style="padding: 0.5rem;">
+                            <span class="status-badge @(apiConfig.Enabled ? "ready" : "disabled")">
+                                <span class="status-dot @(apiConfig.Enabled ? "ready" : "disabled")"></span>
+                                @(apiConfig.Enabled ? "Enabled" : "Disabled")
+                            </span>
+                        </td>
+                        <td style="padding: 0.5rem; font-size: 0.85rem;">@(apiConfig.TimeoutSeconds)s</td>
+                        <td style="padding: 0.5rem; font-size: 0.85rem; color: var(--tg-text-dim);">@(apiConfig.Description ?? "—")</td>
+                        <td style="padding: 0.5rem; text-align: right;">
+                            <div style="display: flex; gap: 0.5rem; justify-content: flex-end;">
+                                <button class="tg-btn sm" @onclick="() => EditProxy(apiConfig)">Edit</button>
+                                <button class="tg-btn sm danger" @onclick="() => DeleteProxy(apiConfig.Name)">Delete</button>
+                            </div>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+else
+{
+    <!-- ===== APP SETTINGS ===== -->
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+        <h2 style="font-size: 1.1rem; margin: 0;">App Settings</h2>
+        <div style="display: flex; gap: 0.5rem; align-items: center;">
+            <select class="form-input" style="width: auto;" @bind="_categoryFilter">
+                <option value="">All Categories</option>
+                @foreach (var cat in _categories)
+                {
+                    <option value="@cat">@cat</option>
+                }
+            </select>
+            <button class="tg-btn" @onclick="LoadSettings">Refresh</button>
+            <button class="tg-btn success" @onclick="ShowSettingAddForm">Add Setting</button>
+        </div>
+    </div>
+
+    @if (_showSettingForm)
+    {
+        <div class="tg-card" style="margin-bottom: 1.5rem; border-color: var(--tg-success);">
+            <h3 style="font-size: 1rem; margin-bottom: 1rem;">@(_settingEditing ? "Edit" : "Add") Setting</h3>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem;">
+                <div>
+                    <label class="form-label">Key</label>
+                    <input type="text" class="form-input" @bind="_settingKey" placeholder="e.g. Proxy:MaxLogEntries"
+                           disabled="@_settingEditing" />
+                </div>
+                <div>
+                    <label class="form-label">Value</label>
+                    <input type="text" class="form-input" @bind="_settingValue" placeholder="Setting value" />
+                </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem;">
+                <div>
+                    <label class="form-label">Category</label>
+                    <input type="text" class="form-input" @bind="_settingCategory" placeholder="e.g. General" />
+                </div>
+                <div>
+                    <label class="form-label">Description</label>
+                    <input type="text" class="form-input" @bind="_settingDescription" placeholder="Optional description" />
+                </div>
+            </div>
+
+            <div style="display: flex; gap: 0.5rem;">
+                <button class="tg-btn success" @onclick="SaveSetting">Save</button>
+                <button class="tg-btn" @onclick="CancelSettingForm">Cancel</button>
+            </div>
+        </div>
+    }
+
+    @if (_settings.Count == 0)
+    {
+        <div class="tg-card text-dim">No app settings found.</div>
+    }
+    else
+    {
+        var grouped = _settings
+            .Where(s => string.IsNullOrEmpty(_categoryFilter) || s.Category == _categoryFilter)
+            .GroupBy(s => s.Category)
+            .OrderBy(g => g.Key);
+
+        @foreach (var group in grouped)
+        {
+            <div class="tg-card" style="margin-bottom: 1rem;">
+                <h3 style="font-size: 0.95rem; margin-bottom: 0.75rem; color: var(--tg-text-dim);">@group.Key</h3>
+                <table style="width: 100%; border-collapse: collapse;">
+                    <thead>
+                        <tr style="border-bottom: 1px solid var(--tg-border); text-align: left; font-size: 0.82rem;">
+                            <th style="padding: 0.4rem;">Key</th>
+                            <th style="padding: 0.4rem;">Value</th>
+                            <th style="padding: 0.4rem;">Description</th>
+                            <th style="padding: 0.4rem; text-align: right;">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var setting in group.OrderBy(s => s.Key))
+                        {
+                            <tr style="border-bottom: 1px solid var(--tg-border);">
+                                <td style="padding: 0.4rem; font-weight: 600; font-size: 0.85rem;">@setting.Key</td>
+                                <td style="padding: 0.4rem; font-size: 0.85rem;">
+                                    <code style="color: var(--tg-success);">@setting.Value</code>
+                                </td>
+                                <td style="padding: 0.4rem; font-size: 0.82rem; color: var(--tg-text-dim);">@(setting.Description ?? "—")</td>
+                                <td style="padding: 0.4rem; text-align: right;">
+                                    <div style="display: flex; gap: 0.5rem; justify-content: flex-end;">
+                                        <button class="tg-btn sm" @onclick="() => EditSetting(setting)">Edit</button>
+                                        <button class="tg-btn sm danger" @onclick="() => DeleteSetting(setting.Key)">Delete</button>
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+}
+
+@code {
+    private string _activeTab = "proxy";
+    private string? _error;
+    private string? _success;
+
+    // --- Proxy API state ---
+    private List<ProxyApiConfig> _proxyApis = new();
+    private ProxyApiConfig _proxyForm = new() { Enabled = true, TimeoutSeconds = 30 };
+    private bool _showProxyForm;
+    private bool _proxyEditing;
+
+    // --- App Settings state ---
+    private List<AppSettingEntity> _settings = new();
+    private List<string> _categories = new();
+    private string _categoryFilter = "";
+    private bool _showSettingForm;
+    private bool _settingEditing;
+    private string _settingKey = "";
+    private string _settingValue = "";
+    private string _settingCategory = "General";
+    private string? _settingDescription;
+
+    protected override async Task OnInitializedAsync()
+    {
+        LoadProxyApis();
+        await LoadSettings();
+    }
+
+    // ==================== Proxy API Methods ====================
+
+    private void LoadProxyApis()
+    {
+        _proxyApis = ProxyRegistry.GetAll().ToList();
+    }
+
+    private void ShowProxyAddForm()
+    {
+        _proxyForm = new ProxyApiConfig { Enabled = true, TimeoutSeconds = 30 };
+        _proxyEditing = false;
+        _showProxyForm = true;
+        ClearMessages();
+    }
+
+    private void EditProxy(ProxyApiConfig apiConfig)
+    {
+        _proxyForm = new ProxyApiConfig
+        {
+            Name = apiConfig.Name,
+            BaseUrl = apiConfig.BaseUrl,
+            Description = apiConfig.Description,
+            Enabled = apiConfig.Enabled,
+            TimeoutSeconds = apiConfig.TimeoutSeconds,
+            DefaultHeaders = new Dictionary<string, string>(apiConfig.DefaultHeaders)
+        };
+        _proxyEditing = true;
+        _showProxyForm = true;
+        ClearMessages();
+    }
+
+    private void CancelProxyForm()
+    {
+        _showProxyForm = false;
+        ClearMessages();
+    }
+
+    private void SaveProxy()
+    {
+        ClearMessages();
+
+        if (string.IsNullOrWhiteSpace(_proxyForm.Name) || string.IsNullOrWhiteSpace(_proxyForm.BaseUrl))
+        {
+            _error = "Name and Base URL are required.";
+            return;
+        }
+
+        if (!Uri.TryCreate(_proxyForm.BaseUrl, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != "http" && uri.Scheme != "https"))
+        {
+            _error = "Base URL must be a valid http or https URL.";
+            return;
+        }
+
+        try
+        {
+            ProxyRegistry.AddOrUpdate(_proxyForm);
+            _showProxyForm = false;
+            _success = $"API '{_proxyForm.Name}' saved successfully.";
+            LoadProxyApis();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to save API: {ex.Message}";
+        }
+    }
+
+    private void DeleteProxy(string name)
+    {
+        ClearMessages();
+
+        try
+        {
+            if (ProxyRegistry.Remove(name))
+            {
+                _success = $"API '{name}' deleted.";
+                LoadProxyApis();
+            }
+            else
+            {
+                _error = $"API '{name}' not found.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to delete API: {ex.Message}";
+        }
+    }
+
+    // ==================== App Settings Methods ====================
+
+    private async Task LoadSettings()
+    {
+        _settings = (await SettingsService.GetAllAsync()).ToList();
+        _categories = (await SettingsService.GetCategoriesAsync()).ToList();
+    }
+
+    private void ShowSettingAddForm()
+    {
+        _settingKey = "";
+        _settingValue = "";
+        _settingCategory = "General";
+        _settingDescription = null;
+        _settingEditing = false;
+        _showSettingForm = true;
+        ClearMessages();
+    }
+
+    private void EditSetting(AppSettingEntity setting)
+    {
+        _settingKey = setting.Key;
+        _settingValue = setting.Value;
+        _settingCategory = setting.Category;
+        _settingDescription = setting.Description;
+        _settingEditing = true;
+        _showSettingForm = true;
+        ClearMessages();
+    }
+
+    private void CancelSettingForm()
+    {
+        _showSettingForm = false;
+        ClearMessages();
+    }
+
+    private async Task SaveSetting()
+    {
+        ClearMessages();
+
+        if (string.IsNullOrWhiteSpace(_settingKey) || string.IsNullOrWhiteSpace(_settingValue))
+        {
+            _error = "Key and Value are required.";
+            return;
+        }
+
+        try
+        {
+            await SettingsService.SetAsync(_settingKey, _settingValue, _settingDescription, _settingCategory);
+            _showSettingForm = false;
+            _success = $"Setting '{_settingKey}' saved.";
+            await LoadSettings();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to save setting: {ex.Message}";
+        }
+    }
+
+    private async Task DeleteSetting(string key)
+    {
+        ClearMessages();
+
+        try
+        {
+            if (await SettingsService.DeleteAsync(key))
+            {
+                _success = $"Setting '{key}' deleted.";
+                await LoadSettings();
+            }
+            else
+            {
+                _error = $"Setting '{key}' not found.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to delete setting: {ex.Message}";
+        }
+    }
+
+    private void ClearMessages()
+    {
+        _error = null;
+        _success = null;
+    }
+}

@@ -3,11 +3,10 @@ using ToolGateway.Contracts.Models;
 namespace ToolGateway.Contracts;
 
 /// <summary>
-/// Defines a single executable test scoped to a specific plugin type.
-/// Tests are discovered and run by the gateway's test infrastructure.
+/// Non-generic base interface for plugin tests, providing compile-time access
+/// to common test properties without requiring knowledge of the plugin type.
 /// </summary>
-/// <typeparam name="TPlugin">The plugin type this test targets. Must be a reference type.</typeparam>
-public interface IPluginTest<TPlugin> where TPlugin : class
+public interface IPluginTestBase
 {
     /// <summary>
     /// Gets the unique name of this test within its plugin.
@@ -35,4 +34,13 @@ public interface IPluginTest<TPlugin> where TPlugin : class
     /// <param name="ct">Cancellation token to abort the test.</param>
     /// <returns>A <see cref="TestResult"/> describing the outcome.</returns>
     Task<TestResult> RunAsync(CancellationToken ct);
+}
+
+/// <summary>
+/// Defines a single executable test scoped to a specific plugin type.
+/// Tests are discovered and run by the gateway's test infrastructure.
+/// </summary>
+/// <typeparam name="TPlugin">The plugin type this test targets. Must be a reference type.</typeparam>
+public interface IPluginTest<TPlugin> : IPluginTestBase where TPlugin : class
+{
 }

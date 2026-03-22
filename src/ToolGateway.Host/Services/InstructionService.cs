@@ -4,21 +4,21 @@ using ToolGateway.Contracts.Models;
 namespace ToolGateway.Host.Services;
 
 /// <summary>
-/// Aggregates documentation instructions from all registered plugins,
+/// Aggregates documentation instructions from all registered plugins and the proxy gateway,
 /// providing filtered access by plugin name or instruction category.
 /// </summary>
 public sealed class InstructionService
 {
     private readonly PluginManager _pluginManager;
 
-    public InstructionService(IPluginManager pluginManager)
+    public InstructionService(PluginManager pluginManager)
     {
-        // We need the concrete type for internal helper access.
-        _pluginManager = (PluginManager)pluginManager;
+        _pluginManager = pluginManager;
     }
 
     /// <summary>
-    /// Returns all instructions from every registered plugin, flattened into a single list.
+    /// Returns all instructions from every registered plugin and the proxy gateway,
+    /// flattened into a single list.
     /// </summary>
     public IReadOnlyList<PluginInstruction> GetAllInstructions()
     {
@@ -26,9 +26,11 @@ public sealed class InstructionService
 
         foreach (var plugin in _pluginManager.GetAllPluginInstances())
         {
-            var instructions = GetInstructionsFromPlugin(plugin);
-            all.AddRange(instructions);
+            all.AddRange(plugin.GetInstructions());
         }
+
+        // Include proxy gateway instructions
+        all.AddRange(ProxyInstructions.GetAll());
 
         return all
             .OrderBy(i => i.Category)
@@ -39,16 +41,26 @@ public sealed class InstructionService
 
     /// <summary>
     /// Returns instructions for a specific plugin by name.
+    /// Supports "proxy" as a special name to return proxy gateway instructions.
     /// </summary>
-    /// <param name="pluginName">The unique plugin name.</param>
+    /// <param name="pluginName">The unique plugin name, or "proxy" for proxy instructions.</param>
     /// <returns>Instructions for the specified plugin, or an empty list if not found.</returns>
     public IReadOnlyList<PluginInstruction> GetPluginInstructions(string pluginName)
     {
+        if (pluginName.Equals("proxy", StringComparison.OrdinalIgnoreCase))
+        {
+            return ProxyInstructions.GetAll()
+                .OrderBy(i => i.Category)
+                .ThenBy(i => i.Order)
+                .ToList()
+                .AsReadOnly();
+        }
+
         var plugin = _pluginManager.GetPlugin(pluginName);
         if (plugin is null)
             return Array.Empty<PluginInstruction>();
 
-        return GetInstructionsFromPlugin(plugin)
+        return plugin.GetInstructions()
             .OrderBy(i => i.Category)
             .ThenBy(i => i.Order)
             .ToList()
@@ -56,7 +68,7 @@ public sealed class InstructionService
     }
 
     /// <summary>
-    /// Returns instructions matching a specific category across all plugins.
+    /// Returns instructions matching a specific category across all plugins and proxy.
     /// </summary>
     /// <param name="category">The instruction category to filter by.</param>
     public IReadOnlyList<PluginInstruction> GetByCategory(InstructionCategory category)
@@ -65,19 +77,5 @@ public sealed class InstructionService
             .Where(i => i.Category == category)
             .ToList()
             .AsReadOnly();
-    }
-
-    /// <summary>
-    /// Extracts instructions from a plugin instance using the IPlugin interface via reflection.
-    /// The plugin's generic type is erased so we invoke GetInstructions dynamically.
-    /// </summary>
-    private static IReadOnlyList<PluginInstruction> GetInstructionsFromPlugin(object plugin)
-    {
-        var method = plugin.GetType().GetMethod("GetInstructions");
-        if (method is null)
-            return Array.Empty<PluginInstruction>();
-
-        var result = method.Invoke(plugin, null);
-        return result as IReadOnlyList<PluginInstruction> ?? Array.Empty<PluginInstruction>();
     }
 }

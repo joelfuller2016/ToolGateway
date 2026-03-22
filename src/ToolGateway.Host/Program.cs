@@ -1,10 +1,13 @@
 using System.Diagnostics;
 using System.Net;
+using System.Text.Json;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
 using ToolGateway.Host.Components;
+using ToolGateway.Host.Data;
 using ToolGateway.Host.Services;
 using ToolGateway.Plugins.OpenCli;
 using ToolGateway.Plugins.OpenCli.HealthChecks;
@@ -37,6 +40,14 @@ builder.Services.AddSingleton<TestRunnerService>();
 builder.Services.AddSingleton<ITestRunnerService>(sp => sp.GetRequiredService<TestRunnerService>());
 builder.Services.AddSingleton<GitUpdateService>();
 builder.Services.AddSingleton<InstructionService>();
+builder.Services.AddSingleton<SettingsService>();
+
+// ---------------------------------------------------------------------------
+// EF Core SQLite
+// ---------------------------------------------------------------------------
+var dbPath = Path.Combine(builder.Environment.ContentRootPath, "toolgateway.db");
+builder.Services.AddDbContextFactory<ToolGatewayDbContext>(options =>
+    options.UseSqlite($"Data Source={dbPath}"));
 
 // ---------------------------------------------------------------------------
 // Proxy gateway services
@@ -47,7 +58,8 @@ builder.Services.AddHttpForwarder();
 builder.Services.AddHttpClient();
 
 // ---------------------------------------------------------------------------
-// OpenCLI plugin registration
+// OpenCLI plugin services (registered here instead of OpenCliPlugin.RegisterServices
+// because DI registration must happen before Build())
 // ---------------------------------------------------------------------------
 builder.Services.AddSingleton<OpenCliPlugin>();
 builder.Services.AddSingleton<OpenCliService>();
@@ -70,6 +82,64 @@ builder.Services.AddHealthChecks()
 // Build
 // ---------------------------------------------------------------------------
 var app = builder.Build();
+
+// ---------------------------------------------------------------------------
+// Ensure SQLite database is created + seed on first run
+// ---------------------------------------------------------------------------
+{
+    var dbFactory = app.Services.GetRequiredService<IDbContextFactory<ToolGatewayDbContext>>();
+    await using var db = dbFactory.CreateDbContext();
+    await db.Database.EnsureCreatedAsync();
+
+    // Seed proxy API settings from appsettings.json if DB is empty (first run)
+    if (!await db.ProxyApiSettings.AnyAsync())
+    {
+        var proxySettings = new ProxySettings();
+        app.Configuration.GetSection("Proxy").Bind(proxySettings);
+
+        foreach (var seedApi in proxySettings.Apis)
+        {
+            if (!string.IsNullOrWhiteSpace(seedApi.Name) && !string.IsNullOrWhiteSpace(seedApi.BaseUrl))
+            {
+                db.ProxyApiSettings.Add(new ProxyApiSettingEntity
+                {
+                    Name = seedApi.Name,
+                    BaseUrl = seedApi.BaseUrl,
+                    Description = seedApi.Description,
+                    Enabled = seedApi.Enabled,
+                    TimeoutSeconds = seedApi.TimeoutSeconds,
+                    DefaultHeadersJson = JsonSerializer.Serialize(seedApi.DefaultHeaders)
+                });
+            }
+        }
+        await db.SaveChangesAsync();
+
+        var startupLogger = app.Services.GetRequiredService<ILogger<Program>>();
+        startupLogger.LogInformation("Seeded {Count} proxy API configurations from appsettings.json",
+            proxySettings.Apis.Count);
+    }
+
+    // Seed default app settings if table is empty
+    if (!await db.AppSettings.AnyAsync())
+    {
+        db.AppSettings.AddRange(
+            new AppSettingEntity
+            {
+                Key = "Proxy:MaxLogEntries",
+                Value = "1000",
+                Category = "Proxy",
+                Description = "Maximum proxy log entries in memory"
+            },
+            new AppSettingEntity
+            {
+                Key = "Proxy:MaxBodyLogSize",
+                Value = "8192",
+                Category = "Proxy",
+                Description = "Max body size captured in proxy logs (bytes)"
+            });
+        await db.SaveChangesAsync();
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Initialize plugins
@@ -105,7 +175,7 @@ app.MapOpenApi();
 // Initialize proxy registry
 // ---------------------------------------------------------------------------
 var proxyRegistry = app.Services.GetRequiredService<ProxyApiRegistry>();
-proxyRegistry.LoadFromConfiguration();
+proxyRegistry.LoadFromDatabase();
 
 // Apply proxy log settings from configuration
 var proxyLogService = app.Services.GetRequiredService<ProxyLogService>();
@@ -194,17 +264,14 @@ api.MapPost("/tests/{plugin}/{test}/run",
 
 // -- Admin -----------------------------------------------------------------
 api.MapPost("/admin/update/{plugin}",
-    async (string plugin, GitUpdateService git, IPluginManager pm, CancellationToken ct) =>
+    async (string plugin, GitUpdateService git, PluginManager pm, CancellationToken ct) =>
     {
-        // Resolve plugin config to obtain repo URL and local path.
+        // Resolve plugin and its config.
         var pluginInstance = pm.GetPlugin(plugin);
         if (pluginInstance is null)
             return Results.NotFound(new { Error = $"Plugin '{plugin}' not found." });
 
-        // Extract IPluginConfig properties via reflection (generic type is erased).
-        var configType = pluginInstance.GetType().GetProperty("Config",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        var config = configType?.GetValue(pluginInstance) as IPluginConfig;
+        var config = pm.GetPluginConfig(plugin) as IPluginConfig;
 
         if (config is null || string.IsNullOrWhiteSpace(config.RepositoryUrl) || string.IsNullOrWhiteSpace(config.LocalPath))
         {
@@ -214,6 +281,32 @@ api.MapPost("/admin/update/{plugin}",
         var updateResult = await git.UpdatePluginRepoAsync(config.RepositoryUrl, config.LocalPath, ct);
         return Results.Ok(updateResult);
     });
+
+// -- Settings ---------------------------------------------------------------
+api.MapGet("/settings", async (SettingsService svc, string? category, CancellationToken ct) =>
+    Results.Ok(await svc.GetAllAsync(category, ct)));
+
+api.MapGet("/settings/categories", async (SettingsService svc, CancellationToken ct) =>
+    Results.Ok(await svc.GetCategoriesAsync(ct)));
+
+api.MapGet("/settings/{key}", async (string key, SettingsService svc, CancellationToken ct) =>
+{
+    var setting = await svc.GetAsync(key, ct);
+    return setting is null ? Results.NotFound() : Results.Ok(setting);
+});
+
+api.MapPost("/settings", async (AppSettingEntity setting, SettingsService svc, CancellationToken ct) =>
+{
+    if (setting is null || string.IsNullOrWhiteSpace(setting.Key) || string.IsNullOrWhiteSpace(setting.Value))
+        return Results.BadRequest(new { Error = "Key and Value are required." });
+
+    var category = string.IsNullOrWhiteSpace(setting.Category) ? "General" : setting.Category;
+    await svc.SetAsync(setting.Key, setting.Value, setting.Description, category, ct);
+    return Results.Ok(setting);
+});
+
+api.MapDelete("/settings/{key}", async (string key, SettingsService svc, CancellationToken ct) =>
+    await svc.DeleteAsync(key, ct) ? Results.Ok() : Results.NotFound());
 
 // -- Proxy Config API -------------------------------------------------------
 api.MapGet("/proxy/apis", (ProxyApiRegistry reg) =>

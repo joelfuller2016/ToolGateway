@@ -65,7 +65,7 @@ public sealed class TestRunnerService : ITestRunnerService
     public async Task<TestResult> RunTestAsync(string pluginName, string testName, CancellationToken ct)
     {
         var tests = _discovery.GetTestInstancesForPlugin(pluginName);
-        var target = tests.FirstOrDefault(t => GetTestName(t) == testName);
+        var target = tests.FirstOrDefault(t => t.TestName == testName);
 
         if (target is null)
         {
@@ -85,42 +85,19 @@ public sealed class TestRunnerService : ITestRunnerService
 
     /// <summary>
     /// Executes a single test instance with full error isolation and timing.
-    /// Uses the actual interface type for method resolution to support explicit implementations.
+    /// Uses the <see cref="IPluginTestBase"/> interface directly -- no reflection needed.
     /// </summary>
-    private async Task<TestResult> ExecuteTestSafe(string pluginName, object testInstance, CancellationToken ct)
+    private async Task<TestResult> ExecuteTestSafe(string pluginName, IPluginTestBase testInstance, CancellationToken ct)
     {
-        var testName = GetTestName(testInstance);
-        var category = GetTestCategory(testInstance);
+        var testName = testInstance.TestName;
+        var category = testInstance.Category;
         var sw = Stopwatch.StartNew();
 
         try
         {
             _logger.LogDebug("Running test {PluginName}/{TestName}", pluginName, testName);
 
-            // Resolve RunAsync through the interface type (handles explicit implementations)
-            var interfaceType = testInstance.GetType()
-                .GetInterfaces()
-                .FirstOrDefault(i => i.IsGenericType &&
-                                     i.GetGenericTypeDefinition() == typeof(IPluginTest<>));
-
-            var runMethod = interfaceType?.GetMethod(nameof(IPluginTest<object>.RunAsync))
-                            ?? testInstance.GetType().GetMethod(nameof(IPluginTest<object>.RunAsync));
-
-            if (runMethod is null)
-            {
-                sw.Stop();
-                return new TestResult(
-                    Passed: false,
-                    TestName: testName,
-                    PluginName: pluginName,
-                    Category: category,
-                    Message: "Test type does not expose a RunAsync method.",
-                    Duration: sw.Elapsed,
-                    ErrorDetail: null);
-            }
-
-            var task = (Task<TestResult>)runMethod.Invoke(testInstance, [ct])!;
-            var result = await task;
+            var result = await testInstance.RunAsync(ct);
             sw.Stop();
 
             _logger.LogDebug("Test {PluginName}/{TestName} completed: {Passed} in {Duration}ms",
@@ -154,17 +131,5 @@ public sealed class TestRunnerService : ITestRunnerService
                 Duration: sw.Elapsed,
                 ErrorDetail: ex.Message) { Exception = ex };
         }
-    }
-
-    private static string GetTestName(object testInstance)
-    {
-        var prop = testInstance.GetType().GetProperty(nameof(IPluginTest<object>.TestName));
-        return prop?.GetValue(testInstance) as string ?? "Unknown";
-    }
-
-    private static TestCategory GetTestCategory(object testInstance)
-    {
-        var prop = testInstance.GetType().GetProperty(nameof(IPluginTest<object>.Category));
-        return prop?.GetValue(testInstance) is TestCategory cat ? cat : TestCategory.Unit;
     }
 }
