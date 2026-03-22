@@ -45,8 +45,9 @@ builder.Services.AddSingleton<SettingsService>();
 // ---------------------------------------------------------------------------
 // EF Core SQLite
 // ---------------------------------------------------------------------------
+var dbPath = Path.Combine(builder.Environment.ContentRootPath, "toolgateway.db");
 builder.Services.AddDbContextFactory<ToolGatewayDbContext>(options =>
-    options.UseSqlite("Data Source=toolgateway.db"));
+    options.UseSqlite($"Data Source={dbPath}"));
 
 // ---------------------------------------------------------------------------
 // Proxy gateway services
@@ -296,7 +297,11 @@ api.MapGet("/settings/{key}", async (string key, SettingsService svc, Cancellati
 
 api.MapPost("/settings", async (AppSettingEntity setting, SettingsService svc, CancellationToken ct) =>
 {
-    await svc.SetAsync(setting.Key, setting.Value, setting.Description, setting.Category, ct);
+    if (setting is null || string.IsNullOrWhiteSpace(setting.Key) || string.IsNullOrWhiteSpace(setting.Value))
+        return Results.BadRequest(new { Error = "Key and Value are required." });
+
+    var category = string.IsNullOrWhiteSpace(setting.Category) ? "General" : setting.Category;
+    await svc.SetAsync(setting.Key, setting.Value, setting.Description, category, ct);
     return Results.Ok(setting);
 });
 

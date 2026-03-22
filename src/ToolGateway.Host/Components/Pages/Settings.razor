@@ -310,24 +310,38 @@ else
             return;
         }
 
-        ProxyRegistry.AddOrUpdate(_proxyForm);
-        _showProxyForm = false;
-        _success = $"API '{_proxyForm.Name}' saved successfully.";
-        LoadProxyApis();
+        try
+        {
+            ProxyRegistry.AddOrUpdate(_proxyForm);
+            _showProxyForm = false;
+            _success = $"API '{_proxyForm.Name}' saved successfully.";
+            LoadProxyApis();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to save API: {ex.Message}";
+        }
     }
 
     private void DeleteProxy(string name)
     {
         ClearMessages();
 
-        if (ProxyRegistry.Remove(name))
+        try
         {
-            _success = $"API '{name}' deleted.";
-            LoadProxyApis();
+            if (ProxyRegistry.Remove(name))
+            {
+                _success = $"API '{name}' deleted.";
+                LoadProxyApis();
+            }
+            else
+            {
+                _error = $"API '{name}' not found.";
+            }
         }
-        else
+        catch (Exception ex)
         {
-            _error = $"API '{name}' not found.";
+            _error = $"Failed to delete API: {ex.Message}";
         }
     }
 
@@ -377,24 +391,38 @@ else
             return;
         }
 
-        await SettingsService.SetAsync(_settingKey, _settingValue, _settingDescription, _settingCategory);
-        _showSettingForm = false;
-        _success = $"Setting '{_settingKey}' saved.";
-        await LoadSettings();
+        try
+        {
+            await SettingsService.SetAsync(_settingKey, _settingValue, _settingDescription, _settingCategory);
+            _showSettingForm = false;
+            _success = $"Setting '{_settingKey}' saved.";
+            await LoadSettings();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to save setting: {ex.Message}";
+        }
     }
 
     private async Task DeleteSetting(string key)
     {
         ClearMessages();
 
-        if (await SettingsService.DeleteAsync(key))
+        try
         {
-            _success = $"Setting '{key}' deleted.";
-            await LoadSettings();
+            if (await SettingsService.DeleteAsync(key))
+            {
+                _success = $"Setting '{key}' deleted.";
+                await LoadSettings();
+            }
+            else
+            {
+                _error = $"Setting '{key}' not found.";
+            }
         }
-        else
+        catch (Exception ex)
         {
-            _error = $"Setting '{key}' not found.";
+            _error = $"Failed to delete setting: {ex.Message}";
         }
     }
 

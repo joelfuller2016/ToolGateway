@@ -107,15 +107,16 @@ public sealed class ProxyApiRegistry
         return true;
     }
 
-    private static ProxyApiConfig MapToConfig(ProxyApiSettingEntity entity)
+    private ProxyApiConfig MapToConfig(ProxyApiSettingEntity entity)
     {
         Dictionary<string, string> headers;
         try
         {
             headers = JsonSerializer.Deserialize<Dictionary<string, string>>(entity.DefaultHeadersJson) ?? new();
         }
-        catch
+        catch (JsonException ex)
         {
+            _logger.LogWarning(ex, "Failed to deserialize DefaultHeaders for proxy API '{Name}', using empty headers", entity.Name);
             headers = new();
         }
 

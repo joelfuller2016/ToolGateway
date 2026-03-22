@@ -140,7 +140,10 @@ public sealed partial class OpenCliService : IDisposable
         // SECURITY: Validate args for shell metacharacters (defense-in-depth)
         var invalidArg = ValidateArgs(request.Args);
         if (invalidArg is not null)
-            return new RunCommandResult($"Invalid argument: {invalidArg}", -1, null);
+        {
+            _logger.LogWarning("Rejected CLI argument at position {Index} due to invalid characters", Array.IndexOf(request.Args, invalidArg));
+            return new RunCommandResult("One or more arguments contain invalid characters.", -1, null);
+        }
 
         var validFormats = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "json", "yaml", "table", "csv", "md" };
         var format = validFormats.Contains(request.Format) ? request.Format : "json";
