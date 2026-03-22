@@ -15,8 +15,8 @@ public sealed class PluginManager : IPluginManager
     private readonly ILogger<PluginManager> _logger;
 
     /// <summary>
-    /// Each entry stores the plugin instance (as object, since concrete generic type varies),
-    /// the config instance, the metadata, and a typed initializer delegate.
+    /// Each entry stores the plugin instance via the non-generic <see cref="IPlugin"/> interface,
+    /// the config instance, the metadata, and typed lifecycle delegates.
     /// </summary>
     private readonly ConcurrentDictionary<string, PluginRegistration> _plugins = new(StringComparer.OrdinalIgnoreCase);
 
@@ -65,7 +65,7 @@ public sealed class PluginManager : IPluginManager
     {
         if (_plugins.TryGetValue(name, out var reg))
         {
-            return GetStatusFromPlugin(reg.Plugin);
+            return reg.Plugin.Status;
         }
 
         _logger.LogWarning("Attempted to get status for unknown plugin: {PluginName}", name);
@@ -73,7 +73,7 @@ public sealed class PluginManager : IPluginManager
     }
 
     /// <inheritdoc />
-    public object? GetPlugin(string name)
+    public IPlugin? GetPlugin(string name)
     {
         return _plugins.TryGetValue(name, out var reg) ? reg.Plugin : null;
     }
@@ -105,7 +105,7 @@ public sealed class PluginManager : IPluginManager
                 _logger.LogInformation("Initializing plugin: {PluginName}", name);
                 await registration.Initializer(ct);
                 _logger.LogInformation("Plugin {PluginName} initialized successfully (status: {Status})",
-                    name, GetStatusFromPlugin(registration.Plugin));
+                    name, registration.Plugin.Status);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -146,10 +146,10 @@ public sealed class PluginManager : IPluginManager
     }
 
     /// <summary>
-    /// Returns the list of all registered plugin instances (untyped).
+    /// Returns the list of all registered plugin instances via the non-generic <see cref="IPlugin"/> interface.
     /// Used by <see cref="InstructionService"/> and other internal services.
     /// </summary>
-    internal IEnumerable<object> GetAllPluginInstances() =>
+    internal IEnumerable<IPlugin> GetAllPluginInstances() =>
         _plugins.Values.Select(r => r.Plugin);
 
     /// <summary>
@@ -158,21 +158,8 @@ public sealed class PluginManager : IPluginManager
     internal object? GetPluginConfig(string name) =>
         _plugins.TryGetValue(name, out var reg) ? reg.Config : null;
 
-    private static PluginStatus GetStatusFromPlugin(object plugin)
-    {
-        // All plugins implement IPlugin<TConfig> which has a Status property.
-        // We access it through reflection since the generic type is erased here.
-        var statusProp = plugin.GetType().GetProperty("Status");
-        if (statusProp is not null && statusProp.PropertyType == typeof(PluginStatus))
-        {
-            return (PluginStatus)statusProp.GetValue(plugin)!;
-        }
-
-        return PluginStatus.Unloaded;
-    }
-
     private sealed record PluginRegistration(
-        object Plugin,
+        IPlugin Plugin,
         object Config,
         PluginMetadata Metadata,
         Func<CancellationToken, Task> Initializer,

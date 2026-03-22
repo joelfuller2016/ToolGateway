@@ -77,67 +77,69 @@ public sealed class ProxyApiRegistry
     private void SaveToSettings()
     {
         lock (_saveLock)
-        try
         {
-            var json = File.ReadAllText(_settingsPath);
-            using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-
-            using var ms = new MemoryStream();
-            using var writer = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true });
-
-            writer.WriteStartObject();
-
-            foreach (var prop in root.EnumerateObject())
+            try
             {
-                if (prop.Name == "Proxy")
-                    continue; // We'll rewrite this section
-                prop.WriteTo(writer);
-            }
+                var json = File.ReadAllText(_settingsPath);
+                using var doc = JsonDocument.Parse(json);
+                var root = doc.RootElement;
 
-            // Write updated Proxy section
-            writer.WritePropertyName("Proxy");
-            writer.WriteStartObject();
-            writer.WritePropertyName("Apis");
-            writer.WriteStartArray();
+                using var ms = new MemoryStream();
+                using var writer = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true });
 
-            foreach (var api in _apis.Values.OrderBy(a => a.Name))
-            {
                 writer.WriteStartObject();
-                writer.WriteString("Name", api.Name);
-                writer.WriteString("BaseUrl", api.BaseUrl);
-                if (api.Description is not null)
-                    writer.WriteString("Description", api.Description);
-                writer.WriteBoolean("Enabled", api.Enabled);
-                writer.WriteNumber("TimeoutSeconds", api.TimeoutSeconds);
 
-                if (api.DefaultHeaders.Count > 0)
+                foreach (var prop in root.EnumerateObject())
                 {
-                    writer.WritePropertyName("DefaultHeaders");
+                    if (prop.Name == "Proxy")
+                        continue; // We'll rewrite this section
+                    prop.WriteTo(writer);
+                }
+
+                // Write updated Proxy section
+                writer.WritePropertyName("Proxy");
+                writer.WriteStartObject();
+                writer.WritePropertyName("Apis");
+                writer.WriteStartArray();
+
+                foreach (var api in _apis.Values.OrderBy(a => a.Name))
+                {
                     writer.WriteStartObject();
-                    foreach (var (key, value) in api.DefaultHeaders)
-                        writer.WriteString(key, value);
+                    writer.WriteString("Name", api.Name);
+                    writer.WriteString("BaseUrl", api.BaseUrl);
+                    if (api.Description is not null)
+                        writer.WriteString("Description", api.Description);
+                    writer.WriteBoolean("Enabled", api.Enabled);
+                    writer.WriteNumber("TimeoutSeconds", api.TimeoutSeconds);
+
+                    if (api.DefaultHeaders.Count > 0)
+                    {
+                        writer.WritePropertyName("DefaultHeaders");
+                        writer.WriteStartObject();
+                        foreach (var (key, value) in api.DefaultHeaders)
+                            writer.WriteString(key, value);
+                        writer.WriteEndObject();
+                    }
+
                     writer.WriteEndObject();
                 }
 
+                writer.WriteEndArray();
                 writer.WriteEndObject();
+
+                writer.WriteEndObject();
+                writer.Flush();
+
+                // Atomic write: write to temp file then rename to avoid corruption on crash
+                var tempPath = _settingsPath + ".tmp";
+                File.WriteAllBytes(tempPath, ms.ToArray());
+                File.Move(tempPath, _settingsPath, overwrite: true);
+                _logger.LogInformation("Saved {Count} proxy API configurations to appsettings.json", _apis.Count);
             }
-
-            writer.WriteEndArray();
-            writer.WriteEndObject();
-
-            writer.WriteEndObject();
-            writer.Flush();
-
-            // Atomic write: write to temp file then rename to avoid corruption on crash
-            var tempPath = _settingsPath + ".tmp";
-            File.WriteAllBytes(tempPath, ms.ToArray());
-            File.Move(tempPath, _settingsPath, overwrite: true);
-            _logger.LogInformation("Saved {Count} proxy API configurations to appsettings.json", _apis.Count);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to save proxy settings");
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to save proxy settings");
+            }
         }
     }
 }

@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.Net;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
 using ToolGateway.Host.Components;
+using ToolGateway.Host.Data;
 using ToolGateway.Host.Services;
 using ToolGateway.Plugins.OpenCli;
 using ToolGateway.Plugins.OpenCli.HealthChecks;
@@ -39,6 +41,12 @@ builder.Services.AddSingleton<GitUpdateService>();
 builder.Services.AddSingleton<InstructionService>();
 
 // ---------------------------------------------------------------------------
+// EF Core SQLite
+// ---------------------------------------------------------------------------
+builder.Services.AddDbContextFactory<ToolGatewayDbContext>(options =>
+    options.UseSqlite("Data Source=toolgateway.db"));
+
+// ---------------------------------------------------------------------------
 // Proxy gateway services
 // ---------------------------------------------------------------------------
 builder.Services.AddSingleton<ProxyApiRegistry>();
@@ -70,6 +78,15 @@ builder.Services.AddHealthChecks()
 // Build
 // ---------------------------------------------------------------------------
 var app = builder.Build();
+
+// ---------------------------------------------------------------------------
+// Ensure SQLite database is created
+// ---------------------------------------------------------------------------
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<ToolGatewayDbContext>();
+    await db.Database.EnsureCreatedAsync();
+}
 
 // ---------------------------------------------------------------------------
 // Initialize plugins

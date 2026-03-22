@@ -133,9 +133,9 @@ public sealed class ProxyLoggingMiddleware
 
                     await responseBodyStream.CopyToAsync(originalBody);
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // If response capture fails (e.g. stream disposed), don't crash
+                    _logger.LogWarning(ex, "Failed to capture proxy response body for logging");
                 }
 
                 context.Response.Body = originalBody;

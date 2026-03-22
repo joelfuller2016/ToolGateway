@@ -5,14 +5,10 @@ using ToolGateway.Contracts.Models;
 namespace ToolGateway.Contracts;
 
 /// <summary>
-/// Core contract for a gateway plugin, parameterized by its strongly-typed configuration.
-/// Plugins register their routes, services, and documentation through this interface.
+/// Non-generic plugin interface providing compile-time access to common members
+/// without requiring knowledge of the plugin's configuration type.
 /// </summary>
-/// <typeparam name="TConfig">
-/// The plugin-specific configuration type, which must be a reference type implementing
-/// <see cref="IPluginConfig"/> and providing a parameterless constructor for deserialization.
-/// </typeparam>
-public interface IPlugin<TConfig> where TConfig : class, IPluginConfig, new()
+public interface IPlugin
 {
     /// <summary>
     /// Gets the immutable metadata describing this plugin.
@@ -24,6 +20,29 @@ public interface IPlugin<TConfig> where TConfig : class, IPluginConfig, new()
     /// </summary>
     PluginStatus Status { get; }
 
+    /// <summary>
+    /// Registers the plugin's HTTP endpoints with the ASP.NET Core routing system.
+    /// </summary>
+    /// <param name="routes">The endpoint route builder to register routes with.</param>
+    void RegisterRoutes(IEndpointRouteBuilder routes);
+
+    /// <summary>
+    /// Returns the plugin's documentation instructions for display in the gateway dashboard.
+    /// </summary>
+    /// <returns>An ordered, read-only list of plugin instructions.</returns>
+    IReadOnlyList<PluginInstruction> GetInstructions();
+}
+
+/// <summary>
+/// Core contract for a gateway plugin, parameterized by its strongly-typed configuration.
+/// Plugins register their routes, services, and documentation through this interface.
+/// </summary>
+/// <typeparam name="TConfig">
+/// The plugin-specific configuration type, which must be a reference type implementing
+/// <see cref="IPluginConfig"/> and providing a parameterless constructor for deserialization.
+/// </typeparam>
+public interface IPlugin<TConfig> : IPlugin where TConfig : class, IPluginConfig, new()
+{
     /// <summary>
     /// Initializes the plugin with the provided configuration.
     /// Implementations should validate the configuration and prepare internal state.
@@ -41,22 +60,10 @@ public interface IPlugin<TConfig> where TConfig : class, IPluginConfig, new()
     Task ShutdownAsync(CancellationToken ct);
 
     /// <summary>
-    /// Registers the plugin's HTTP endpoints with the ASP.NET Core routing system.
-    /// </summary>
-    /// <param name="routes">The endpoint route builder to register routes with.</param>
-    void RegisterRoutes(IEndpointRouteBuilder routes);
-
-    /// <summary>
     /// Registers the plugin's services with the dependency injection container.
     /// </summary>
     /// <param name="services">The service collection to register services with.</param>
     void RegisterServices(IServiceCollection services);
-
-    /// <summary>
-    /// Returns the plugin's documentation instructions for display in the gateway dashboard.
-    /// </summary>
-    /// <returns>An ordered, read-only list of plugin instructions.</returns>
-    IReadOnlyList<PluginInstruction> GetInstructions();
 
     /// <summary>
     /// Gets the <see cref="Type"/> of the plugin's configuration class.

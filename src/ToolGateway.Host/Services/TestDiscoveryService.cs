@@ -20,9 +20,10 @@ public sealed class TestDiscoveryService : ITestDiscoveryService
     private readonly ConcurrentDictionary<string, PluginTestGroup> _cache = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Stores the raw test instances keyed by plugin name for execution.
+    /// Stores the test instances keyed by plugin name for execution.
+    /// Uses <see cref="IPluginTestBase"/> to avoid reflection at runtime.
     /// </summary>
-    private readonly ConcurrentDictionary<string, List<object>> _testInstances = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, List<IPluginTestBase>> _testInstances = new(StringComparer.OrdinalIgnoreCase);
 
     private volatile bool _discovered;
     private readonly object _discoveryLock = new();
@@ -47,9 +48,6 @@ public sealed class TestDiscoveryService : ITestDiscoveryService
     {
         EnsureDiscovered();
 
-        var pluginTypeName = typeof(TPlugin).Name;
-
-        // Search all cached test instances for those matching the requested TPlugin type.
         var results = new List<IPluginTest<TPlugin>>();
 
         foreach (var (_, tests) in _testInstances)
@@ -67,9 +65,9 @@ public sealed class TestDiscoveryService : ITestDiscoveryService
     }
 
     /// <summary>
-    /// Returns all raw test instances for a given plugin name (for the runner).
+    /// Returns all test instances for a given plugin name (for the runner).
     /// </summary>
-    internal IReadOnlyList<object> GetTestInstancesForPlugin(string pluginName)
+    internal IReadOnlyList<IPluginTestBase> GetTestInstancesForPlugin(string pluginName)
     {
         EnsureDiscovered();
 
@@ -78,17 +76,17 @@ public sealed class TestDiscoveryService : ITestDiscoveryService
             return tests.AsReadOnly();
         }
 
-        return Array.Empty<object>();
+        return Array.Empty<IPluginTestBase>();
     }
 
     /// <summary>
-    /// Returns all raw test instances across all plugins (for the runner).
+    /// Returns all test instances across all plugins (for the runner).
     /// </summary>
-    internal IReadOnlyList<(string PluginName, object TestInstance)> GetAllTestInstances()
+    internal IReadOnlyList<(string PluginName, IPluginTestBase TestInstance)> GetAllTestInstances()
     {
         EnsureDiscovered();
 
-        var all = new List<(string, object)>();
+        var all = new List<(string, IPluginTestBase)>();
         foreach (var (name, tests) in _testInstances)
         {
             foreach (var t in tests)
@@ -150,21 +148,15 @@ public sealed class TestDiscoveryService : ITestDiscoveryService
                 if (type.IsAbstract || type.IsInterface || type.IsGenericTypeDefinition)
                     continue;
 
-                // Check if this type implements IPluginTest<T> for some T.
-                var pluginTestInterface = type.GetInterfaces()
-                    .FirstOrDefault(i => i.IsGenericType && i.GetGenericTypeDefinition() == openGeneric);
-
-                if (pluginTestInterface is null)
+                // Check if this type implements IPluginTestBase (which IPluginTest<T> extends).
+                if (!typeof(IPluginTestBase).IsAssignableFrom(type))
                     continue;
 
-                // Extract the TPlugin type argument.
-                var pluginType = pluginTestInterface.GetGenericArguments()[0];
-
                 // Instantiate via DI.
-                object instance;
+                IPluginTestBase instance;
                 try
                 {
-                    instance = ActivatorUtilities.CreateInstance(_services, type);
+                    instance = (IPluginTestBase)ActivatorUtilities.CreateInstance(_services, type);
                 }
                 catch
                 {
@@ -172,20 +164,12 @@ public sealed class TestDiscoveryService : ITestDiscoveryService
                     continue;
                 }
 
-                // Read properties from the test instance via the interface.
-                var pluginNameProp = pluginTestInterface.GetProperty(nameof(IPluginTest<object>.PluginName));
-                var testNameProp = pluginTestInterface.GetProperty(nameof(IPluginTest<object>.TestName));
-                var categoryProp = pluginTestInterface.GetProperty(nameof(IPluginTest<object>.Category));
-
-                if (pluginNameProp is null || testNameProp is null || categoryProp is null)
-                    continue;
-
-                var pluginName = (string)pluginNameProp.GetValue(instance)!;
-                var testName = (string)testNameProp.GetValue(instance)!;
-                var category = (TestCategory)categoryProp.GetValue(instance)!;
+                var pluginName = instance.PluginName;
+                var testName = instance.TestName;
+                var category = instance.Category;
 
                 // Store the instance.
-                var instances = _testInstances.GetOrAdd(pluginName, _ => new List<object>());
+                var instances = _testInstances.GetOrAdd(pluginName, _ => new List<IPluginTestBase>());
                 instances.Add(instance);
 
                 // Build/update the PluginTestGroup.

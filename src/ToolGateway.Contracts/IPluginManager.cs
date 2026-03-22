@@ -22,12 +22,11 @@ public interface IPluginManager
     PluginStatus GetPluginStatus(string name);
 
     /// <summary>
-    /// Gets a plugin instance by name, returned as <see cref="object"/> because the
-    /// concrete <c>IPlugin&lt;TConfig&gt;</c> type is not known at compile time.
+    /// Gets a plugin instance by name via the non-generic <see cref="IPlugin"/> interface.
     /// </summary>
     /// <param name="name">The unique plugin name.</param>
     /// <returns>The plugin instance, or <c>null</c> if no plugin with the given name is registered.</returns>
-    object? GetPlugin(string name);
+    IPlugin? GetPlugin(string name);
 
     /// <summary>
     /// Gets a plugin instance by its concrete type.
