@@ -3,10 +3,5 @@ obj/
 .vs/
 *.user
 *.suo
-appsettings.Development.json
 .gsd-*/
 .worktrees/
-
-# SQLite WAL files
-*.db-shm
-*.db-wal
