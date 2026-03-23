@@ -37,6 +37,7 @@ public sealed class DaemonPortAvailableTest : IPluginTest<OpenCliPlugin>
                 BaseAddress = new Uri($"http://localhost:{_config.DaemonPort}"),
                 Timeout = TimeSpan.FromSeconds(3)
             };
+            httpClient.DefaultRequestHeaders.Add("X-OpenCLI", "1");
 
             try
             {

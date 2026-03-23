@@ -32,6 +32,7 @@ public sealed class DaemonHealthCheck : IPluginHealthCheck<OpenCliPlugin>
                 BaseAddress = new Uri($"http://localhost:{_config.DaemonPort}"),
                 Timeout = TimeSpan.FromSeconds(5)
             };
+            httpClient.DefaultRequestHeaders.Add("X-OpenCLI", "1");
 
             var response = await httpClient.GetAsync("/status", cancellationToken);
 

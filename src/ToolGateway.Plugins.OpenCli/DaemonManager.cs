@@ -73,6 +73,7 @@ public sealed class DaemonManager : BackgroundService
             BaseAddress = new Uri($"http://localhost:{_config.DaemonPort}"),
             Timeout = TimeSpan.FromSeconds(5)
         };
+        _httpClient.DefaultRequestHeaders.Add("X-OpenCLI", "1");
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

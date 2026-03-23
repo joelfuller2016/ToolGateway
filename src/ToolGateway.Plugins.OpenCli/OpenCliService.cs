@@ -61,6 +61,7 @@ public sealed partial class OpenCliService : IDisposable
             BaseAddress = new Uri($"http://localhost:{_config.DaemonPort}"),
             Timeout = TimeSpan.FromSeconds(10)
         };
+        _httpClient.DefaultRequestHeaders.Add("X-OpenCLI", "1");
     }
 
     /// <summary>
@@ -80,7 +81,8 @@ public sealed partial class OpenCliService : IDisposable
             return new DaemonStatus(
                 IsRunning: true,
                 ExtensionConnected: root.TryGetProperty("extensionConnected", out var ext) && ext.GetBoolean(),
-                PendingCommands: root.TryGetProperty("pendingCommands", out var pc) ? pc.GetInt32() : 0,
+                PendingCommands: root.TryGetProperty("pendingCommands", out var pc) ? pc.GetInt32()
+                    : root.TryGetProperty("pending", out var p) ? p.GetInt32() : 0,
                 Port: _config.DaemonPort,
                 ProcessId: root.TryGetProperty("processId", out var pid) ? pid.GetInt32() : null,
                 Uptime: root.TryGetProperty("uptime", out var up) ? TimeSpan.FromSeconds(up.GetDouble()) : null);

@@ -42,6 +42,7 @@ public sealed class DaemonStartupTest : IPluginTest<OpenCliPlugin>
                 BaseAddress = new Uri($"http://localhost:{_config.DaemonPort}"),
                 Timeout = TimeSpan.FromSeconds(5)
             };
+            httpClient.DefaultRequestHeaders.Add("X-OpenCLI", "1");
 
             var response = await httpClient.GetAsync("/status", ct);
             sw.Stop();

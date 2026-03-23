@@ -33,6 +33,7 @@ public sealed class DaemonHealthEndpointTest : IPluginTest<OpenCliPlugin>
                 BaseAddress = new Uri($"http://localhost:{_config.DaemonPort}"),
                 Timeout = TimeSpan.FromSeconds(5)
             };
+            httpClient.DefaultRequestHeaders.Add("X-OpenCLI", "1");
 
             var response = await httpClient.GetAsync("/status", ct);
             sw.Stop();
@@ -51,8 +52,9 @@ public sealed class DaemonHealthEndpointTest : IPluginTest<OpenCliPlugin>
 
             // Validate expected fields exist
             var root = doc.RootElement;
+            // Daemon v1.3.1+ returns "pending" instead of "pendingCommands"
             var hasExpectedFields = root.TryGetProperty("extensionConnected", out _)
-                && root.TryGetProperty("pendingCommands", out _);
+                && (root.TryGetProperty("pendingCommands", out _) || root.TryGetProperty("pending", out _));
 
             if (hasExpectedFields)
             {
