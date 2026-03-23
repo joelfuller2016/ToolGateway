@@ -1,0 +1,61 @@
+<task id="TASK-013" type="frontend" wave="3">
+  <name>Create Blazor Settings UI page</name>
+  <files>
+    <create>src/ToolGateway.Host/Components/Pages/Settings.razor</create>
+  </files>
+  <depends-on>TASK-009,TASK-011</depends-on>
+  <action>
+    Create a Blazor Server settings management page at /settings.
+
+    The page should have two tabs/sections:
+
+    === Section 1: Proxy API Configuration ===
+    (Replaces the need for the existing ProxyConfig page for DB-backed config)
+    - Table showing all proxy APIs from DB (Name, BaseUrl, Enabled, Timeout, Description)
+    - Add/Edit form (same fields as current ProxyConfig page but saves to DB)
+    - Delete button with confirmation
+    - Real-time cache refresh after changes
+
+    === Section 2: App Settings ===
+    - Table showing all AppSettings grouped by Category
+    - Inline edit for Value column
+    - Add new setting form (Key, Value, Category, Description)
+    - Delete button
+    - Category filter dropdown
+
+    Implementation:
+    1. @page "/settings"
+    2. @rendermode InteractiveServer
+    3. @inject IDbContextFactory&lt;ToolGatewayDbContext&gt; DbFactory
+    4. @inject ProxyApiRegistry ProxyRegistry (to refresh cache after DB changes)
+    5. @inject SettingsService SettingsService
+
+    Use the existing CSS classes (tg-card, tg-btn, form-input, form-label, tg-alert, etc.)
+    from the project's app.css. Match the visual style of existing pages like ProxyConfig.razor.
+
+    Key behaviors:
+    - Proxy API save should: write to DB + call ProxyRegistry.LoadFromDatabase() to refresh cache
+    - App Settings save should: write to DB via SettingsService
+    - All forms validate required fields before saving
+    - Success/error messages displayed as tg-alert divs
+    - Use @bind for form fields, event handlers for save/delete
+
+    Follow patterns from existing pages:
+    - ProxyConfig.razor for the proxy config CRUD pattern
+    - ApiTester.razor for the form builder pattern
+    - Home.razor for the stat grid pattern
+  </action>
+  <verify>
+    <check>Settings.razor exists at Components/Pages/Settings.razor</check>
+    <check>Page is routable at /settings</check>
+    <check>Proxy API section shows all DB-stored proxy configs</check>
+    <check>Proxy API add/edit/delete works and persists to DB</check>
+    <check>App Settings section shows all key-value settings grouped by category</check>
+    <check>App Settings add/edit/delete works and persists to DB</check>
+    <check>Visual style matches existing pages (tg-card, tg-btn, etc.)</check>
+  </verify>
+  <tests>
+    <test file="N/A">Build verification + visual inspection</test>
+  </tests>
+  <done>Fully functional Settings page with proxy config and app settings CRUD</done>
+</task>

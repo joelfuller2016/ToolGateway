@@ -1,0 +1,79 @@
+<task id="TASK-007" type="database" wave="1">
+  <name>Add EF Core SQLite — DbContext, entities, NuGet packages</name>
+  <files>
+    <modify>src/ToolGateway.Host/ToolGateway.Host.csproj</modify>
+    <create>src/ToolGateway.Host/Data/ToolGatewayDbContext.cs</create>
+    <create>src/ToolGateway.Host/Data/ProxyApiSettingEntity.cs</create>
+    <create>src/ToolGateway.Host/Data/AppSettingEntity.cs</create>
+    <modify>src/ToolGateway.Host/Program.cs</modify>
+  </files>
+  <depends-on></depends-on>
+  <action>
+    1. Add NuGet packages to ToolGateway.Host.csproj:
+       - Microsoft.EntityFrameworkCore.Sqlite Version="10.0.5"
+       - Microsoft.EntityFrameworkCore.Design Version="10.0.5" (PrivateAssets=all)
+
+    2. Create Data/ProxyApiSettingEntity.cs:
+       public sealed class ProxyApiSettingEntity
+       {
+           public int Id { get; set; }
+           public string Name { get; set; } = string.Empty;
+           public string BaseUrl { get; set; } = string.Empty;
+           public string? Description { get; set; }
+           public bool Enabled { get; set; } = true;
+           public int TimeoutSeconds { get; set; } = 30;
+           public string DefaultHeadersJson { get; set; } = "{}";  // Serialized Dictionary
+       }
+
+    3. Create Data/AppSettingEntity.cs:
+       public sealed class AppSettingEntity
+       {
+           public string Key { get; set; } = string.Empty;  // PK
+           public string Value { get; set; } = string.Empty;
+           public string? Description { get; set; }
+           public string Category { get; set; } = "General";
+           public DateTime LastModified { get; set; } = DateTime.UtcNow;
+       }
+
+    4. Create Data/ToolGatewayDbContext.cs:
+       public sealed class ToolGatewayDbContext : DbContext
+       {
+           public ToolGatewayDbContext(DbContextOptions&lt;ToolGatewayDbContext&gt; options) : base(options) { }
+           public DbSet&lt;ProxyApiSettingEntity&gt; ProxyApiSettings =&gt; Set&lt;ProxyApiSettingEntity&gt;();
+           public DbSet&lt;AppSettingEntity&gt; AppSettings =&gt; Set&lt;AppSettingEntity&gt;();
+
+           protected override void OnModelCreating(ModelBuilder modelBuilder)
+           {
+               modelBuilder.Entity&lt;ProxyApiSettingEntity&gt;(e =&gt; {
+                   e.HasIndex(x =&gt; x.Name).IsUnique();
+               });
+               modelBuilder.Entity&lt;AppSettingEntity&gt;(e =&gt; {
+                   e.HasKey(x =&gt; x.Key);
+               });
+           }
+       }
+
+    5. In Program.cs, register the DbContextFactory:
+       builder.Services.AddDbContextFactory&lt;ToolGatewayDbContext&gt;(options =&gt;
+           options.UseSqlite("Data Source=toolgateway.db"));
+
+       After app.Build(), add:
+       using (var scope = app.Services.CreateScope())
+       {
+           var db = scope.ServiceProvider.GetRequiredService&lt;ToolGatewayDbContext&gt;();
+           await db.Database.EnsureCreatedAsync();
+       }
+  </action>
+  <verify>
+    <check>EF Core SQLite packages are in ToolGateway.Host.csproj</check>
+    <check>ToolGatewayDbContext exists with ProxyApiSettings and AppSettings DbSets</check>
+    <check>ProxyApiSettingEntity has Name unique index</check>
+    <check>AppSettingEntity has Key as primary key</check>
+    <check>AddDbContextFactory is called in Program.cs</check>
+    <check>EnsureCreatedAsync is called at startup</check>
+  </verify>
+  <tests>
+    <test file="N/A">Build verification + DB file creation on startup</test>
+  </tests>
+  <done>EF Core SQLite fully configured, DbContext registered, DB created on startup</done>
+</task>

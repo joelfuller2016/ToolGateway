@@ -1,0 +1,18 @@
+<task id="TASK-001" type="config" wave="1">
+  <name>Fix appsettings.json port mismatch</name>
+  <files>
+    <modify>src/ToolGateway.Host/appsettings.json</modify>
+  </files>
+  <depends-on></depends-on>
+  <action>
+    Change the resume-builder BaseUrl from "http://localhost:5000" to "http://localhost:5255".
+    Port 5255 is the correct port per the project documentation and launchSettings.json of the Resume Builder project.
+  </action>
+  <verify>
+    <check>appsettings.json resume-builder entry has BaseUrl "http://localhost:5255"</check>
+  </verify>
+  <tests>
+    <test file="N/A">Config-only change, verified by reading the file</test>
+  </tests>
+  <done>resume-builder BaseUrl is http://localhost:5255 in appsettings.json</done>
+</task>

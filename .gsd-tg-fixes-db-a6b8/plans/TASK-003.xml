@@ -1,0 +1,24 @@
+<task id="TASK-003" type="frontend" wave="1">
+  <name>Remove Counter.razor and Weather.razor dead code</name>
+  <files>
+    <modify>src/ToolGateway.Host/Components/Pages/Counter.razor</modify>
+    <modify>src/ToolGateway.Host/Components/Pages/Weather.razor</modify>
+  </files>
+  <depends-on></depends-on>
+  <action>
+    Delete these two files entirely. They are default Blazor Server template pages
+    that serve no purpose in ToolGateway. They are not linked from NavMenu.razor
+    but still exist in the project.
+
+    After deletion, verify no other file references them.
+  </action>
+  <verify>
+    <check>Counter.razor does not exist in Components/Pages/</check>
+    <check>Weather.razor does not exist in Components/Pages/</check>
+    <check>No other .razor or .cs file references Counter or Weather page</check>
+  </verify>
+  <tests>
+    <test file="N/A">Verified by file absence and grep for references</test>
+  </tests>
+  <done>Counter.razor and Weather.razor are deleted with no remaining references</done>
+</task>

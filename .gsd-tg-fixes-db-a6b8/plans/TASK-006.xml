@@ -1,0 +1,71 @@
+<task id="TASK-006" type="backend" wave="1">
+  <name>Add non-generic IPlugin interface, eliminate reflection</name>
+  <files>
+    <create>src/ToolGateway.Contracts/IPluginNonGeneric.cs</create>
+    <modify>src/ToolGateway.Contracts/IPlugin.cs</modify>
+    <modify>src/ToolGateway.Contracts/PluginBase.cs</modify>
+    <modify>src/ToolGateway.Host/Services/PluginManager.cs</modify>
+    <modify>src/ToolGateway.Host/Services/TestRunnerService.cs</modify>
+  </files>
+  <depends-on></depends-on>
+  <action>
+    Create a non-generic IPlugin interface that IPlugin&lt;TConfig&gt; extends.
+    This eliminates reflection in PluginManager and TestRunnerService.
+
+    1. Create IPluginNonGeneric.cs (or just add to IPlugin.cs) with:
+       public interface IPlugin
+       {
+           PluginMetadata Metadata { get; }
+           PluginStatus Status { get; }
+           void RegisterRoutes(IEndpointRouteBuilder routes);
+           IReadOnlyList&lt;PluginInstruction&gt; GetInstructions();
+       }
+
+    2. Make IPlugin&lt;TConfig&gt; extend IPlugin:
+       public interface IPlugin&lt;TConfig&gt; : IPlugin where TConfig : ...
+
+    3. Update PluginBase&lt;TConfig&gt; — it already implements all these members,
+       just ensure it satisfies the new interface.
+
+    4. Refactor PluginManager:
+       - Change _plugins dictionary to store (IPlugin Plugin, ...) instead of (object Plugin, ...)
+       - GetPlugin(name) returns IPlugin? instead of object?
+       - GetStatusFromPlugin() directly accesses plugin.Status — NO reflection
+       - GetAllPluginInstances() returns IEnumerable&lt;IPlugin&gt;
+       - Update IPluginManager interface accordingly
+
+    5. Refactor TestRunnerService:
+       - ExecuteTestSafe still needs reflection for RunAsync (generic), but
+         GetTestName/GetTestCategory should use a non-generic IPluginTest base if possible.
+       - At minimum, add a non-generic IPluginTestBase interface with TestName, Category, PluginName.
+       - IPluginTest&lt;T&gt; extends IPluginTestBase.
+       - TestRunnerService uses IPluginTestBase for property access, only reflection for RunAsync.
+
+    Also add IPluginTestBase to Contracts:
+       public interface IPluginTestBase
+       {
+           string TestName { get; }
+           string Description { get; }
+           TestCategory Category { get; }
+           string PluginName { get; }
+           Task&lt;TestResult&gt; RunAsync(CancellationToken ct);
+       }
+
+    Then IPluginTest&lt;TPlugin&gt; : IPluginTestBase
+
+    This eliminates ALL reflection in TestRunnerService too.
+  </action>
+  <verify>
+    <check>IPlugin non-generic interface exists with Status, Metadata, GetInstructions</check>
+    <check>IPlugin&lt;TConfig&gt; extends IPlugin</check>
+    <check>PluginManager.GetStatusFromPlugin no longer uses reflection (no GetProperty calls)</check>
+    <check>PluginManager.GetPlugin returns IPlugin? not object?</check>
+    <check>IPluginTestBase exists with RunAsync, TestName, Category, PluginName</check>
+    <check>TestRunnerService uses IPluginTestBase — no reflection for RunAsync/GetTestName/GetTestCategory</check>
+    <check>IPluginManager.GetPlugin returns IPlugin? not object?</check>
+  </verify>
+  <tests>
+    <test file="N/A">Build verification — all existing IPluginTest implementations must still compile</test>
+  </tests>
+  <done>Zero reflection calls in PluginManager and TestRunnerService for plugin/test property access</done>
+</task>

@@ -1,0 +1,60 @@
+<task id="TASK-012" type="backend" wave="2">
+  <name>Add DB seeding from appsettings.json on first startup</name>
+  <files>
+    <modify>src/ToolGateway.Host/Program.cs</modify>
+  </files>
+  <depends-on>TASK-007,TASK-009</depends-on>
+  <action>
+    After EnsureCreatedAsync(), seed the database from appsettings.json if the
+    ProxyApiSettings table is empty. This handles first-run migration.
+
+    In Program.cs, after the EnsureCreatedAsync call:
+
+    // Seed proxy API settings from appsettings.json if DB is empty (first run)
+    if (!await db.ProxyApiSettings.AnyAsync())
+    {
+        var proxySettings = new ProxySettings();
+        app.Configuration.GetSection("Proxy").Bind(proxySettings);
+
+        foreach (var api in proxySettings.Apis)
+        {
+            if (!string.IsNullOrWhiteSpace(api.Name) &amp;&amp; !string.IsNullOrWhiteSpace(api.BaseUrl))
+            {
+                db.ProxyApiSettings.Add(new ProxyApiSettingEntity
+                {
+                    Name = api.Name,
+                    BaseUrl = api.BaseUrl,
+                    Description = api.Description,
+                    Enabled = api.Enabled,
+                    TimeoutSeconds = api.TimeoutSeconds,
+                    DefaultHeadersJson = JsonSerializer.Serialize(api.DefaultHeaders)
+                });
+            }
+        }
+        await db.SaveChangesAsync();
+        logger.LogInformation("Seeded {Count} proxy API configurations from appsettings.json", proxySettings.Apis.Count);
+    }
+
+    Also seed some default app settings:
+    if (!await db.AppSettings.AnyAsync())
+    {
+        db.AppSettings.AddRange(
+            new AppSettingEntity { Key = "Proxy:MaxLogEntries", Value = "1000", Category = "Proxy", Description = "Maximum proxy log entries in memory" },
+            new AppSettingEntity { Key = "Proxy:MaxBodyLogSize", Value = "8192", Category = "Proxy", Description = "Max body size captured in proxy logs (bytes)" }
+        );
+        await db.SaveChangesAsync();
+    }
+
+    This is idempotent — only runs when tables are empty.
+  </action>
+  <verify>
+    <check>First startup seeds ProxyApiSettings from appsettings.json Proxy:Apis section</check>
+    <check>First startup seeds default AppSettings entries</check>
+    <check>Seeding is idempotent — does nothing if tables already have data</check>
+    <check>Seeding logs how many configs were seeded</check>
+  </verify>
+  <tests>
+    <test file="N/A">Delete toolgateway.db, restart app, verify DB is populated</test>
+  </tests>
+  <done>DB auto-seeds from appsettings.json on first run, idempotent on subsequent runs</done>
+</task>

@@ -1,0 +1,41 @@
+<task id="TASK-010" type="backend" wave="2">
+  <name>Fix duplicate DI — wire OpenCliPlugin.RegisterServices</name>
+  <files>
+    <modify>src/ToolGateway.Host/Program.cs</modify>
+    <modify>src/ToolGateway.Plugins.OpenCli/OpenCliPlugin.cs</modify>
+  </files>
+  <depends-on>TASK-006</depends-on>
+  <action>
+    Currently Program.cs manually registers OpenCliService, DaemonManager, and AddHostedService.
+    OpenCliPlugin.RegisterServices() does the exact same thing but is never called.
+    This is dead code and a duplication risk.
+
+    Fix approach: Since RegisterServices is part of the IPlugin contract and is meant to be
+    called during plugin registration, make PluginManager.RegisterPlugin call it.
+
+    However, there's a chicken-and-egg: RegisterServices needs to happen BEFORE Build(),
+    but RegisterPlugin happens AFTER Build(). So we can't call RegisterServices from
+    PluginManager.
+
+    Better approach:
+    1. Keep the manual registrations in Program.cs (they MUST happen before Build)
+    2. Make OpenCliPlugin.RegisterServices() a no-op with a comment explaining why:
+       "Services are registered manually in Program.cs before Build() because
+       DI registration must happen before the service provider is created."
+    3. Remove the duplicate service registrations from RegisterServices body
+    4. This makes the intent clear and prevents future confusion
+
+    Also in Program.cs, add a comment above the OpenCli service registrations
+    explaining that these would normally go in RegisterServices but must be here
+    due to DI lifecycle requirements.
+  </action>
+  <verify>
+    <check>OpenCliPlugin.RegisterServices body is empty with explanatory comment</check>
+    <check>Program.cs has comment explaining why services are registered there</check>
+    <check>No duplicate AddSingleton calls for OpenCliService or DaemonManager</check>
+  </verify>
+  <tests>
+    <test file="N/A">Build verification</test>
+  </tests>
+  <done>No duplicate DI registrations, clear comments explaining the pattern</done>
+</task>

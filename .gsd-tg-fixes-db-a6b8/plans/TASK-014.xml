@@ -1,0 +1,31 @@
+<task id="TASK-014" type="frontend" wave="3">
+  <name>Update NavMenu.razor — add Settings link</name>
+  <files>
+    <modify>src/ToolGateway.Host/Components/Layout/NavMenu.razor</modify>
+  </files>
+  <depends-on>TASK-013</depends-on>
+  <action>
+    Update NavMenu.razor to add a Settings navigation link.
+
+    Add a new nav-item for Settings, placed after "Setup" and before "Logs":
+
+    &lt;div class="nav-item px-3"&gt;
+        &lt;NavLink class="nav-link" href="settings"&gt;
+            &lt;span class="bi bi-settings-nav-menu" aria-hidden="true"&gt;&lt;/span&gt; Settings
+        &lt;/NavLink&gt;
+    &lt;/div&gt;
+
+    Keep all existing nav items intact. The Settings page complements (not replaces)
+    the existing ProxyConfig page — ProxyConfig stays for quick access, Settings
+    provides the full DB-backed management experience.
+  </action>
+  <verify>
+    <check>NavMenu.razor has a Settings link pointing to href="settings"</check>
+    <check>Settings link appears in the navigation</check>
+    <check>All existing nav items are preserved</check>
+  </verify>
+  <tests>
+    <test file="N/A">Visual verification of nav menu</test>
+  </tests>
+  <done>Settings link added to NavMenu between Setup and Logs</done>
+</task>

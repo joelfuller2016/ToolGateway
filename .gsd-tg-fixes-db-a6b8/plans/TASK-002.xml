@@ -1,0 +1,28 @@
+<task id="TASK-002" type="backend" wave="1">
+  <name>Fix swallowed exception in ProxyLoggingMiddleware</name>
+  <files>
+    <modify>src/ToolGateway.Host/Services/ProxyLoggingMiddleware.cs</modify>
+  </files>
+  <depends-on></depends-on>
+  <action>
+    In the finally block around line 136-138, the bare catch {} silently swallows exceptions
+    during response body copy (CopyToAsync). This can cause the client to receive truncated
+    responses with no indication of failure.
+
+    Replace the empty catch with:
+    catch (Exception ex)
+    {
+        _logger.LogWarning(ex, "Failed to capture proxy response body for logging");
+    }
+
+    This ensures failures are visible in logs while still not crashing the middleware.
+  </action>
+  <verify>
+    <check>The catch block at ~line 136 now logs the exception via _logger.LogWarning</check>
+    <check>No bare catch {} blocks remain in ProxyLoggingMiddleware.cs</check>
+  </verify>
+  <tests>
+    <test file="N/A">Verified by code inspection — this is a logging fix</test>
+  </tests>
+  <done>All catch blocks in ProxyLoggingMiddleware log their exceptions</done>
+</task>

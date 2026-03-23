@@ -1,0 +1,37 @@
+<task id="TASK-005" type="backend" wave="1">
+  <name>Fix lock/try formatting in ProxyApiRegistry</name>
+  <files>
+    <modify>src/ToolGateway.Host/Services/ProxyApiRegistry.cs</modify>
+  </files>
+  <depends-on></depends-on>
+  <action>
+    In SaveToSettings() at line 79-80, the lock/try has unusual formatting:
+      lock (_saveLock)
+      try
+      {
+
+    This compiles but is misleading. The try is the body of the lock, which is correct,
+    but the formatting suggests they're separate statements.
+
+    Reformat to the standard pattern:
+      lock (_saveLock)
+      {
+          try
+          {
+              ...
+          }
+          catch (Exception ex)
+          {
+              ...
+          }
+      }
+  </action>
+  <verify>
+    <check>SaveToSettings has proper lock { try { ... } catch { ... } } nesting</check>
+    <check>The lock and try are clearly nested with standard C# formatting</check>
+  </verify>
+  <tests>
+    <test file="N/A">Formatting fix, verified by code inspection</test>
+  </tests>
+  <done>lock/try block in SaveToSettings uses standard nested formatting</done>
+</task>

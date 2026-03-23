@@ -1,0 +1,71 @@
+<task id="TASK-011" type="backend" wave="2">
+  <name>Add SettingsService for general key-value settings</name>
+  <files>
+    <create>src/ToolGateway.Host/Services/SettingsService.cs</create>
+    <modify>src/ToolGateway.Host/Program.cs</modify>
+  </files>
+  <depends-on>TASK-007</depends-on>
+  <action>
+    Create a SettingsService that provides CRUD for general app settings stored in SQLite.
+
+    1. Create Services/SettingsService.cs:
+       public sealed class SettingsService
+       {
+           private readonly IDbContextFactory&lt;ToolGatewayDbContext&gt; _dbFactory;
+           private readonly ILogger&lt;SettingsService&gt; _logger;
+
+           // Get a single setting by key
+           public async Task&lt;AppSettingEntity?&gt; GetAsync(string key, CancellationToken ct = default)
+
+           // Get all settings, optionally filtered by category
+           public async Task&lt;IReadOnlyList&lt;AppSettingEntity&gt;&gt; GetAllAsync(string? category = null, CancellationToken ct = default)
+
+           // Get distinct categories
+           public async Task&lt;IReadOnlyList&lt;string&gt;&gt; GetCategoriesAsync(CancellationToken ct = default)
+
+           // Set a single setting (upsert)
+           public async Task SetAsync(string key, string value, string? description = null, string category = "General", CancellationToken ct = default)
+
+           // Delete a single setting
+           public async Task&lt;bool&gt; DeleteAsync(string key, CancellationToken ct = default)
+
+           // Bulk get by category
+           public async Task&lt;Dictionary&lt;string, string&gt;&gt; GetCategoryAsDictAsync(string category, CancellationToken ct = default)
+       }
+
+    2. Register in Program.cs:
+       builder.Services.AddSingleton&lt;SettingsService&gt;();
+
+    3. Add API endpoints in Program.cs:
+       api.MapGet("/settings", async (SettingsService svc, string? category, CancellationToken ct) =&gt;
+           Results.Ok(await svc.GetAllAsync(category, ct)));
+
+       api.MapGet("/settings/{key}", async (string key, SettingsService svc, CancellationToken ct) =&gt;
+       {
+           var setting = await svc.GetAsync(key, ct);
+           return setting is null ? Results.NotFound() : Results.Ok(setting);
+       });
+
+       api.MapPost("/settings", async (AppSettingEntity setting, SettingsService svc, CancellationToken ct) =&gt;
+       {
+           await svc.SetAsync(setting.Key, setting.Value, setting.Description, setting.Category, ct);
+           return Results.Ok(setting);
+       });
+
+       api.MapDelete("/settings/{key}", async (string key, SettingsService svc, CancellationToken ct) =&gt;
+           await svc.DeleteAsync(key, ct) ? Results.Ok() : Results.NotFound());
+
+       api.MapGet("/settings/categories", async (SettingsService svc, CancellationToken ct) =&gt;
+           Results.Ok(await svc.GetCategoriesAsync(ct)));
+  </action>
+  <verify>
+    <check>SettingsService exists with Get, GetAll, Set, Delete methods</check>
+    <check>All methods use IDbContextFactory pattern (CreateDbContext + dispose)</check>
+    <check>API endpoints registered: GET/POST/DELETE /api/settings</check>
+    <check>GET /api/settings/categories returns distinct categories</check>
+  </verify>
+  <tests>
+    <test file="N/A">Build verification + API endpoint responses</test>
+  </tests>
+  <done>SettingsService provides full CRUD for key-value settings backed by SQLite</done>
+</task>

@@ -1,0 +1,30 @@
+<task id="TASK-004" type="backend" wave="1">
+  <name>Add request.Args validation in OpenCliService</name>
+  <files>
+    <modify>src/ToolGateway.Plugins.OpenCli/OpenCliService.cs</modify>
+  </files>
+  <depends-on></depends-on>
+  <action>
+    In RunCommandAsync(), request.Args array elements pass through to CLI arguments
+    without validation. While CliWrap escapes them, add defense-in-depth validation.
+
+    Add validation that rejects any arg containing shell metacharacters that could
+    indicate injection attempts. Use the existing SafeIdentifierRegex for simple args,
+    but also allow common arg patterns like paths and URLs.
+
+    Add a static method ValidateArgs that checks each arg:
+    - Must not contain: |, ;, &amp;, $, `, \n, \r
+    - Can contain: alphanumeric, hyphens, underscores, dots, slashes, colons, equals, spaces
+
+    If any arg fails validation, return an error RunCommandResult immediately.
+  </action>
+  <verify>
+    <check>RunCommandAsync validates each element of request.Args before passing to CLI</check>
+    <check>Args containing shell metacharacters (|, ;, &amp;) are rejected</check>
+    <check>Normal args like file paths and URLs still pass validation</check>
+  </verify>
+  <tests>
+    <test file="N/A">Verified by code inspection of the validation logic</test>
+  </tests>
+  <done>request.Args are validated with shell metacharacter rejection before CLI execution</done>
+</task>

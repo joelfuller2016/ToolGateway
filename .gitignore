@@ -1,7 +1,3 @@
 bin/
 obj/
 .vs/
-*.user
-*.suo
-.gsd-*/
-.worktrees/

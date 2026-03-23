@@ -1,0 +1,69 @@
+<task id="TASK-008" type="backend" wave="1">
+  <name>Fix InstructionService downcast + reflection + integrate ProxyInstructions</name>
+  <files>
+    <modify>src/ToolGateway.Host/Services/InstructionService.cs</modify>
+    <modify>src/ToolGateway.Host/Program.cs</modify>
+  </files>
+  <depends-on>TASK-006</depends-on>
+  <action>
+    THREE issues to fix:
+
+    1. InstructionService.cs line 18 casts IPluginManager to concrete PluginManager:
+         _pluginManager = (PluginManager)pluginManager;
+
+       Fix: Change constructor to accept PluginManager directly (it's already registered
+       as both concrete and interface). Since InstructionService is an internal Host service,
+       taking the concrete type is acceptable and more honest than the cast.
+
+       Change:
+         public InstructionService(IPluginManager pluginManager)
+       To:
+         public InstructionService(PluginManager pluginManager)
+
+       Remove the cast: _pluginManager = pluginManager;
+
+    2. GetInstructionsFromPlugin (line 74-82) uses reflection:
+         var method = plugin.GetType().GetMethod("GetInstructions");
+         var result = method.Invoke(plugin, null);
+
+       After TASK-006 adds the non-generic IPlugin interface with GetInstructions(),
+       this reflection is unnecessary. Replace with a direct interface cast:
+
+         private static IReadOnlyList&lt;PluginInstruction&gt; GetInstructionsFromPlugin(object plugin)
+         {
+             if (plugin is IPlugin typedPlugin)
+                 return typedPlugin.GetInstructions();
+             return [];
+         }
+
+       NOTE: After TASK-006, GetAllPluginInstances() returns IEnumerable&lt;IPlugin&gt;
+       so the parameter type can change from object to IPlugin and the cast disappears entirely.
+
+    3. ProxyInstructions is a standalone static class never integrated into
+       InstructionService. The /api/instructions endpoint doesn't include proxy docs.
+
+       Fix: In InstructionService.GetAllInstructions(), after collecting plugin instructions,
+       also append ProxyInstructions.GetAll(). Same for GetByCategory.
+
+       Add to GetAllInstructions():
+         all.AddRange(ProxyInstructions.GetAll());
+
+       Also, GetPluginInstructions should support "proxy" as a special name:
+         if (pluginName.Equals("proxy", StringComparison.OrdinalIgnoreCase))
+             return ProxyInstructions.GetAll()...;
+
+    COORDINATION: This task MUST execute AFTER TASK-006 completes, since it depends
+    on the non-generic IPlugin interface and the changed return types.
+  </action>
+  <verify>
+    <check>InstructionService constructor takes PluginManager directly, no cast</check>
+    <check>GetInstructionsFromPlugin uses IPlugin interface, NOT reflection (no GetMethod/Invoke)</check>
+    <check>GetAllInstructions includes proxy instructions from ProxyInstructions.GetAll()</check>
+    <check>GetPluginInstructions("proxy") returns proxy instructions</check>
+    <check>GetByCategory includes proxy instructions in results</check>
+  </verify>
+  <tests>
+    <test file="N/A">Build verification + API endpoint returns proxy instructions</test>
+  </tests>
+  <done>No downcast, no reflection, proxy instructions integrated into the instruction system</done>
+</task>

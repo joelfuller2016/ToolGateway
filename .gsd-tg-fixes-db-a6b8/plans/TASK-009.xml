@@ -1,0 +1,58 @@
+<task id="TASK-009" type="backend" wave="2">
+  <name>Refactor ProxyApiRegistry to use SQLite</name>
+  <files>
+    <modify>src/ToolGateway.Host/Services/ProxyApiRegistry.cs</modify>
+    <modify>src/ToolGateway.Host/Services/ProxyApiConfig.cs</modify>
+    <modify>src/ToolGateway.Host/Program.cs</modify>
+  </files>
+  <depends-on>TASK-005,TASK-007</depends-on>
+  <action>
+    Refactor ProxyApiRegistry to read/write from SQLite instead of appsettings.json.
+
+    1. Inject IDbContextFactory&lt;ToolGatewayDbContext&gt; into ProxyApiRegistry constructor.
+       Remove: IWebHostEnvironment env, _settingsPath, _saveLock.
+       Keep: ConcurrentDictionary cache for fast reads.
+
+    2. LoadFromConfiguration() becomes LoadFromDatabase():
+       - Use factory.CreateDbContext() to read all ProxyApiSettingEntity records
+       - Map to ProxyApiConfig objects and populate the ConcurrentDictionary cache
+       - Fall back to IConfiguration loading if DB is empty (first-run scenario handled by TASK-012)
+
+    3. AddOrUpdate(config):
+       - Write to DB via factory.CreateDbContext()
+       - Map ProxyApiConfig to ProxyApiSettingEntity
+       - Use db.ProxyApiSettings.Where(x => x.Name == config.Name).FirstOrDefault()
+       - If exists: update fields. If not: add new entity.
+       - db.SaveChanges()
+       - Update ConcurrentDictionary cache
+       - Fire OnConfigChanged event
+       - REMOVE SaveToSettings() method entirely (no more appsettings.json writes)
+
+    4. Remove(name):
+       - Delete from DB via factory.CreateDbContext()
+       - Remove from ConcurrentDictionary cache
+       - Fire OnConfigChanged event
+
+    5. GetApi/GetAll remain unchanged (read from cache).
+
+    6. Update Program.cs:
+       - Change proxyRegistry.LoadFromConfiguration() to proxyRegistry.LoadFromDatabase()
+       - Remove or keep the appsettings.json Proxy section as documentation only
+
+    7. Add a helper to map between ProxyApiConfig and ProxyApiSettingEntity:
+       - DefaultHeaders serialized as JSON string in the entity
+       - Use System.Text.Json to serialize/deserialize
+  </action>
+  <verify>
+    <check>ProxyApiRegistry no longer writes to appsettings.json (SaveToSettings removed)</check>
+    <check>ProxyApiRegistry injects IDbContextFactory</check>
+    <check>AddOrUpdate persists to SQLite database</check>
+    <check>Remove deletes from SQLite database</check>
+    <check>LoadFromDatabase populates cache from DB</check>
+    <check>ConcurrentDictionary cache still provides fast reads</check>
+  </verify>
+  <tests>
+    <test file="N/A">Build + verify CRUD operations hit DB instead of file</test>
+  </tests>
+  <done>ProxyApiRegistry fully backed by SQLite, no more appsettings.json file writes</done>
+</task>
