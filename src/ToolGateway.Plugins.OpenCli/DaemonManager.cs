@@ -196,7 +196,10 @@ public sealed class DaemonManager : BackgroundService
         try
         {
             var response = await _httpClient.GetAsync("/status", ct);
-            return response.IsSuccessStatusCode;
+            // 403 means daemon is running but has CSRF protection enabled (v1.3.1+).
+            // The extension handles auth automatically — treat 403 as reachable.
+            return response.IsSuccessStatusCode
+                || response.StatusCode == System.Net.HttpStatusCode.Forbidden;
         }
         catch
         {

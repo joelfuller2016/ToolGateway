@@ -46,10 +46,11 @@ public sealed class DaemonStartupTest : IPluginTest<OpenCliPlugin>
             var response = await httpClient.GetAsync("/status", ct);
             sw.Stop();
 
-            if (response.IsSuccessStatusCode)
+            if (response.IsSuccessStatusCode
+                || response.StatusCode == System.Net.HttpStatusCode.Forbidden)
             {
                 return new TestResult(true, TestName, PluginName, Category,
-                    "Daemon started and responding to /status", sw.Elapsed, null);
+                    $"Daemon started and responding to /status{(response.StatusCode == System.Net.HttpStatusCode.Forbidden ? " (CSRF-protected)" : "")}", sw.Elapsed, null);
             }
 
             return new TestResult(false, TestName, PluginName, Category,

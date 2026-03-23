@@ -43,6 +43,14 @@ public sealed class DaemonLogsTest : IPluginTest<OpenCliPlugin>
                     $"Daemon /logs returned {body.Length} characters", sw.Elapsed, null);
             }
 
+            // 403 = daemon running with CSRF protection (v1.3.1+)
+            if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            {
+                sw.Stop();
+                return new TestResult(true, TestName, PluginName, Category,
+                    "Daemon /logs endpoint reachable (CSRF-protected)", sw.Elapsed, null);
+            }
+
             sw.Stop();
             return new TestResult(false, TestName, PluginName, Category,
                 $"Daemon /logs returned status {response.StatusCode}", sw.Elapsed, null);

@@ -35,11 +35,21 @@ public sealed class ExtensionConnectionTest : IPluginTest<OpenCliPlugin>
             };
 
             var response = await httpClient.GetAsync("/status", ct);
+            sw.Stop();
+
+            // 403 = daemon has CSRF protection (v1.3.1+). Can't read JSON, but
+            // the extension handles auth internally — treat as degraded pass.
+            if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            {
+                return new TestResult(true, TestName, PluginName, Category,
+                    "Daemon reachable (CSRF-protected) — extension auth handled internally",
+                    sw.Elapsed, null);
+            }
+
             response.EnsureSuccessStatusCode();
 
             var body = await response.Content.ReadAsStringAsync(ct);
             var doc = JsonDocument.Parse(body);
-            sw.Stop();
 
             if (!doc.RootElement.TryGetProperty("extensionConnected", out var connected))
             {

@@ -41,6 +41,14 @@ public sealed class DaemonHealthCheck : IPluginHealthCheck<OpenCliPlugin>
                     $"Daemon is running on port {_config.DaemonPort}");
             }
 
+            // 403 means daemon is running with CSRF protection (v1.3.1+).
+            // The Chrome extension handles auth — daemon is healthy.
+            if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            {
+                return HealthCheckResult.Healthy(
+                    $"Daemon is running on port {_config.DaemonPort} (CSRF-protected)");
+            }
+
             return HealthCheckResult.Degraded(
                 $"Daemon returned status {response.StatusCode} on port {_config.DaemonPort}");
         }

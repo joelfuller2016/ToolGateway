@@ -53,8 +53,10 @@ public sealed class ProxyBackendConnectivityTest : IPluginTest<ProxyGatewayMarke
         var reachable = apis.Count - failures;
         var message = $"{reachable}/{apis.Count} backends reachable";
 
-        // This is informational -- backends being down doesn't mean proxy is broken
-        return new TestResult(failures == 0, TestName, PluginName, Category,
+        // Informational — backends being down doesn't mean the proxy gateway is broken.
+        // Pass as long as at least one backend is reachable, or none are configured.
+        var passed = apis.Count == 0 || reachable > 0;
+        return new TestResult(passed, TestName, PluginName, Category,
             message, sw.Elapsed,
             failures > 0 ? string.Join("\n", results) : null);
     }

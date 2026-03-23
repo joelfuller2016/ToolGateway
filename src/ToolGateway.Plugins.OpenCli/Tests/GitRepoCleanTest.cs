@@ -58,7 +58,21 @@ public sealed class GitRepoCleanTest : IPluginTest<OpenCliPlugin>
                     "Repository working tree is clean", sw.Elapsed, null);
             }
 
-            var modifiedCount = result.StandardOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Length;
+            var modifiedFiles = result.StandardOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            var modifiedCount = modifiedFiles.Length;
+
+            // npm install in a freshly cloned repo creates package-lock.json changes.
+            // This is expected after auto-install — report as informational pass.
+            var allNpmArtifacts = modifiedFiles.All(f =>
+                f.TrimStart().Contains("package-lock.json") ||
+                f.TrimStart().Contains("node_modules"));
+
+            if (allNpmArtifacts)
+            {
+                return new TestResult(true, TestName, PluginName, Category,
+                    $"Repository has {modifiedCount} npm-related change(s) (expected after install)", sw.Elapsed, null);
+            }
+
             return new TestResult(false, TestName, PluginName, Category,
                 $"Repository has {modifiedCount} uncommitted changes", sw.Elapsed, null);
         }

@@ -43,13 +43,15 @@ public sealed class DaemonPortAvailableTest : IPluginTest<OpenCliPlugin>
                 var response = await httpClient.GetAsync("/status", httpCts.Token);
                 sw.Stop();
 
-                if (response.IsSuccessStatusCode)
+                // 200 = daemon running, 403 = daemon running with CSRF (v1.3.1+)
+                if (response.IsSuccessStatusCode
+                    || response.StatusCode == System.Net.HttpStatusCode.Forbidden)
                 {
                     return new TestResult(true, TestName, PluginName, Category,
                         $"Daemon is already running on port {_config.DaemonPort}", sw.Elapsed, null);
                 }
 
-                // Non-2xx: something is listening but it's not the daemon
+                // Non-2xx/403: something is listening but it's not the daemon
                 return new TestResult(false, TestName, PluginName, Category,
                     $"Port {_config.DaemonPort} responded but not as a daemon (HTTP {(int)response.StatusCode})",
                     sw.Elapsed, null);

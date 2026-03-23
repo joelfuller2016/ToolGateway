@@ -35,11 +35,19 @@ public sealed class DaemonHealthEndpointTest : IPluginTest<OpenCliPlugin>
             };
 
             var response = await httpClient.GetAsync("/status", ct);
+            sw.Stop();
+
+            // 403 = daemon running with CSRF protection (v1.3.1+), still healthy
+            if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            {
+                return new TestResult(true, TestName, PluginName, Category,
+                    "Daemon is running on port (CSRF-protected, cannot read JSON fields)", sw.Elapsed, null);
+            }
+
             response.EnsureSuccessStatusCode();
 
             var body = await response.Content.ReadAsStringAsync(ct);
             var doc = JsonDocument.Parse(body);
-            sw.Stop();
 
             // Validate expected fields exist
             var root = doc.RootElement;

@@ -35,6 +35,17 @@ public sealed class ExtensionHealthCheck : IPluginHealthCheck<OpenCliPlugin>
             };
 
             var response = await httpClient.GetAsync("/status", cancellationToken);
+
+            // 403 means daemon has CSRF protection (v1.3.1+). We can't read the
+            // status JSON, but the daemon IS running. Report extension status as
+            // degraded since we can't confirm the connection through CSRF.
+            if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            {
+                return HealthCheckResult.Degraded(
+                    "Daemon is CSRF-protected — extension status check requires authenticated access. " +
+                    "The Chrome extension handles this automatically when connected.");
+            }
+
             if (!response.IsSuccessStatusCode)
             {
                 return HealthCheckResult.Unhealthy(

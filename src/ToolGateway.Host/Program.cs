@@ -341,6 +341,50 @@ api.MapDelete("/proxy/logs", (ProxyLogService logs) =>
     return Results.Ok();
 });
 
+// -- Service Discovery -------------------------------------------------------
+api.MapGet("/discovery", async (ProxyApiRegistry reg, IConfiguration config, IHttpClientFactory httpFactory) =>
+{
+    var urls = config["urls"] ?? "http://localhost:5234";
+    var gatewayUrl = urls.Split(';').First().Trim().TrimEnd('/');
+
+    var enabledApis = reg.GetAll().Where(a => a.Enabled).ToList();
+
+    using var healthClient = httpFactory.CreateClient();
+    healthClient.Timeout = TimeSpan.FromSeconds(3);
+
+    var probeTasks = enabledApis.Select(async api =>
+    {
+        bool healthy;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Head, api.BaseUrl.TrimEnd('/'));
+            using var response = await healthClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+            healthy = response.IsSuccessStatusCode;
+        }
+        catch
+        {
+            healthy = false;
+        }
+
+        return new
+        {
+            name = api.Name,
+            proxyUrl = $"{gatewayUrl}/proxy/{api.Name}",
+            directUrl = api.BaseUrl.TrimEnd('/'),
+            healthy,
+            description = api.Description ?? string.Empty
+        };
+    });
+
+    var results = await Task.WhenAll(probeTasks);
+
+    return Results.Ok(new
+    {
+        gateway = gatewayUrl,
+        apis = results.OrderBy(a => a.name).ToArray()
+    });
+});
+
 // ---------------------------------------------------------------------------
 // Proxy pass-through endpoint (YARP IHttpForwarder)
 // ---------------------------------------------------------------------------
