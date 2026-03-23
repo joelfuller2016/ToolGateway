@@ -301,8 +301,11 @@ public sealed class ApiHelpService
             return commands.Select(c => (object)new
             {
                 site = c.Site,
-                command = c.Command,
-                description = c.Description
+                command = c.Name,
+                description = c.Description,
+                strategy = c.Strategy,
+                requiresBrowser = c.RequiresBrowser,
+                arguments = c.Arguments
             }).ToList();
         }
         catch

@@ -41,6 +41,7 @@ builder.Services.AddSingleton<ITestRunnerService>(sp => sp.GetRequiredService<Te
 builder.Services.AddSingleton<GitUpdateService>();
 builder.Services.AddSingleton<InstructionService>();
 builder.Services.AddSingleton<SettingsService>();
+builder.Services.AddSingleton<ApiHelpService>();
 
 // ---------------------------------------------------------------------------
 // EF Core SQLite
@@ -384,6 +385,10 @@ api.MapGet("/discovery", async (ProxyApiRegistry reg, IConfiguration config, IHt
         apis = results.OrderBy(a => a.name).ToArray()
     });
 });
+
+// -- Help (API documentation) -----------------------------------------------
+api.MapGet("/help", async (ApiHelpService help, CancellationToken ct) =>
+    Results.Ok(await help.GetHelpAsync(ct)));
 
 // ---------------------------------------------------------------------------
 // Proxy pass-through endpoint (YARP IHttpForwarder)
