@@ -3,6 +3,7 @@
 @using CliWrap.Buffered
 @inject InstructionService Instructions
 @inject OpenCliService OpenCli
+@inject DaemonManager Daemon
 
 <PageTitle>ToolGateway - Setup</PageTitle>
 
@@ -56,6 +57,77 @@
     }
 </div>
 
+<!-- OpenCLI Management -->
+<h2 style="font-size: 1.1rem; margin-top: 1.5rem; margin-bottom: 0.75rem;">OpenCLI Management</h2>
+
+<div class="tg-card" style="display: flex; flex-direction: column; gap: 0.75rem;">
+    <div style="display: flex; gap: 1rem; align-items: center; flex-wrap: wrap;">
+        <div style="flex: 1; min-width: 200px;">
+            <div style="font-size: 0.85rem; font-weight: 600; margin-bottom: 0.25rem;">Installation</div>
+            @if (Daemon.IsInstalled)
+            {
+                <div style="font-size: 0.78rem; color: var(--tg-success, #4caf50);">Installed: @Daemon.InstalledVersion</div>
+            }
+            else if (Daemon.InstallError is not null)
+            {
+                <div style="font-size: 0.78rem; color: var(--tg-error, #f44336);">Error: @Daemon.InstallError</div>
+            }
+            else
+            {
+                <div style="font-size: 0.78rem; color: var(--tg-text-dim);">Not installed</div>
+            }
+        </div>
+        <div style="flex: 1; min-width: 200px;">
+            <div style="font-size: 0.85rem; font-weight: 600; margin-bottom: 0.25rem;">Daemon</div>
+            @if (Daemon.IsRunning)
+            {
+                <div style="font-size: 0.78rem; color: var(--tg-success, #4caf50);">Running (PID: @Daemon.ProcessId)</div>
+            }
+            else
+            {
+                <div style="font-size: 0.78rem; color: var(--tg-text-dim);">Not running</div>
+            }
+        </div>
+        <div style="flex: 1; min-width: 200px;">
+            <div style="font-size: 0.85rem; font-weight: 600; margin-bottom: 0.25rem;">Chrome Extension</div>
+            <div style="font-size: 0.78rem; color: var(--tg-text-dim);">@_extensionStatus</div>
+        </div>
+    </div>
+
+    <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+        <button class="tg-btn sm" @onclick="InstallOpenCliAsync" disabled="@_installing">
+            @if (_installing)
+            {
+                <span class="tg-spinner"></span>
+                <span>Installing...</span>
+            }
+            else
+            {
+                <span>@(Daemon.IsInstalled ? "Reinstall OpenCLI" : "Install OpenCLI")</span>
+            }
+        </button>
+        <button class="tg-btn sm" @onclick="RestartDaemonAsync" disabled="@(_restarting || !Daemon.IsInstalled)">
+            @if (_restarting)
+            {
+                <span class="tg-spinner"></span>
+                <span>Restarting...</span>
+            }
+            else
+            {
+                <span>Restart Daemon</span>
+            }
+        </button>
+        <button class="tg-btn sm" @onclick="RefreshStatusAsync">Refresh Status</button>
+    </div>
+
+    @if (_actionMessage is not null)
+    {
+        <div class="tg-alert @(_actionIsError ? "error" : "success")" style="margin-top: 0.25rem; font-size: 0.8rem;">
+            @_actionMessage
+        </div>
+    }
+</div>
+
 <!-- Instruction Tabs -->
 <h2 style="font-size: 1.1rem; margin-bottom: 0.75rem;">Documentation</h2>
 
@@ -105,7 +177,12 @@ else
     private InstructionCategory[] _categories = Enum.GetValues<InstructionCategory>();
     private bool _loading = true;
     private bool _checkingPreflight;
+    private bool _installing;
+    private bool _restarting;
     private string? _error;
+    private string? _actionMessage;
+    private bool _actionIsError;
+    private string _extensionStatus = "Unknown";
 
     protected override async Task OnInitializedAsync()
     {
@@ -249,6 +326,7 @@ else
         {
             check.Passed = false;
             check.Detail = "Requires daemon to be running first";
+            _extensionStatus = "Requires daemon";
             check.Checking = false;
             await InvokeAsync(StateHasChanged);
             return;
@@ -261,17 +339,90 @@ else
             check.Detail = status.ExtensionConnected
                 ? "Chrome extension connected via WebSocket"
                 : "Extension not connected - load it in chrome://extensions";
+            _extensionStatus = status.ExtensionConnected
+                ? "Connected"
+                : "Not connected";
         }
         catch
         {
             check.Passed = false;
             check.Detail = "Could not reach daemon";
+            _extensionStatus = "Could not reach daemon";
         }
         finally
         {
             check.Checking = false;
             await InvokeAsync(StateHasChanged);
         }
+    }
+
+    private async Task InstallOpenCliAsync()
+    {
+        _installing = true;
+        _actionMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            var success = await Daemon.ReinstallAsync(CancellationToken.None);
+            if (success)
+            {
+                _actionMessage = $"OpenCLI installed successfully: {Daemon.InstalledVersion}";
+                _actionIsError = false;
+            }
+            else
+            {
+                _actionMessage = $"Installation failed: {Daemon.InstallError}";
+                _actionIsError = true;
+            }
+
+            // Re-run preflight checks to update status
+            await RunPreflightChecksAsync();
+        }
+        catch (Exception ex)
+        {
+            _actionMessage = $"Installation error: {ex.Message}";
+            _actionIsError = true;
+        }
+        finally
+        {
+            _installing = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task RestartDaemonAsync()
+    {
+        _restarting = true;
+        _actionMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            await Daemon.RestartAsync(CancellationToken.None);
+            _actionMessage = "Daemon restart initiated";
+            _actionIsError = false;
+
+            // Wait briefly for daemon to come up, then refresh
+            await Task.Delay(3000);
+            await RunPreflightChecksAsync();
+        }
+        catch (Exception ex)
+        {
+            _actionMessage = $"Restart failed: {ex.Message}";
+            _actionIsError = true;
+        }
+        finally
+        {
+            _restarting = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task RefreshStatusAsync()
+    {
+        _actionMessage = null;
+        await RunPreflightChecksAsync();
     }
 
     private void SetActiveCategory(InstructionCategory category)

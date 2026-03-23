@@ -47,13 +47,24 @@ public sealed class OpenCliPlugin : PluginBase<OpenCliConfig>
         var group = routes.MapGroup("/api/opencli")
             .WithTags("OpenCLI");
 
-        group.MapGet("/status", async (OpenCliService svc, CancellationToken ct) =>
+        group.MapGet("/status", async (OpenCliService svc, DaemonManager daemon, CancellationToken ct) =>
         {
             var status = await svc.GetStatusAsync(ct);
-            return Results.Ok(status);
+            return Results.Ok(new
+            {
+                status.IsRunning,
+                status.ExtensionConnected,
+                status.PendingCommands,
+                status.Port,
+                status.ProcessId,
+                status.Uptime,
+                Installed = daemon.IsInstalled,
+                InstalledVersion = daemon.InstalledVersion,
+                InstallError = daemon.InstallError
+            });
         })
         .WithName("GetOpenCliStatus")
-        .WithDescription("Returns the current daemon status");
+        .WithDescription("Returns the current daemon and installation status");
 
         group.MapGet("/commands", async (OpenCliService svc, CancellationToken ct) =>
         {
@@ -96,6 +107,24 @@ public sealed class OpenCliPlugin : PluginBase<OpenCliConfig>
         })
         .WithName("GetOpenCliLogs")
         .WithDescription("Returns the OpenCLI daemon logs");
+
+        group.MapPost("/install", async (DaemonManager daemon, CancellationToken ct) =>
+        {
+            var success = await daemon.ReinstallAsync(ct);
+            return success
+                ? Results.Ok(new { Installed = true, Version = daemon.InstalledVersion })
+                : Results.UnprocessableEntity(new { Installed = false, Error = daemon.InstallError });
+        })
+        .WithName("InstallOpenCli")
+        .WithDescription("Installs or reinstalls the OpenCLI npm package globally");
+
+        group.MapPost("/restart", async (DaemonManager daemon, CancellationToken ct) =>
+        {
+            await daemon.RestartAsync(ct);
+            return Results.Ok(new { Restarted = true });
+        })
+        .WithName("RestartOpenCliDaemon")
+        .WithDescription("Restarts the OpenCLI daemon process");
     }
 
     /// <inheritdoc />

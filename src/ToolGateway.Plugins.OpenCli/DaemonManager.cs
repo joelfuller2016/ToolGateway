@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text.Json;
 using CliWrap;
 using CliWrap.Buffered;
 using Microsoft.Extensions.Hosting;
@@ -21,6 +20,21 @@ public sealed class DaemonManager : BackgroundService
     private Process? _daemonProcess;
     private readonly object _processLock = new();
     private int _consecutiveSpawnFailures;
+
+    /// <summary>
+    /// The installed version of the opencli CLI, or null if not installed.
+    /// </summary>
+    public string? InstalledVersion { get; private set; }
+
+    /// <summary>
+    /// Whether the opencli CLI is installed and available.
+    /// </summary>
+    public bool IsInstalled => InstalledVersion is not null;
+
+    /// <summary>
+    /// Error message from the most recent install attempt, or null if no error.
+    /// </summary>
+    public string? InstallError { get; private set; }
 
     /// <summary>
     /// Whether the daemon process is currently running.
@@ -66,6 +80,13 @@ public sealed class DaemonManager : BackgroundService
         if (!_config.DaemonAutoStart)
         {
             _logger.LogInformation("Daemon auto-start is disabled, skipping");
+            return;
+        }
+
+        // Ensure opencli is installed before attempting daemon start
+        if (!await EnsureOpenCliInstalledAsync(stoppingToken))
+        {
+            _logger.LogError("OpenCLI is not installed and auto-install failed. Daemon cannot start.");
             return;
         }
 
@@ -262,6 +283,182 @@ public sealed class DaemonManager : BackgroundService
         {
             _logger.LogError(ex, "Failed to spawn OpenCLI daemon");
         }
+    }
+
+    /// <summary>
+    /// Checks whether opencli is installed and installs it via npm if not found.
+    /// Also clones the repo to LocalPath if configured and not already present.
+    /// </summary>
+    private async Task<bool> EnsureOpenCliInstalledAsync(CancellationToken ct)
+    {
+        InstallError = null;
+
+        // Step 1: Check if opencli is already available
+        try
+        {
+            var result = await Cli.Wrap("cmd.exe")
+                .WithArguments(["/c", "opencli --version"])
+                .WithValidation(CommandResultValidation.None)
+                .ExecuteBufferedAsync(ct);
+
+            if (result.ExitCode == 0)
+            {
+                InstalledVersion = result.StandardOutput.Trim();
+                _logger.LogInformation("OpenCLI is installed: {Version}", InstalledVersion);
+            }
+            else
+            {
+                // Not found — attempt installation
+                _logger.LogInformation("OpenCLI not found on PATH, installing via npm...");
+                if (!await InstallOpenCliAsync(ct))
+                    return false;
+            }
+        }
+        catch
+        {
+            _logger.LogInformation("OpenCLI not found on PATH, installing via npm...");
+            if (!await InstallOpenCliAsync(ct))
+                return false;
+        }
+
+        // Step 2: Clone repo if LocalPath is configured and doesn't exist
+        if (!string.IsNullOrWhiteSpace(_config.LocalPath) && !Directory.Exists(_config.LocalPath))
+        {
+            var repoUrl = _config.RepositoryUrl ?? "https://github.com/jackwener/opencli.git";
+            _logger.LogInformation("Cloning OpenCLI repo to {Path}", _config.LocalPath);
+            try
+            {
+                var cloneResult = await Cli.Wrap("git")
+                    .WithArguments(["clone", repoUrl, _config.LocalPath])
+                    .WithValidation(CommandResultValidation.None)
+                    .ExecuteBufferedAsync(ct);
+
+                if (cloneResult.ExitCode == 0)
+                {
+                    _logger.LogInformation("Cloned OpenCLI repo successfully");
+
+                    // npm install in the cloned repo
+                    var npmResult = await Cli.Wrap("cmd.exe")
+                        .WithArguments(["/c", "npm install --production"])
+                        .WithWorkingDirectory(_config.LocalPath)
+                        .WithValidation(CommandResultValidation.None)
+                        .ExecuteBufferedAsync(ct);
+
+                    if (npmResult.ExitCode != 0)
+                        _logger.LogWarning("npm install in cloned repo returned exit code {ExitCode}: {Error}",
+                            npmResult.ExitCode, npmResult.StandardError);
+                }
+                else
+                {
+                    _logger.LogWarning("Failed to clone OpenCLI repo (exit {ExitCode}): {Error}",
+                        cloneResult.ExitCode, cloneResult.StandardError);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to clone OpenCLI repo to {Path}", _config.LocalPath);
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Installs opencli globally via npm and verifies the installation.
+    /// </summary>
+    private async Task<bool> InstallOpenCliAsync(CancellationToken ct)
+    {
+        try
+        {
+            var installResult = await Cli.Wrap("cmd.exe")
+                .WithArguments(["/c", "npm install -g @jackwener/opencli"])
+                .WithValidation(CommandResultValidation.None)
+                .ExecuteBufferedAsync(ct);
+
+            if (installResult.ExitCode != 0)
+            {
+                InstallError = $"npm install failed (exit {installResult.ExitCode}): {installResult.StandardError}";
+                _logger.LogError("Failed to install OpenCLI: {Error}", installResult.StandardError);
+                return false;
+            }
+
+            _logger.LogInformation("OpenCLI installed via npm, verifying...");
+        }
+        catch (Exception ex)
+        {
+            InstallError = $"npm install threw: {ex.Message}";
+            _logger.LogError(ex, "Failed to run npm install for OpenCLI");
+            return false;
+        }
+
+        // Verify installation
+        try
+        {
+            var verifyResult = await Cli.Wrap("cmd.exe")
+                .WithArguments(["/c", "opencli --version"])
+                .WithValidation(CommandResultValidation.None)
+                .ExecuteBufferedAsync(ct);
+
+            if (verifyResult.ExitCode == 0)
+            {
+                InstalledVersion = verifyResult.StandardOutput.Trim();
+                _logger.LogInformation("OpenCLI installed successfully: {Version}", InstalledVersion);
+                return true;
+            }
+
+            InstallError = "Installation succeeded but opencli --version still fails";
+            _logger.LogError("OpenCLI installed but not verifiable: {Error}", verifyResult.StandardError);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            InstallError = $"Post-install verification failed: {ex.Message}";
+            _logger.LogError(ex, "OpenCLI post-install verification failed");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Reinstalls opencli by running npm install -g and returns whether installation succeeded.
+    /// Can be triggered from the UI via the /api/opencli/install endpoint.
+    /// </summary>
+    public async Task<bool> ReinstallAsync(CancellationToken ct = default)
+    {
+        _logger.LogInformation("Reinstalling OpenCLI...");
+        InstalledVersion = null;
+        InstallError = null;
+
+        if (!await InstallOpenCliAsync(ct))
+            return false;
+
+        // Also re-clone repo if LocalPath is configured and doesn't exist
+        if (!string.IsNullOrWhiteSpace(_config.LocalPath) && !Directory.Exists(_config.LocalPath))
+        {
+            var repoUrl = _config.RepositoryUrl ?? "https://github.com/jackwener/opencli.git";
+            _logger.LogInformation("Cloning OpenCLI repo to {Path}", _config.LocalPath);
+            try
+            {
+                var cloneResult = await Cli.Wrap("git")
+                    .WithArguments(["clone", repoUrl, _config.LocalPath])
+                    .WithValidation(CommandResultValidation.None)
+                    .ExecuteBufferedAsync(ct);
+
+                if (cloneResult.ExitCode == 0)
+                {
+                    await Cli.Wrap("cmd.exe")
+                        .WithArguments(["/c", "npm install --production"])
+                        .WithWorkingDirectory(_config.LocalPath)
+                        .WithValidation(CommandResultValidation.None)
+                        .ExecuteBufferedAsync(ct);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to clone OpenCLI repo during reinstall");
+            }
+        }
+
+        return true;
     }
 
     private void KillDaemon()
