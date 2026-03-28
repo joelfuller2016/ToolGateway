@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging;
 namespace ToolGateway.Host.Services;
 
 /// <summary>
-/// Manages git clone/pull and npm install operations for plugin repositories.
+/// Manages git clone/pull and optional post-install commands for plugin repositories.
 /// Uses <see href="https://github.com/Tyrrrz/CliWrap">CliWrap</see> for process execution.
 /// </summary>
 public sealed class GitUpdateService
@@ -19,13 +19,15 @@ public sealed class GitUpdateService
     }
 
     /// <summary>
-    /// Clones or pulls the latest changes for a plugin repository, then runs npm install.
+    /// Clones or pulls the latest changes for a plugin repository, then optionally runs a post-install command.
     /// </summary>
     /// <param name="repoUrl">The git remote URL to clone from.</param>
     /// <param name="localPath">The local directory to clone into or pull within.</param>
     /// <param name="ct">Cancellation token.</param>
+    /// <param name="postInstallCommand">Optional command to run after git operations (e.g. "npm install --production"). Null to skip.</param>
     /// <returns>An <see cref="UpdateResult"/> summarizing what happened.</returns>
-    public async Task<UpdateResult> UpdatePluginRepoAsync(string repoUrl, string localPath, CancellationToken ct)
+    public async Task<UpdateResult> UpdatePluginRepoAsync(
+        string repoUrl, string localPath, CancellationToken ct, string? postInstallCommand = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repoUrl);
         ArgumentException.ThrowIfNullOrWhiteSpace(localPath);
@@ -36,7 +38,7 @@ public sealed class GitUpdateService
 
         try
         {
-            if (!Directory.Exists(localPath))
+            if (!Directory.Exists(localPath) || !Directory.Exists(Path.Combine(localPath, ".git")))
             {
                 // Clone the repository.
                 _logger.LogInformation("Cloning {RepoUrl} into {LocalPath}", repoUrl, localPath);
@@ -65,8 +67,9 @@ public sealed class GitUpdateService
             }
             else
             {
-                // Pull latest changes.
-                _logger.LogInformation("Pulling latest changes in {LocalPath}", localPath);
+                // Detect the default remote branch instead of hardcoding "main".
+                var defaultBranch = await DetectDefaultBranchAsync(localPath, ct);
+                _logger.LogInformation("Pulling latest changes in {LocalPath} (branch: {Branch})", localPath, defaultBranch);
 
                 // Capture the current HEAD before pull for diff stats.
                 var headBefore = await Cli.Wrap("git")
@@ -76,8 +79,14 @@ public sealed class GitUpdateService
 
                 var beforeSha = headBefore.StandardOutput.Trim();
 
+                // Reset any local changes that would block the pull.
+                await Cli.Wrap("git")
+                    .WithArguments(["-C", localPath, "checkout", "--", "."])
+                    .WithValidation(CommandResultValidation.None)
+                    .ExecuteBufferedAsync(ct);
+
                 var pullResult = await Cli.Wrap("git")
-                    .WithArguments(["-C", localPath, "pull", "--ff-only", "origin", "main"])
+                    .WithArguments(["-C", localPath, "pull", "--ff-only", "origin", defaultBranch])
                     .WithValidation(CommandResultValidation.None)
                     .ExecuteBufferedAsync(ct);
 
@@ -87,13 +96,28 @@ public sealed class GitUpdateService
 
                 if (pullResult.ExitCode != 0)
                 {
-                    _logger.LogError("git pull failed with exit code {ExitCode}: {StdErr}",
-                        pullResult.ExitCode, pullResult.StandardError);
-                    return new UpdateResult(
-                        Success: false,
-                        FilesChanged: 0,
-                        NewCommits: 0,
-                        Output: output.ToString().Trim());
+                    // If ff-only fails, try a regular pull (handles diverged branches).
+                    _logger.LogWarning("Fast-forward pull failed, trying regular pull for {LocalPath}", localPath);
+
+                    var regularPull = await Cli.Wrap("git")
+                        .WithArguments(["-C", localPath, "pull", "origin", defaultBranch])
+                        .WithValidation(CommandResultValidation.None)
+                        .ExecuteBufferedAsync(ct);
+
+                    output.AppendLine(regularPull.StandardOutput);
+                    if (!string.IsNullOrWhiteSpace(regularPull.StandardError))
+                        output.AppendLine(regularPull.StandardError);
+
+                    if (regularPull.ExitCode != 0)
+                    {
+                        _logger.LogError("git pull failed with exit code {ExitCode}: {StdErr}",
+                            regularPull.ExitCode, regularPull.StandardError);
+                        return new UpdateResult(
+                            Success: false,
+                            FilesChanged: 0,
+                            NewCommits: 0,
+                            Output: output.ToString().Trim());
+                    }
                 }
 
                 // Get new HEAD.
@@ -127,31 +151,35 @@ public sealed class GitUpdateService
                 }
             }
 
-            // Run npm install (Windows requires cmd.exe wrapper).
-            _logger.LogInformation("Running npm install in {LocalPath}", localPath);
-
-            var npmResult = await Cli.Wrap("cmd.exe")
-                .WithArguments(["/c", "npm", "install", "--production"])
-                .WithWorkingDirectory(localPath)
-                .WithValidation(CommandResultValidation.None)
-                .ExecuteBufferedAsync(ct);
-
-            output.AppendLine(npmResult.StandardOutput);
-            if (!string.IsNullOrWhiteSpace(npmResult.StandardError))
-                output.AppendLine(npmResult.StandardError);
-
-            var npmSuccess = npmResult.ExitCode == 0;
-            if (!npmSuccess)
+            // Run optional post-install command.
+            var postInstallSuccess = true;
+            if (!string.IsNullOrWhiteSpace(postInstallCommand))
             {
-                _logger.LogWarning("npm install failed with exit code {ExitCode}", npmResult.ExitCode);
+                _logger.LogInformation("Running post-install: {Command} in {LocalPath}", postInstallCommand, localPath);
+
+                var cmdResult = await Cli.Wrap("cmd.exe")
+                    .WithArguments(["/c", .. postInstallCommand.Split(' ')])
+                    .WithWorkingDirectory(localPath)
+                    .WithValidation(CommandResultValidation.None)
+                    .ExecuteBufferedAsync(ct);
+
+                output.AppendLine(cmdResult.StandardOutput);
+                if (!string.IsNullOrWhiteSpace(cmdResult.StandardError))
+                    output.AppendLine(cmdResult.StandardError);
+
+                postInstallSuccess = cmdResult.ExitCode == 0;
+                if (!postInstallSuccess)
+                {
+                    _logger.LogWarning("Post-install command failed with exit code {ExitCode}", cmdResult.ExitCode);
+                }
             }
 
             var finalOutput = output.ToString().Trim();
-            _logger.LogInformation("Update complete: {FilesChanged} file(s) changed, {NewCommits} new commit(s), npm: {NpmStatus}",
-                filesChanged, newCommits, npmSuccess ? "ok" : "FAILED");
+            _logger.LogInformation("Update complete for {LocalPath}: {FilesChanged} file(s) changed, {NewCommits} new commit(s)",
+                localPath, filesChanged, newCommits);
 
             return new UpdateResult(
-                Success: npmSuccess,
+                Success: postInstallSuccess,
                 FilesChanged: filesChanged,
                 NewCommits: newCommits,
                 Output: finalOutput);
@@ -171,10 +199,74 @@ public sealed class GitUpdateService
                 Output: $"Error: {ex.Message}");
         }
     }
+
+    /// <summary>
+    /// Updates all registered plugins that have a RepositoryUrl and LocalPath configured.
+    /// Returns a summary of each update.
+    /// </summary>
+    public async Task<Dictionary<string, UpdateResult>> UpdateAllPluginsAsync(
+        IEnumerable<(string Name, string RepoUrl, string LocalPath, string? PostInstallCommand)> plugins,
+        CancellationToken ct)
+    {
+        var results = new Dictionary<string, UpdateResult>();
+
+        foreach (var (name, repoUrl, localPath, postInstall) in plugins)
+        {
+            _logger.LogInformation("Auto-updating plugin repo: {PluginName}", name);
+            try
+            {
+                var result = await UpdatePluginRepoAsync(repoUrl, localPath, ct, postInstall);
+                results[name] = result;
+                _logger.LogInformation("Plugin {PluginName} update: {Status} ({Files} files, {Commits} commits)",
+                    name, result.Success ? "OK" : "FAILED", result.FilesChanged, result.NewCommits);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to update plugin {PluginName}", name);
+                results[name] = new UpdateResult(false, 0, 0, $"Error: {ex.Message}");
+            }
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// Detects the default branch of a git repository by checking origin/HEAD.
+    /// Falls back to "main", then "master" if origin/HEAD is not set.
+    /// </summary>
+    private async Task<string> DetectDefaultBranchAsync(string localPath, CancellationToken ct)
+    {
+        // Try origin/HEAD (set by clone).
+        var result = await Cli.Wrap("git")
+            .WithArguments(["-C", localPath, "symbolic-ref", "refs/remotes/origin/HEAD"])
+            .WithValidation(CommandResultValidation.None)
+            .ExecuteBufferedAsync(ct);
+
+        if (result.ExitCode == 0)
+        {
+            var refLine = result.StandardOutput.Trim();
+            // "refs/remotes/origin/main" → "main"
+            var branch = refLine.Replace("refs/remotes/origin/", "");
+            if (!string.IsNullOrWhiteSpace(branch))
+                return branch;
+        }
+
+        // Fallback: check if "main" exists remotely.
+        var mainCheck = await Cli.Wrap("git")
+            .WithArguments(["-C", localPath, "ls-remote", "--heads", "origin", "main"])
+            .WithValidation(CommandResultValidation.None)
+            .ExecuteBufferedAsync(ct);
+
+        if (mainCheck.ExitCode == 0 && !string.IsNullOrWhiteSpace(mainCheck.StandardOutput))
+            return "main";
+
+        // Last resort: "master".
+        return "master";
+    }
 }
 
 /// <summary>
-/// Summarizes the outcome of a git update + npm install operation.
+/// Summarizes the outcome of a git update + optional post-install operation.
 /// </summary>
 /// <param name="Success">Whether the overall operation completed without errors.</param>
 /// <param name="FilesChanged">Number of files changed by the pull (-1 if fresh clone).</param>

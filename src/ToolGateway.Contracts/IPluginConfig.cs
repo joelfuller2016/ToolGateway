@@ -25,4 +25,10 @@ public interface IPluginConfig
     /// Gets or sets the optional version constraint for the plugin.
     /// </summary>
     string? Version { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional shell command to run after git clone/pull (e.g. "npm install --production").
+    /// Null or empty to skip.
+    /// </summary>
+    string? PostInstallCommand { get; set; }
 }

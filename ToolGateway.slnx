@@ -3,5 +3,8 @@
     <Project Path="src/ToolGateway.Contracts/ToolGateway.Contracts.csproj" />
     <Project Path="src/ToolGateway.Host/ToolGateway.Host.csproj" />
     <Project Path="src/ToolGateway.Plugins.OpenCli/ToolGateway.Plugins.OpenCli.csproj" />
+    <Project Path="src/ToolGateway.Plugins.FlareSolverr/ToolGateway.Plugins.FlareSolverr.csproj" />
+    <Project Path="src/ToolGateway.Plugins.ResumeMatcherAI/ToolGateway.Plugins.ResumeMatcherAI.csproj" />
+    <Project Path="src/ToolGateway.Plugins.JobSpy/ToolGateway.Plugins.JobSpy.csproj" />
   </Folder>
 </Solution>

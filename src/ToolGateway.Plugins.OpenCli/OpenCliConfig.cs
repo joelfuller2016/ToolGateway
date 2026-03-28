@@ -21,6 +21,9 @@ public sealed class OpenCliConfig : IPluginConfig
     /// <inheritdoc />
     public string? Version { get; set; }
 
+    /// <inheritdoc />
+    public string? PostInstallCommand { get; set; } = "npm install --production";
+
     /// <summary>
     /// TCP port the OpenCLI daemon listens on.
     /// </summary>

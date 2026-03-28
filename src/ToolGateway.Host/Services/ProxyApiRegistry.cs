@@ -61,7 +61,9 @@ public sealed class ProxyApiRegistry
             Description = config.Description,
             Enabled = config.Enabled,
             TimeoutSeconds = Math.Clamp(config.TimeoutSeconds, 1, 300),
-            DefaultHeaders = new Dictionary<string, string>(config.DefaultHeaders)
+            DefaultHeaders = new Dictionary<string, string>(config.DefaultHeaders),
+            Tags = new List<string>(config.Tags ?? []),
+            ServiceType = config.ServiceType
         };
 
         // Persist to SQLite
@@ -74,6 +76,8 @@ public sealed class ProxyApiRegistry
             existing.Enabled = cached.Enabled;
             existing.TimeoutSeconds = cached.TimeoutSeconds;
             existing.DefaultHeadersJson = JsonSerializer.Serialize(cached.DefaultHeaders);
+            existing.TagsJson = JsonSerializer.Serialize(cached.Tags);
+            existing.ServiceType = cached.ServiceType;
         }
         else
         {
@@ -120,6 +124,16 @@ public sealed class ProxyApiRegistry
             headers = new();
         }
 
+        List<string> tags;
+        try
+        {
+            tags = JsonSerializer.Deserialize<List<string>>(entity.TagsJson ?? "[]") ?? [];
+        }
+        catch
+        {
+            tags = [];
+        }
+
         return new ProxyApiConfig
         {
             Name = entity.Name,
@@ -127,7 +141,9 @@ public sealed class ProxyApiRegistry
             Description = entity.Description,
             Enabled = entity.Enabled,
             TimeoutSeconds = entity.TimeoutSeconds,
-            DefaultHeaders = headers
+            DefaultHeaders = headers,
+            Tags = tags,
+            ServiceType = entity.ServiceType
         };
     }
 
@@ -138,6 +154,8 @@ public sealed class ProxyApiRegistry
         Description = config.Description,
         Enabled = config.Enabled,
         TimeoutSeconds = config.TimeoutSeconds,
-        DefaultHeadersJson = JsonSerializer.Serialize(config.DefaultHeaders)
+        DefaultHeadersJson = JsonSerializer.Serialize(config.DefaultHeaders),
+        TagsJson = JsonSerializer.Serialize(config.Tags ?? []),
+        ServiceType = config.ServiceType
     };
 }

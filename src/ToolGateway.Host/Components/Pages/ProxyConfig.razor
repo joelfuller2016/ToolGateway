@@ -48,6 +48,25 @@
             </div>
         </div>
 
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem;">
+            <div>
+                <label class="form-label">Service Type</label>
+                <input type="text" class="form-input" @bind="_form.ServiceType"
+                       placeholder="e.g. flaresolverr, ai-router, resume-matcher" />
+                <div style="font-size: 0.7rem; color: var(--tg-text-dim); margin-top: 0.2rem;">
+                    Apps use this to auto-discover services by type
+                </div>
+            </div>
+            <div>
+                <label class="form-label">Tags (comma-separated)</label>
+                <input type="text" class="form-input" @bind="_tagsInput"
+                       placeholder="e.g. scraping, ai, captcha, proxy" />
+                <div style="font-size: 0.7rem; color: var(--tg-text-dim); margin-top: 0.2rem;">
+                    Filter services by category in discovery
+                </div>
+            </div>
+        </div>
+
         <!-- Default Headers -->
         <div style="margin-bottom: 0.75rem;">
             <label class="form-label">Default Headers</label>
@@ -114,14 +133,27 @@ else
                 </div>
             }
 
-            <div style="display: flex; gap: 1rem; font-size: 0.78rem; color: var(--tg-text-dim); margin-top: 0.5rem;">
+            <div style="display: flex; gap: 1rem; font-size: 0.78rem; color: var(--tg-text-dim); margin-top: 0.5rem; flex-wrap: wrap;">
                 <span>Timeout: @(apiConfig.TimeoutSeconds)s</span>
                 <span>Proxy: <code style="color: var(--tg-success);">/proxy/@apiConfig.Name/...</code></span>
+                @if (!string.IsNullOrWhiteSpace(apiConfig.ServiceType))
+                {
+                    <span>Type: <code style="color: var(--tg-warning);">@apiConfig.ServiceType</code></span>
+                }
                 @if (apiConfig.DefaultHeaders.Count > 0)
                 {
-                    <span>@apiConfig.DefaultHeaders.Count default header(s)</span>
+                    <span>@apiConfig.DefaultHeaders.Count header(s)</span>
                 }
             </div>
+            @if (apiConfig.Tags.Count > 0)
+            {
+                <div style="display: flex; gap: 0.35rem; margin-top: 0.4rem; flex-wrap: wrap;">
+                    @foreach (var t in apiConfig.Tags)
+                    {
+                        <span style="font-size: 0.7rem; padding: 0.1rem 0.45rem; background: var(--tg-surface); border-radius: 3px; color: var(--tg-accent);">@t</span>
+                    }
+                </div>
+            }
         </div>
     }
 }
@@ -131,6 +163,7 @@ else
     private ProxyApiConfig _form = new() { Enabled = true, TimeoutSeconds = 30 };
     private List<string> _headerKeys = new();
     private List<string> _headerValues = new();
+    private string _tagsInput = string.Empty;
     private bool _showForm;
     private bool _editing;
     private string? _error;
@@ -151,6 +184,7 @@ else
         _form = new ProxyApiConfig { Enabled = true, TimeoutSeconds = 30 };
         _headerKeys.Clear();
         _headerValues.Clear();
+        _tagsInput = string.Empty;
         _editing = false;
         _showForm = true;
         _error = null;
@@ -166,10 +200,13 @@ else
             Description = api.Description,
             Enabled = api.Enabled,
             TimeoutSeconds = api.TimeoutSeconds,
-            DefaultHeaders = new Dictionary<string, string>(api.DefaultHeaders)
+            DefaultHeaders = new Dictionary<string, string>(api.DefaultHeaders),
+            Tags = new List<string>(api.Tags),
+            ServiceType = api.ServiceType
         };
         _headerKeys = api.DefaultHeaders.Keys.ToList();
         _headerValues = api.DefaultHeaders.Values.ToList();
+        _tagsInput = string.Join(", ", api.Tags);
         _editing = true;
         _showForm = true;
         _error = null;
@@ -220,6 +257,13 @@ else
             if (!string.IsNullOrEmpty(key))
                 _form.DefaultHeaders[key] = _headerValues[i];
         }
+
+        // Parse tags from comma-separated input
+        _form.Tags = _tagsInput
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
         Registry.AddOrUpdate(_form);
         _showForm = false;

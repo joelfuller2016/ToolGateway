@@ -13,4 +13,15 @@ public sealed class ProxyApiSettingEntity
     public bool Enabled { get; set; } = true;
     public int TimeoutSeconds { get; set; } = 30;
     public string DefaultHeadersJson { get; set; } = "{}";
+
+    /// <summary>
+    /// JSON array of tags for service discovery (e.g., ["scraping", "ai", "captcha"]).
+    /// </summary>
+    public string TagsJson { get; set; } = "[]";
+
+    /// <summary>
+    /// Service type identifier for auto-configuration (e.g., "flaresolverr", "ai-router").
+    /// Apps look up services by type to self-configure.
+    /// </summary>
+    public string? ServiceType { get; set; }
 }

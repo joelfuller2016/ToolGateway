@@ -3,6 +3,9 @@
   <ItemGroup>
     <ProjectReference Include="..\ToolGateway.Contracts\ToolGateway.Contracts.csproj" />
     <ProjectReference Include="..\ToolGateway.Plugins.OpenCli\ToolGateway.Plugins.OpenCli.csproj" />
+    <ProjectReference Include="..\ToolGateway.Plugins.FlareSolverr\ToolGateway.Plugins.FlareSolverr.csproj" />
+    <ProjectReference Include="..\ToolGateway.Plugins.JobSpy\ToolGateway.Plugins.JobSpy.csproj" />
+    <ProjectReference Include="..\ToolGateway.Plugins.ResumeMatcherAI\ToolGateway.Plugins.ResumeMatcherAI.csproj" />
   </ItemGroup>
 
   <ItemGroup>

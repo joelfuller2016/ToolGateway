@@ -214,6 +214,215 @@
             ]
         });
 
+        // Service Discovery feature
+        _features.Add(new FeatureData
+        {
+            Key = "discovery",
+            DisplayName = "Service Discovery",
+            Description = "Dynamic service discovery and auto-configuration. Apps find each other automatically " +
+                "through tags and service types instead of hardcoding URLs. Supports both proxy and direct connections.",
+            Status = "Active",
+            Features =
+            [
+                "Lookup services by type (e.g., 'ai-router', 'flaresolverr')",
+                "Filter services by tag (e.g., 'scraping', 'ai', 'captcha')",
+                "Health probes for all services",
+                "Both proxy URLs and direct URLs returned",
+                "Drop-in client libraries for Python and .NET",
+                "Environment variable override (TOOLGATEWAY_URL)",
+                "Fallback to direct URLs when gateway is unavailable",
+                "All configuration through the UI"
+            ],
+            QuickLinks =
+            [
+                new("/proxy-config", "Configure Services"),
+                new("/api-tester", "Test Discovery API")
+            ],
+            Instructions =
+            [
+                new("What Is Service Discovery?", """
+                    Service Discovery lets your apps find each other automatically.
+
+                    THE PROBLEM:
+                    Without discovery, every app hardcodes URLs for other services:
+                      FLARESOLVERR_HOST=http://localhost:8191
+                      AI_BASE_URL=http://localhost:5256
+
+                    If a port changes, you update every app's config. Fragile.
+
+                    THE SOLUTION:
+                    Each service registers in ToolGateway with a "Service Type" and "Tags".
+                    Apps ask ToolGateway: "Where is the flaresolverr service?" and get back
+                    the URL automatically. If you change the port, you update ONE place
+                    (the ToolGateway UI) and all apps pick it up.
+                    """, InstructionCategory.Setup, 1),
+
+                new("How to Register a Service", """
+                    1. Open the API Proxy page in the ToolGateway UI
+                    2. Click "Add API" or "Edit" an existing one
+                    3. Fill in the Service Type field:
+                       This is how apps look up your service.
+                       Examples: flaresolverr, ai-router, job-scraper, resume-builder
+                    4. Fill in Tags (comma-separated):
+                       These let apps find groups of services.
+                       Examples: scraping, ai, captcha, proxy, jobs, resume
+                    5. Save
+
+                    The service is immediately discoverable via the API.
+                    """, InstructionCategory.Setup, 2),
+
+                new("Discovery API Endpoints", """
+                    GET /api/discovery
+                      Returns all enabled services with health status.
+                      Optional filters:
+                        ?tag=scraping       Only services tagged "scraping"
+                        ?type=flaresolverr  Only services of type "flaresolverr"
+
+                    GET /api/discovery/lookup/{serviceType}
+                      Returns a single service by its type.
+                      Example: GET /api/discovery/lookup/ai-router
+                      Returns: { name, proxyUrl, directUrl, tags, serviceType }
+                      Returns 404 if no service of that type exists.
+
+                    Response format (per service):
+                      {
+                        "name": "zerorouter",
+                        "proxyUrl": "http://localhost:5234/proxy/zerorouter",
+                        "directUrl": "http://localhost:5256",
+                        "healthy": true,
+                        "description": "ZeroRouter - AI routing",
+                        "tags": ["ai", "llm", "openai-compatible"],
+                        "serviceType": "ai-router"
+                      }
+                    """, InstructionCategory.Api, 1),
+
+                new("Python Client (Drop-In)", """
+                    Copy clients/python/toolgateway.py into your Python project.
+
+                    Usage:
+                      from toolgateway import gateway
+
+                      # Lookup by service type (with fallback)
+                      url = gateway.get_url("flaresolverr",
+                                            fallback="http://localhost:8191")
+
+                      # Lookup returns full service info
+                      svc = gateway.lookup("ai-router")
+                      print(svc.proxy_url)   # Through gateway
+                      print(svc.direct_url)  # Direct connection
+
+                      # Find all services with a tag
+                      scrapers = gateway.find_by_tag("scraping")
+
+                      # Get all services
+                      all_services = gateway.discover()
+
+                    Environment variables:
+                      TOOLGATEWAY_URL=http://localhost:5234  (gateway address)
+                      TOOLGATEWAY_USE_PROXY=true             (use proxy or direct URLs)
+
+                    The client caches results and falls back gracefully
+                    if the gateway is unavailable.
+                    """, InstructionCategory.Usage, 1),
+
+                new(".NET Client (Drop-In)", """
+                    Copy clients/dotnet/ToolGatewayClient.cs into your .NET project.
+
+                    Usage:
+                      var gw = new ToolGatewayClient();
+
+                      // Lookup by service type (with fallback)
+                      var url = await gw.GetUrlAsync("ai-router",
+                                    fallback: "http://localhost:5256");
+
+                      // Full service info
+                      var svc = await gw.LookupAsync("flaresolverr");
+                      Console.WriteLine(svc.ProxyUrl);
+                      Console.WriteLine(svc.DirectUrl);
+
+                      // Find by tag
+                      var scrapers = await gw.DiscoverAsync(tag: "scraping");
+
+                    Same environment variables as the Python client.
+                    """, InstructionCategory.Usage, 2),
+
+                new("Service Types (Pre-Configured)", """
+                    These service types are registered by default:
+
+                    ai-router         ZeroRouter (AI model routing)
+                    flaresolverr      FlareSolverr (Cloudflare bypass)
+                    job-scraper       Job Scraper MVP API
+                    job-scraper-ui    Job Scraper Frontend
+                    job-board         Job Board Engine
+                    resume-builder    Resume Builder
+                    email-tracker     Job Email Tracker
+
+                    When you add a new service, choose a descriptive type name.
+                    Apps use this exact string to find the service.
+                    """, InstructionCategory.Configuration, 1),
+
+                new("Tags Reference", """
+                    Tags are flexible labels for grouping services.
+                    Common tags used in this system:
+
+                    ai              AI/LLM services
+                    scraping        Web scraping tools
+                    jobs            Job-related services
+                    captcha         CAPTCHA solving
+                    proxy           Proxy/bypass services
+                    resume          Resume tools
+                    email           Email services
+                    frontend        Web UI frontends
+                    tracking        Tracking/monitoring
+                    anti-bot        Anti-detection tools
+
+                    You can create any tags you want. Apps filter by tag using:
+                      GET /api/discovery?tag=scraping
+                    """, InstructionCategory.Configuration, 2),
+
+                new("Proxy vs Direct URLs", """
+                    Every discovered service returns TWO URLs:
+
+                    proxyUrl:  http://localhost:5234/proxy/zerorouter
+                      Goes through ToolGateway. Benefits:
+                      - Traffic is logged in Proxy Logs
+                      - Default headers are injected
+                      - Single gateway URL for all services
+                      - Can enable/disable services from the UI
+
+                    directUrl: http://localhost:5256
+                      Goes directly to the service. Benefits:
+                      - Lower latency (no proxy hop)
+                      - Works even if ToolGateway is down
+                      - Better for high-throughput/streaming
+
+                    The client libraries default to proxy URLs.
+                    Set TOOLGATEWAY_USE_PROXY=false to use direct URLs.
+                    Or call get_url(..., use_proxy=False) per-request.
+                    """, InstructionCategory.Usage, 3),
+
+                new("Service Not Found", """
+                    If GET /api/discovery/lookup/{type} returns 404:
+
+                    1. Check the service is registered in API Proxy Config
+                    2. Check the Service Type field matches exactly
+                    3. Check the service is Enabled
+                    4. The lookup is case-insensitive
+                    """, InstructionCategory.Troubleshooting, 1),
+
+                new("Gateway Unavailable", """
+                    If ToolGateway is not running, the client libraries
+                    fall back to the direct URL you provide:
+
+                      url = gateway.get_url("flaresolverr",
+                                fallback="http://localhost:8191")
+
+                    This returns the fallback URL without errors.
+                    Always provide a fallback for critical services.
+                    """, InstructionCategory.Troubleshooting, 2)
+            ]
+        });
+
         // Proxy feature
         var proxyApis = ProxyRegistry.GetAll();
         _features.Add(new FeatureData
@@ -278,6 +487,378 @@
                 new("/tests", "Run Tests")
             ],
             Instructions = Instructions.GetPluginInstructions("opencli").ToList()
+        });
+
+        // FlareSolverr plugin
+        var flareMeta = plugins.FirstOrDefault(p => p.Name == "flaresolverr");
+        var flareStatus = flareMeta is not null ? PluginManager.GetPluginStatus("flaresolverr") : PluginStatus.Unloaded;
+
+        _features.Add(new FeatureData
+        {
+            Key = "flaresolverr",
+            DisplayName = "FlareSolverr",
+            Description = "Cloudflare bypass proxy for web scraping. Solves Cloudflare challenges using a " +
+                "headless browser. Required by Job Scraper for Glassdoor, ZipRecruiter, and other protected sites.",
+            Status = flareStatus.ToString(),
+            Features =
+            [
+                "Cloudflare challenge bypass (JS challenges, Turnstile)",
+                "Auto-managed by ToolGateway (starts/stops with gateway)",
+                "Persistent browser sessions for multi-page scraping",
+                "Returns page HTML, cookies, and user-agent for reuse",
+                "Health monitoring and auto-restart on crash",
+                "Headless or visible browser mode",
+                "No Docker required (standalone Windows binary)"
+            ],
+            QuickLinks =
+            [
+                new("/plugins", "Plugin Status"),
+                new("/tests", "Run Tests"),
+                new("/proxy-config", "Proxy Config")
+            ],
+            Instructions = Instructions.GetPluginInstructions("flaresolverr").ToList()
+        });
+
+        // Getting Started guide
+        _features.Add(new FeatureData
+        {
+            Key = "getting-started",
+            DisplayName = "Getting Started",
+            Description = "Complete beginner's guide to ToolGateway. Everything you need to know to set up, " +
+                "configure, and use the gateway and all its features.",
+            Status = "Guide",
+            Features =
+            [
+                "Step-by-step setup instructions",
+                "How to add new services",
+                "How to configure service discovery",
+                "How to test and monitor APIs",
+                "How to manage plugins",
+                "Troubleshooting common issues"
+            ],
+            QuickLinks =
+            [
+                new("/", "Dashboard"),
+                new("/proxy-config", "Add a Service"),
+                new("/api-tester", "Test an API"),
+                new("/setup", "System Setup")
+            ],
+            Instructions =
+            [
+                new("What is ToolGateway?", """
+                    ToolGateway is a central hub that connects all your local tools together.
+                    Think of it as a switchboard:
+
+                    - Routes requests to your apps through a single URL
+                    - Manages plugins (FlareSolverr, OpenCLI)
+                    - Monitors health of all connected services
+                    - Logs traffic between services
+                    - Lets apps discover each other automatically
+
+                    Instead of remembering different ports:
+                      Resume Builder:    http://localhost:5255
+                      Job Scraper:       http://localhost:8002
+                      ZeroRouter:        http://localhost:5256
+
+                    You use friendly names through one URL:
+                      http://localhost:5234/proxy/resume-builder/
+                      http://localhost:5234/proxy/job-scraper-api/
+                      http://localhost:5234/proxy/zerorouter/
+                    """, InstructionCategory.Setup, 1),
+
+                new("Step 1: Install Prerequisites", """
+                    You need these installed BEFORE running ToolGateway:
+
+                    1. .NET 10 SDK
+                       Download: https://dotnet.microsoft.com/download/dotnet/10.0
+                       Verify:   Open a terminal and type: dotnet --version
+                       Expected: 10.0.x or higher
+
+                    2. Node.js 18+ (needed for OpenCLI plugin)
+                       Download: https://nodejs.org/
+                       Verify:   node --version
+                       Expected: v18.x or higher
+
+                    3. Git (needed for plugin auto-updates)
+                       Download: https://git-scm.com/download/win
+                       Verify:   git --version
+
+                    All three are free. Install with default settings.
+                    """, InstructionCategory.Setup, 2),
+
+                new("Step 2: Install FlareSolverr Binary", """
+                    FlareSolverr bypasses Cloudflare protection for web scraping.
+                    It runs as a standalone binary (no Docker needed).
+
+                    1. Go to: https://github.com/FlareSolverr/FlareSolverr/releases
+                    2. Download: flaresolverr_windows_x64.zip (~311 MB)
+                    3. Create folder: C:\Users\joelf\.flaresolverr\
+                    4. Extract the zip INTO that folder
+                    5. You should see: .flaresolverr\flaresolverr\flaresolverr.exe
+
+                    ToolGateway will auto-start this binary when it boots up.
+                    You do NOT need to run flaresolverr.exe yourself.
+                    """, InstructionCategory.Setup, 3),
+
+                new("Step 3: Start ToolGateway", """
+                    Open a terminal (Command Prompt, PowerShell, or Git Bash):
+
+                      cd C:\Users\joelf\ToolGateway\src\ToolGateway.Host
+                      dotnet run
+
+                    Wait about 15-20 seconds for everything to start.
+
+                    Open your browser and go to: http://localhost:5234
+
+                    You should see the Dashboard with system health info.
+
+                    WHAT HAPPENS ON STARTUP:
+                      1. Database created (first run only)
+                      2. Plugin repos auto-updated from GitHub
+                      3. OpenCLI npm packages installed
+                      4. FlareSolverr binary auto-started on port 8191
+                      5. OpenCLI daemon started on port 19825
+                      6. All proxy routes loaded
+                      7. Web UI ready on port 5234
+                    """, InstructionCategory.Setup, 4),
+
+                new("Step 4: Verify Everything Works", """
+                    After starting, check these:
+
+                    1. DASHBOARD (http://localhost:5234)
+                       - System health should show "Healthy"
+                       - Both plugins should show "Ready"
+
+                    2. TESTS (click "Tests" in sidebar)
+                       - Click "Run All Tests"
+                       - config-valid tests should pass
+                       - FlareSolverr service-reachable should pass
+
+                    3. API PROXY (click "API Proxy" in sidebar)
+                       - You should see 7 pre-configured services
+                       - Each should show "Enabled"
+
+                    4. SERVICE DISCOVERY
+                       - Open: http://localhost:5234/api/discovery
+                       - You should see all services with health status
+
+                    If something fails, check the Troubleshooting section.
+                    """, InstructionCategory.Setup, 5),
+
+                new("Step 5: Start Your Other Apps", """
+                    ToolGateway is the hub. Your other apps are the spokes.
+                    Start each app you want to use:
+
+                    ZeroRouter (AI models):
+                      cd C:\Users\joelf\ZeroRouter && npm start
+
+                    Resume Builder:
+                      cd C:\Users\joelf\resume-builder && dotnet run
+
+                    Job Email Tracker:
+                      cd C:\Users\joelf\job-email-tracker && dotnet run
+
+                    Job Scraper MVP API:
+                      cd C:\Users\joelf\job-scraper-mvp && python run_api.py
+
+                    Job Scraper Frontend:
+                      cd C:\Users\joelf\job-scraper-mvp\frontend && npm run dev
+
+                    Job Board Engine:
+                      cd C:\Users\joelf\job-automation-dotnet\simple\JobBoard
+                      dotnet run --urls http://localhost:5050
+
+                    Each app is available through ToolGateway at:
+                      http://localhost:5234/proxy/{service-name}/
+
+                    Check the discovery endpoint to see which are healthy:
+                      http://localhost:5234/api/discovery
+                    """, InstructionCategory.Setup, 6),
+
+                new("Adding a New Service (Step by Step)", """
+                    To add any local service to the gateway:
+
+                    1. Open http://localhost:5234 in your browser
+                    2. Click "API Proxy" in the left sidebar
+                    3. Click "Add API"
+                    4. Fill in the form:
+                       - Name: short URL-friendly name (e.g., "my-api")
+                       - Base URL: where the service runs (e.g., http://localhost:8080)
+                       - Description: what it does
+                       - Timeout: max wait time in seconds
+                       - Service Type: how apps find it (e.g., "my-service")
+                       - Tags: categories (e.g., "api, backend, jobs")
+                    5. Click Save
+
+                    Your service is immediately available at:
+                      http://localhost:5234/proxy/my-api/
+
+                    Other apps can discover it at:
+                      GET /api/discovery/lookup/my-service
+                    """, InstructionCategory.Usage, 1),
+
+                new("Testing an API", """
+                    1. Click "API Tester" in the left sidebar
+                    2. Select your API from the dropdown
+                    3. Choose HTTP method (GET, POST, etc.)
+                    4. Enter the path (e.g., /v1/models)
+                    5. For POST/PUT, enter a JSON body
+                    6. Click Send
+                    7. See the response: status, headers, body
+
+                    Every request is also logged in Proxy Logs.
+                    """, InstructionCategory.Usage, 2),
+
+                new("Monitoring Traffic", """
+                    Click "Proxy Logs" in the left sidebar to see all
+                    requests flowing through the gateway.
+
+                    Filter by:
+                      - API name
+                      - HTTP method
+                      - Status code (2xx, 4xx, 5xx)
+                      - URL text search
+
+                    Click any entry to see full request/response details
+                    including headers and body.
+                    """, InstructionCategory.Usage, 3),
+
+                new("Running Health Checks", """
+                    Click "Tests" in the sidebar to run system checks.
+
+                    "Run All Tests" verifies:
+                      - Plugin configurations are valid
+                      - FlareSolverr binary exists and responds
+                      - OpenCLI daemon is reachable
+                      - Chrome extension is connected
+
+                    You can also run individual tests per plugin.
+                    """, InstructionCategory.Usage, 4),
+
+                new("Managing Plugins", """
+                    Click "Plugins" in the sidebar.
+
+                    Each plugin shows:
+                      - Status (Ready, Error, Disabled)
+                      - Version and description
+                      - "Update from Git" button to pull latest code
+
+                    Plugins auto-update on every gateway startup.
+                    """, InstructionCategory.Usage, 5),
+
+                new("Updating Plugins", """
+                    Plugins like OpenCLI auto-update from GitHub every time
+                    ToolGateway starts. To manually update:
+
+                    1. Click "Plugins" in the sidebar
+                    2. Find the plugin you want to update
+                    3. Click "Update from Git"
+                    4. Wait for the spinner to finish
+                    5. The result shows files changed and commits pulled
+
+                    If the update fails:
+                      - Check you have internet access
+                      - Check git is installed: git --version
+                      - The error message shows what went wrong
+                    """, InstructionCategory.Usage, 6),
+
+                new("Changing Service Settings", """
+                    To change settings for any proxied service:
+
+                    1. Click "API Proxy" in the sidebar
+                    2. Find the service and click "Edit"
+                    3. Change any field:
+                       - Base URL: if the port changed
+                       - Timeout: if requests are timing out
+                       - Service Type: how apps discover it
+                       - Tags: how it's categorized
+                       - Enabled: turn on/off without deleting
+                       - Default Headers: auto-added to requests
+                    4. Click Save
+
+                    Changes take effect immediately. No restart needed.
+
+                    You can also change app-level settings:
+                    1. Click "Settings" in the sidebar
+                    2. Use the "App Settings" tab
+                    3. Add, edit, or delete any setting
+                    """, InstructionCategory.Usage, 7),
+
+                new("Using the Service Discovery Client", """
+                    If you are building an app that needs to connect to other
+                    services, use the discovery client instead of hardcoding URLs.
+
+                    FOR PYTHON APPS:
+                    1. Copy clients/python/toolgateway.py into your project
+                    2. In your code:
+                         from toolgateway import gateway
+                         url = gateway.get_url("ai-router",
+                                   fallback="http://localhost:5256")
+                    3. The client tries ToolGateway first, uses fallback if down
+
+                    FOR .NET APPS:
+                    1. Copy clients/dotnet/ToolGatewayClient.cs into your project
+                    2. In your code:
+                         var gw = new ToolGatewayClient();
+                         var url = await gw.GetUrlAsync("ai-router",
+                                       fallback: "http://localhost:5256");
+
+                    FOR ANY OTHER APP:
+                    Just call the HTTP API directly:
+                      GET http://localhost:5234/api/discovery/lookup/ai-router
+                      Returns: { "proxyUrl": "...", "directUrl": "..." }
+
+                    Set these environment variables to configure the client:
+                      TOOLGATEWAY_URL=http://localhost:5234
+                      TOOLGATEWAY_USE_PROXY=true
+                    """, InstructionCategory.Usage, 8),
+
+                new("Navigation Reference", """
+                    Dashboard       System overview and plugin status
+                    Plugins         Manage and update installed plugins
+                    Tests           Run health checks and plugin tests
+                    API Proxy       Add, edit, delete proxy services
+                    API Tester      Send test requests to any service
+                    Proxy Logs      Monitor all proxy traffic
+                    Setup           System prerequisites and daemon management
+                    Settings        App settings and proxy configuration
+                    Logs            OpenCLI daemon log viewer
+                    Help            This documentation
+                    """, InstructionCategory.Configuration, 1),
+
+                new("Common Ports", """
+                    ToolGateway:          5234
+                    ZeroRouter:           5256
+                    Resume Builder:       5255
+                    Job Email Tracker:    5253
+                    Job Scraper API:      8002
+                    Job Scraper Frontend: 3001
+                    Job Board Engine:     5050
+                    MSC Photo Classifier: 5089
+                    FlareSolverr:         8191
+                    OpenCLI Daemon:       19825
+                    """, InstructionCategory.Configuration, 2),
+
+                new("App Won't Start or Port In Use", """
+                    Check what's using the port:
+                      netstat -ano | findstr :5234
+
+                    Kill the process:
+                      taskkill /PID <number> /F
+
+                    Then restart the app.
+                    """, InstructionCategory.Troubleshooting, 1),
+
+                new("Service Shows as Unhealthy", """
+                    The discovery endpoint probes each service with an HTTP HEAD
+                    request. If a service shows unhealthy:
+
+                    1. Check the service is actually running
+                    2. Check the Base URL is correct
+                    3. Some services don't respond to HEAD - try GET manually
+                    4. Check Proxy Logs for error details
+                    """, InstructionCategory.Troubleshooting, 2)
+            ]
         });
     }
 

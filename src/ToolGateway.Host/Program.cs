@@ -11,6 +11,12 @@ using ToolGateway.Host.Data;
 using ToolGateway.Host.Services;
 using ToolGateway.Plugins.OpenCli;
 using ToolGateway.Plugins.OpenCli.HealthChecks;
+using ToolGateway.Plugins.FlareSolverr;
+using ToolGateway.Plugins.FlareSolverr.HealthChecks;
+using ToolGateway.Plugins.JobSpy;
+using ToolGateway.Plugins.JobSpy.HealthChecks;
+using ToolGateway.Plugins.ResumeMatcherAI;
+using ToolGateway.Plugins.ResumeMatcherAI.HealthChecks;
 using Yarp.ReverseProxy.Forwarder;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -72,12 +78,44 @@ builder.Services.AddSingleton<DaemonManager>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DaemonManager>());
 
 // ---------------------------------------------------------------------------
+// FlareSolverr plugin services
+// ---------------------------------------------------------------------------
+builder.Services.AddSingleton<FlareSolverrPlugin>();
+builder.Services.AddSingleton<FlareSolverrService>();
+builder.Services.Configure<FlareSolverrConfig>(
+    builder.Configuration.GetSection("Plugins:FlareSolverr"));
+builder.Services.AddSingleton<FlareSolverrDaemon>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<FlareSolverrDaemon>());
+
+// ---------------------------------------------------------------------------
+// JobSpy plugin services
+// ---------------------------------------------------------------------------
+builder.Services.AddSingleton<JobSpyPlugin>();
+builder.Services.AddSingleton<JobSpyService>();
+builder.Services.Configure<JobSpyConfig>(
+    builder.Configuration.GetSection("Plugins:JobSpy"));
+builder.Services.AddSingleton<JobSpyDaemon>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<JobSpyDaemon>());
+
+// ---------------------------------------------------------------------------
+// Resume Matcher AI plugin services
+// ---------------------------------------------------------------------------
+builder.Services.AddSingleton<ResumeMatcherPlugin>();
+builder.Services.AddSingleton<ResumeMatcherService>();
+builder.Services.Configure<ResumeMatcherConfig>(
+    builder.Configuration.GetSection("Plugins:ResumeMatcherAI"));
+
+// ---------------------------------------------------------------------------
 // Health checks
 // ---------------------------------------------------------------------------
 builder.Services.AddHealthChecks()
     .AddCheck<NodeHealthCheck>("opencli-node", tags: ["plugin", "opencli"])
     .AddCheck<DaemonHealthCheck>("opencli-daemon", tags: ["plugin", "opencli"])
-    .AddCheck<ExtensionHealthCheck>("opencli-extension", tags: ["plugin", "opencli"]);
+    .AddCheck<ExtensionHealthCheck>("opencli-extension", tags: ["plugin", "opencli"])
+    .AddCheck<FlareSolverrHealthCheck>("flaresolverr-service", tags: ["plugin", "flaresolverr"])
+    .AddCheck<JobSpyDaemonHealthCheck>("jobspy-daemon", tags: ["plugin", "jobspy"])
+    .AddCheck<JobSpyPythonHealthCheck>("jobspy-python", tags: ["plugin", "jobspy"])
+    .AddCheck<ZeroRouterConnectivityCheck>("resume-matcher-zerorouter", tags: ["plugin", "resume-matcher-ai"]);
 
 // ---------------------------------------------------------------------------
 // Build
@@ -109,7 +147,9 @@ var app = builder.Build();
                     Description = seedApi.Description,
                     Enabled = seedApi.Enabled,
                     TimeoutSeconds = seedApi.TimeoutSeconds,
-                    DefaultHeadersJson = JsonSerializer.Serialize(seedApi.DefaultHeaders)
+                    DefaultHeadersJson = JsonSerializer.Serialize(seedApi.DefaultHeaders),
+                    TagsJson = JsonSerializer.Serialize(seedApi.Tags ?? []),
+                    ServiceType = seedApi.ServiceType
                 });
             }
         }
@@ -150,10 +190,63 @@ var openCliPlugin = app.Services.GetRequiredService<OpenCliPlugin>();
 var openCliConfig = app.Services.GetRequiredService<IOptions<OpenCliConfig>>().Value;
 
 await pluginManager.RegisterPlugin(openCliPlugin, openCliConfig);
+
+var flareSolverrPlugin = app.Services.GetRequiredService<FlareSolverrPlugin>();
+var flareSolverrConfig = app.Services.GetRequiredService<IOptions<FlareSolverrConfig>>().Value;
+await pluginManager.RegisterPlugin(flareSolverrPlugin, flareSolverrConfig);
+
+var jobSpyPlugin = app.Services.GetRequiredService<JobSpyPlugin>();
+var jobSpyConfig = app.Services.GetRequiredService<IOptions<JobSpyConfig>>().Value;
+await pluginManager.RegisterPlugin(jobSpyPlugin, jobSpyConfig);
+
+var resumeMatcherPlugin = app.Services.GetRequiredService<ResumeMatcherPlugin>();
+var resumeMatcherConfig = app.Services.GetRequiredService<IOptions<ResumeMatcherConfig>>().Value;
+await pluginManager.RegisterPlugin(resumeMatcherPlugin, resumeMatcherConfig);
+
+// ---------------------------------------------------------------------------
+// Auto-update all plugin repos on startup (clone if missing, pull if exists)
+// ---------------------------------------------------------------------------
+{
+    var gitService = app.Services.GetRequiredService<GitUpdateService>();
+    var startupLogger = app.Services.GetRequiredService<ILogger<Program>>();
+
+    var pluginsToUpdate = new List<(string Name, string RepoUrl, string LocalPath, string? PostInstallCommand)>();
+
+    foreach (var (name, config) in new (string, IPluginConfig)[]
+    {
+        ("opencli", openCliConfig),
+        ("flaresolverr", flareSolverrConfig),
+        ("jobspy", jobSpyConfig),
+        ("resume-matcher-ai", resumeMatcherConfig)
+    })
+    {
+        if (config.Enabled &&
+            !string.IsNullOrWhiteSpace(config.RepositoryUrl) &&
+            !string.IsNullOrWhiteSpace(config.LocalPath))
+        {
+            pluginsToUpdate.Add((name, config.RepositoryUrl, config.LocalPath, config.PostInstallCommand));
+        }
+    }
+
+    if (pluginsToUpdate.Count > 0)
+    {
+        startupLogger.LogInformation("Auto-updating {Count} plugin repo(s) on startup...", pluginsToUpdate.Count);
+        var results = await gitService.UpdateAllPluginsAsync(pluginsToUpdate, CancellationToken.None);
+        foreach (var (name, result) in results)
+        {
+            startupLogger.LogInformation("  {Plugin}: {Status} ({Files} files, {Commits} commits)",
+                name, result.Success ? "OK" : "FAILED", result.FilesChanged, result.NewCommits);
+        }
+    }
+}
+
 await pluginManager.InitializeAllAsync(CancellationToken.None);
 
 // Register plugin routes with the application
 openCliPlugin.RegisterRoutes(app);
+flareSolverrPlugin.RegisterRoutes(app);
+jobSpyPlugin.RegisterRoutes(app);
+resumeMatcherPlugin.RegisterRoutes(app);
 
 // ---------------------------------------------------------------------------
 // Middleware pipeline (order matters)
@@ -279,7 +372,7 @@ api.MapPost("/admin/update/{plugin}",
             return Results.BadRequest(new { Error = "Plugin does not have a configured repository URL or local path." });
         }
 
-        var updateResult = await git.UpdatePluginRepoAsync(config.RepositoryUrl, config.LocalPath, ct);
+        var updateResult = await git.UpdatePluginRepoAsync(config.RepositoryUrl, config.LocalPath, ct, config.PostInstallCommand);
         return Results.Ok(updateResult);
     });
 
@@ -343,12 +436,22 @@ api.MapDelete("/proxy/logs", (ProxyLogService logs) =>
 });
 
 // -- Service Discovery -------------------------------------------------------
-api.MapGet("/discovery", async (ProxyApiRegistry reg, IConfiguration config, IHttpClientFactory httpFactory) =>
+api.MapGet("/discovery", async (ProxyApiRegistry reg, IConfiguration config, IHttpClientFactory httpFactory,
+    string? tag, string? type) =>
 {
     var urls = config["urls"] ?? "http://localhost:5234";
     var gatewayUrl = urls.Split(';').First().Trim().TrimEnd('/');
 
     var enabledApis = reg.GetAll().Where(a => a.Enabled).ToList();
+
+    // Filter by tag if specified
+    if (!string.IsNullOrWhiteSpace(tag))
+        enabledApis = enabledApis.Where(a => a.Tags.Contains(tag, StringComparer.OrdinalIgnoreCase)).ToList();
+
+    // Filter by service type if specified
+    if (!string.IsNullOrWhiteSpace(type))
+        enabledApis = enabledApis.Where(a =>
+            string.Equals(a.ServiceType, type, StringComparison.OrdinalIgnoreCase)).ToList();
 
     using var healthClient = httpFactory.CreateClient();
     healthClient.Timeout = TimeSpan.FromSeconds(3);
@@ -373,7 +476,9 @@ api.MapGet("/discovery", async (ProxyApiRegistry reg, IConfiguration config, IHt
             proxyUrl = $"{gatewayUrl}/proxy/{api.Name}",
             directUrl = api.BaseUrl.TrimEnd('/'),
             healthy,
-            description = api.Description ?? string.Empty
+            description = api.Description ?? string.Empty,
+            tags = api.Tags,
+            serviceType = api.ServiceType ?? string.Empty
         };
     });
 
@@ -383,6 +488,29 @@ api.MapGet("/discovery", async (ProxyApiRegistry reg, IConfiguration config, IHt
     {
         gateway = gatewayUrl,
         apis = results.OrderBy(a => a.name).ToArray()
+    });
+});
+
+// Lookup a single service by type (apps use this to self-configure)
+api.MapGet("/discovery/lookup/{serviceType}", (string serviceType, ProxyApiRegistry reg, IConfiguration config) =>
+{
+    var urls = config["urls"] ?? "http://localhost:5234";
+    var gatewayUrl = urls.Split(';').First().Trim().TrimEnd('/');
+
+    var match = reg.GetAll().FirstOrDefault(a =>
+        a.Enabled && string.Equals(a.ServiceType, serviceType, StringComparison.OrdinalIgnoreCase));
+
+    if (match is null)
+        return Results.NotFound(new { error = $"No service of type '{serviceType}' found." });
+
+    return Results.Ok(new
+    {
+        name = match.Name,
+        proxyUrl = $"{gatewayUrl}/proxy/{match.Name}",
+        directUrl = match.BaseUrl.TrimEnd('/'),
+        description = match.Description ?? string.Empty,
+        tags = match.Tags,
+        serviceType = match.ServiceType
     });
 });
 
