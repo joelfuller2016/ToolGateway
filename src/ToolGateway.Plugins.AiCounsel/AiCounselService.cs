@@ -1,0 +1,133 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace ToolGateway.Plugins.AiCounsel;
+
+/// <summary>
+/// Service that invokes the ai-counsel Python MCP server for multi-model deliberation.
+/// Runs deliberations by spawning the Python server as a subprocess with JSON I/O.
+/// </summary>
+public sealed class AiCounselService : IDisposable
+{
+    private readonly ILogger<AiCounselService> _logger;
+    private readonly AiCounselConfig _config;
+    private readonly HttpClient _httpClient;
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true
+    };
+
+    public AiCounselService(ILogger<AiCounselService> logger, IOptions<AiCounselConfig> config)
+    {
+        _logger = logger;
+        _config = config.Value;
+        _httpClient = new HttpClient
+        {
+            BaseAddress = new Uri(_config.ZeroRouterUrl.TrimEnd('/')),
+            Timeout = TimeSpan.FromSeconds(10)
+        };
+    }
+
+    /// <summary>
+    /// Checks if ZeroRouter is healthy (required for deliberation models).
+    /// </summary>
+    public async Task<bool> IsZeroRouterAvailableAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var response = await _httpClient.GetAsync("/health", ct);
+            return response.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Checks if the ai-counsel Python installation is valid.
+    /// </summary>
+    public bool IsInstalled()
+    {
+        var serverPath = Path.Combine(_config.LocalPath ?? "", "server.py");
+        var pythonPath = _config.PythonPath;
+        return File.Exists(serverPath) && File.Exists(pythonPath);
+    }
+
+    /// <summary>
+    /// Runs a deliberation by invoking the Python CLI wrapper.
+    /// Uses: python -m cli deliberate --question "..." --mode quick --rounds 2 --json
+    /// </summary>
+    public async Task<string> DeliberateAsync(
+        string question,
+        string mode = "quick",
+        int rounds = 2,
+        string? workingDirectory = null,
+        IReadOnlyList<(string adapter, string model)>? participants = null,
+        CancellationToken ct = default)
+    {
+        var localPath = _config.LocalPath ?? throw new InvalidOperationException("LocalPath not configured");
+        var pythonPath = _config.PythonPath;
+
+        var args = new List<string>
+        {
+            "-m", "cli", "deliberate",
+            "--question", question,
+            "--mode", mode,
+            "--rounds", rounds.ToString(),
+            "--json"
+        };
+
+        if (workingDirectory is not null)
+        {
+            args.AddRange(["--working-directory", workingDirectory]);
+        }
+
+        if (participants is { Count: > 0 })
+        {
+            var participantStrs = participants.Select(p => $"{p.adapter}:{p.model}");
+            args.AddRange(["--participants", string.Join(",", participantStrs)]);
+        }
+
+        _logger.LogInformation("Starting deliberation: mode={Mode}, rounds={Rounds}, question={Question}",
+            mode, rounds, question[..Math.Min(80, question.Length)]);
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = pythonPath,
+            WorkingDirectory = localPath,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+
+        foreach (var arg in args)
+            psi.ArgumentList.Add(arg);
+
+        psi.Environment["PYTHONPATH"] = localPath;
+
+        using var process = Process.Start(psi)
+            ?? throw new InvalidOperationException("Failed to start ai-counsel process");
+
+        var stdout = await process.StandardOutput.ReadToEndAsync(ct);
+        var stderr = await process.StandardError.ReadToEndAsync(ct);
+
+        await process.WaitForExitAsync(ct);
+
+        if (process.ExitCode != 0)
+        {
+            _logger.LogError("ai-counsel exited with code {Code}: {Stderr}", process.ExitCode, stderr);
+            throw new InvalidOperationException($"ai-counsel failed (exit {process.ExitCode}): {stderr}");
+        }
+
+        _logger.LogInformation("Deliberation completed successfully ({Bytes} bytes output)", stdout.Length);
+        return stdout;
+    }
+
+    public void Dispose() => _httpClient.Dispose();
+}

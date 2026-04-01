@@ -6,6 +6,12 @@
     <ProjectReference Include="..\ToolGateway.Plugins.FlareSolverr\ToolGateway.Plugins.FlareSolverr.csproj" />
     <ProjectReference Include="..\ToolGateway.Plugins.JobSpy\ToolGateway.Plugins.JobSpy.csproj" />
     <ProjectReference Include="..\ToolGateway.Plugins.ResumeMatcherAI\ToolGateway.Plugins.ResumeMatcherAI.csproj" />
+    <ProjectReference Include="..\ToolGateway.Plugins.AiCounsel\ToolGateway.Plugins.AiCounsel.csproj" />
+    <ProjectReference Include="..\ToolGateway.Plugins.JobSync\ToolGateway.Plugins.JobSync.csproj" />
+    <ProjectReference Include="..\ToolGateway.Plugins.LinkedInJobsScraper\ToolGateway.Plugins.LinkedInJobsScraper.csproj" />
+    <ProjectReference Include="..\ToolGateway.Plugins.LinkedInMcp\ToolGateway.Plugins.LinkedInMcp.csproj" />
+    <ProjectReference Include="..\ToolGateway.Plugins.LinkedInEasyApply\ToolGateway.Plugins.LinkedInEasyApply.csproj" />
+    <ProjectReference Include="..\ToolGateway.Plugins.JobFunnel\ToolGateway.Plugins.JobFunnel.csproj" />
   </ItemGroup>
 
   <ItemGroup>

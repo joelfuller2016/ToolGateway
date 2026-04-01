@@ -17,6 +17,13 @@ using ToolGateway.Plugins.JobSpy;
 using ToolGateway.Plugins.JobSpy.HealthChecks;
 using ToolGateway.Plugins.ResumeMatcherAI;
 using ToolGateway.Plugins.ResumeMatcherAI.HealthChecks;
+using ToolGateway.Plugins.LinkedInMcp;
+using ToolGateway.Plugins.LinkedInEasyApply;
+using ToolGateway.Plugins.JobFunnel;
+using ToolGateway.Plugins.JobSync;
+using ToolGateway.Plugins.LinkedInJobsScraper;
+using ToolGateway.Plugins.AiCounsel;
+using ToolGateway.Plugins.AiCounsel.HealthChecks;
 using Yarp.ReverseProxy.Forwarder;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -104,6 +111,37 @@ builder.Services.AddSingleton<ResumeMatcherPlugin>();
 builder.Services.AddSingleton<ResumeMatcherService>();
 builder.Services.Configure<ResumeMatcherConfig>(
     builder.Configuration.GetSection("Plugins:ResumeMatcherAI"));
+
+// ---------------------------------------------------------------------------
+// AI Counsel plugin services (multi-model deliberation via ZeroRouter)
+// ---------------------------------------------------------------------------
+builder.Services.AddSingleton<AiCounselPlugin>();
+builder.Services.AddSingleton<AiCounselService>();
+builder.Services.Configure<AiCounselConfig>(
+    builder.Configuration.GetSection("Plugins:AiCounsel"));
+
+// ---------------------------------------------------------------------------
+// Documentation-only plugins (auto-clone repos, provide docs + status)
+// ---------------------------------------------------------------------------
+builder.Services.AddSingleton<LinkedInMcpPlugin>();
+builder.Services.Configure<LinkedInMcpConfig>(
+    builder.Configuration.GetSection("Plugins:LinkedInMcp"));
+
+builder.Services.AddSingleton<LinkedInEasyApplyPlugin>();
+builder.Services.Configure<LinkedInEasyApplyConfig>(
+    builder.Configuration.GetSection("Plugins:LinkedInEasyApply"));
+
+builder.Services.AddSingleton<JobFunnelPlugin>();
+builder.Services.Configure<JobFunnelConfig>(
+    builder.Configuration.GetSection("Plugins:JobFunnel"));
+
+builder.Services.AddSingleton<JobSyncPlugin>();
+builder.Services.Configure<JobSyncConfig>(
+    builder.Configuration.GetSection("Plugins:JobSync"));
+
+builder.Services.AddSingleton<LinkedInJobsScraperPlugin>();
+builder.Services.Configure<LinkedInJobsScraperConfig>(
+    builder.Configuration.GetSection("Plugins:LinkedInJobsScraper"));
 
 // ---------------------------------------------------------------------------
 // Health checks
@@ -203,6 +241,30 @@ var resumeMatcherPlugin = app.Services.GetRequiredService<ResumeMatcherPlugin>()
 var resumeMatcherConfig = app.Services.GetRequiredService<IOptions<ResumeMatcherConfig>>().Value;
 await pluginManager.RegisterPlugin(resumeMatcherPlugin, resumeMatcherConfig);
 
+var aiCounselPlugin = app.Services.GetRequiredService<AiCounselPlugin>();
+var aiCounselConfig = app.Services.GetRequiredService<IOptions<AiCounselConfig>>().Value;
+await pluginManager.RegisterPlugin(aiCounselPlugin, aiCounselConfig);
+
+var linkedInMcpPlugin = app.Services.GetRequiredService<LinkedInMcpPlugin>();
+var linkedInMcpConfig = app.Services.GetRequiredService<IOptions<LinkedInMcpConfig>>().Value;
+await pluginManager.RegisterPlugin(linkedInMcpPlugin, linkedInMcpConfig);
+
+var linkedInEasyApplyPlugin = app.Services.GetRequiredService<LinkedInEasyApplyPlugin>();
+var linkedInEasyApplyConfig = app.Services.GetRequiredService<IOptions<LinkedInEasyApplyConfig>>().Value;
+await pluginManager.RegisterPlugin(linkedInEasyApplyPlugin, linkedInEasyApplyConfig);
+
+var jobFunnelPlugin = app.Services.GetRequiredService<JobFunnelPlugin>();
+var jobFunnelConfig = app.Services.GetRequiredService<IOptions<JobFunnelConfig>>().Value;
+await pluginManager.RegisterPlugin(jobFunnelPlugin, jobFunnelConfig);
+
+var jobSyncPlugin = app.Services.GetRequiredService<JobSyncPlugin>();
+var jobSyncConfig = app.Services.GetRequiredService<IOptions<JobSyncConfig>>().Value;
+await pluginManager.RegisterPlugin(jobSyncPlugin, jobSyncConfig);
+
+var linkedInJobsScraperPlugin = app.Services.GetRequiredService<LinkedInJobsScraperPlugin>();
+var linkedInJobsScraperConfig = app.Services.GetRequiredService<IOptions<LinkedInJobsScraperConfig>>().Value;
+await pluginManager.RegisterPlugin(linkedInJobsScraperPlugin, linkedInJobsScraperConfig);
+
 // ---------------------------------------------------------------------------
 // Auto-update all plugin repos on startup (clone if missing, pull if exists)
 // ---------------------------------------------------------------------------
@@ -217,7 +279,12 @@ await pluginManager.RegisterPlugin(resumeMatcherPlugin, resumeMatcherConfig);
         ("opencli", openCliConfig),
         ("flaresolverr", flareSolverrConfig),
         ("jobspy", jobSpyConfig),
-        ("resume-matcher-ai", resumeMatcherConfig)
+        ("resume-matcher-ai", resumeMatcherConfig),
+        ("linkedin-mcp", linkedInMcpConfig),
+        ("linkedin-easy-apply", linkedInEasyApplyConfig),
+        ("jobfunnel", jobFunnelConfig),
+        ("jobsync", jobSyncConfig),
+        ("linkedin-jobs-scraper", linkedInJobsScraperConfig)
     })
     {
         if (config.Enabled &&
@@ -247,6 +314,12 @@ openCliPlugin.RegisterRoutes(app);
 flareSolverrPlugin.RegisterRoutes(app);
 jobSpyPlugin.RegisterRoutes(app);
 resumeMatcherPlugin.RegisterRoutes(app);
+aiCounselPlugin.RegisterRoutes(app);
+linkedInMcpPlugin.RegisterRoutes(app);
+linkedInEasyApplyPlugin.RegisterRoutes(app);
+jobFunnelPlugin.RegisterRoutes(app);
+jobSyncPlugin.RegisterRoutes(app);
+linkedInJobsScraperPlugin.RegisterRoutes(app);
 
 // ---------------------------------------------------------------------------
 // Middleware pipeline (order matters)

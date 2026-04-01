@@ -6,5 +6,11 @@
     <Project Path="src/ToolGateway.Plugins.FlareSolverr/ToolGateway.Plugins.FlareSolverr.csproj" />
     <Project Path="src/ToolGateway.Plugins.ResumeMatcherAI/ToolGateway.Plugins.ResumeMatcherAI.csproj" />
     <Project Path="src/ToolGateway.Plugins.JobSpy/ToolGateway.Plugins.JobSpy.csproj" />
+    <Project Path="src/ToolGateway.Plugins.JobSync/ToolGateway.Plugins.JobSync.csproj" />
+    <Project Path="src/ToolGateway.Plugins.LinkedInJobsScraper/ToolGateway.Plugins.LinkedInJobsScraper.csproj" />
+    <Project Path="src/ToolGateway.Plugins.LinkedInMcp/ToolGateway.Plugins.LinkedInMcp.csproj" />
+    <Project Path="src/ToolGateway.Plugins.LinkedInEasyApply/ToolGateway.Plugins.LinkedInEasyApply.csproj" />
+    <Project Path="src/ToolGateway.Plugins.AiCounsel/ToolGateway.Plugins.AiCounsel.csproj" />
+    <Project Path="src/ToolGateway.Plugins.JobFunnel/ToolGateway.Plugins.JobFunnel.csproj" />
   </Folder>
 </Solution>
