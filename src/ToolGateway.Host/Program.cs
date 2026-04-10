@@ -24,6 +24,11 @@ using ToolGateway.Plugins.JobSync;
 using ToolGateway.Plugins.LinkedInJobsScraper;
 using ToolGateway.Plugins.AiCounsel;
 using ToolGateway.Plugins.AiCounsel.HealthChecks;
+using ToolGateway.Plugins.SelfImprover;
+using ToolGateway.Plugins.JobOps;
+using ToolGateway.Plugins.JobOps.HealthChecks;
+using ToolGateway.Plugins.RxResume;
+using ToolGateway.Plugins.RxResume.HealthChecks;
 using Yarp.ReverseProxy.Forwarder;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -55,6 +60,9 @@ builder.Services.AddSingleton<GitUpdateService>();
 builder.Services.AddSingleton<InstructionService>();
 builder.Services.AddSingleton<SettingsService>();
 builder.Services.AddSingleton<ApiHelpService>();
+builder.Services.AddSingleton<LocalAppService>();
+builder.Services.AddSingleton<AppScannerService>();
+builder.Services.AddSingleton<AppProcessManager>();
 
 // ---------------------------------------------------------------------------
 // EF Core SQLite
@@ -70,6 +78,11 @@ builder.Services.AddSingleton<ProxyApiRegistry>();
 builder.Services.AddSingleton<ProxyLogService>();
 builder.Services.AddHttpForwarder();
 builder.Services.AddHttpClient();
+builder.Services.AddHttpClient("ToolGateway", client =>
+{
+    var urls = builder.Configuration["urls"] ?? "http://localhost:5234";
+    client.BaseAddress = new Uri(urls.Split(';').First().Trim().TrimEnd('/'));
+});
 
 // ---------------------------------------------------------------------------
 // OpenCLI plugin services (registered here instead of OpenCliPlugin.RegisterServices
@@ -144,6 +157,35 @@ builder.Services.Configure<LinkedInJobsScraperConfig>(
     builder.Configuration.GetSection("Plugins:LinkedInJobsScraper"));
 
 // ---------------------------------------------------------------------------
+// Self-Improver AI plugin services
+// ---------------------------------------------------------------------------
+builder.Services.AddSingleton<SelfImproverPlugin>();
+builder.Services.AddSingleton<SelfImproverService>();
+builder.Services.AddSingleton<ISelfImproverDataService, SelfImproverDataService>();
+builder.Services.Configure<SelfImproverConfig>(
+    builder.Configuration.GetSection("Plugins:SelfImprover"));
+
+// ---------------------------------------------------------------------------
+// JobOps plugin services (Docker-managed job-ops container)
+// ---------------------------------------------------------------------------
+builder.Services.AddSingleton<JobOpsPlugin>();
+builder.Services.AddSingleton<JobOpsService>();
+builder.Services.Configure<JobOpsConfig>(
+    builder.Configuration.GetSection("Plugins:JobOps"));
+builder.Services.AddSingleton<JobOpsDockerDaemon>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<JobOpsDockerDaemon>());
+
+// ---------------------------------------------------------------------------
+// Reactive Resume plugin services (Docker Compose stack)
+// ---------------------------------------------------------------------------
+builder.Services.AddSingleton<RxResumePlugin>();
+builder.Services.AddSingleton<RxResumeService>();
+builder.Services.Configure<RxResumeConfig>(
+    builder.Configuration.GetSection("Plugins:RxResume"));
+builder.Services.AddSingleton<RxResumeComposeDaemon>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<RxResumeComposeDaemon>());
+
+// ---------------------------------------------------------------------------
 // Health checks
 // ---------------------------------------------------------------------------
 builder.Services.AddHealthChecks()
@@ -153,7 +195,11 @@ builder.Services.AddHealthChecks()
     .AddCheck<FlareSolverrHealthCheck>("flaresolverr-service", tags: ["plugin", "flaresolverr"])
     .AddCheck<JobSpyDaemonHealthCheck>("jobspy-daemon", tags: ["plugin", "jobspy"])
     .AddCheck<JobSpyPythonHealthCheck>("jobspy-python", tags: ["plugin", "jobspy"])
-    .AddCheck<ZeroRouterConnectivityCheck>("resume-matcher-zerorouter", tags: ["plugin", "resume-matcher-ai"]);
+    .AddCheck<ZeroRouterConnectivityCheck>("resume-matcher-zerorouter", tags: ["plugin", "resume-matcher-ai"])
+    .AddCheck<JobOpsContainerHealthCheck>("jobops-container", tags: ["plugin", "jobops"])
+    .AddCheck<JobOpsDockerHealthCheck>("jobops-docker", tags: ["plugin", "jobops"])
+    .AddCheck<RxResumeAppHealthCheck>("rxresume-app", tags: ["plugin", "rxresume"])
+    .AddCheck<RxResumeDockerHealthCheck>("rxresume-docker", tags: ["plugin", "rxresume"]);
 
 // ---------------------------------------------------------------------------
 // Build
@@ -167,6 +213,47 @@ var app = builder.Build();
     var dbFactory = app.Services.GetRequiredService<IDbContextFactory<ToolGatewayDbContext>>();
     await using var db = dbFactory.CreateDbContext();
     await db.Database.EnsureCreatedAsync();
+
+    // Ensure LocalApps table exists (added after initial schema)
+    await db.Database.ExecuteSqlRawAsync("""
+        CREATE TABLE IF NOT EXISTS "LocalApps" (
+            "Id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            "Name" TEXT NOT NULL DEFAULT '',
+            "Description" TEXT,
+            "LocalPath" TEXT NOT NULL DEFAULT '',
+            "GitRemoteUrl" TEXT,
+            "GitBranch" TEXT,
+            "LaunchCommand" TEXT,
+            "AppType" TEXT,
+            "Port" INTEGER,
+            "IsEnabled" INTEGER NOT NULL DEFAULT 1,
+            "LastSynced" TEXT,
+            "LastLaunched" TEXT,
+            "AddedAt" TEXT NOT NULL DEFAULT '0001-01-01 00:00:00'
+        )
+        """);
+
+    // Create indexes if they don't exist
+    await db.Database.ExecuteSqlRawAsync(
+        """CREATE UNIQUE INDEX IF NOT EXISTS "IX_LocalApps_LocalPath" ON "LocalApps" ("LocalPath")""");
+    await db.Database.ExecuteSqlRawAsync(
+        """CREATE INDEX IF NOT EXISTS "IX_LocalApps_Name" ON "LocalApps" ("Name")""");
+
+    // Ensure AppComponents table exists
+    await db.Database.ExecuteSqlRawAsync("""
+        CREATE TABLE IF NOT EXISTS "AppComponents" (
+            "Id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            "LocalAppId" INTEGER NOT NULL,
+            "Name" TEXT NOT NULL DEFAULT '',
+            "LaunchCommand" TEXT NOT NULL DEFAULT '',
+            "WorkingDirectory" TEXT,
+            "Port" INTEGER,
+            "Order" INTEGER NOT NULL DEFAULT 0,
+            "IsEnabled" INTEGER NOT NULL DEFAULT 1
+        )
+        """);
+    await db.Database.ExecuteSqlRawAsync(
+        """CREATE INDEX IF NOT EXISTS "IX_AppComponents_LocalAppId" ON "AppComponents" ("LocalAppId")""");
 
     // Seed proxy API settings from appsettings.json if DB is empty (first run)
     if (!await db.ProxyApiSettings.AnyAsync())
@@ -265,6 +352,18 @@ var linkedInJobsScraperPlugin = app.Services.GetRequiredService<LinkedInJobsScra
 var linkedInJobsScraperConfig = app.Services.GetRequiredService<IOptions<LinkedInJobsScraperConfig>>().Value;
 await pluginManager.RegisterPlugin(linkedInJobsScraperPlugin, linkedInJobsScraperConfig);
 
+var selfImproverPlugin = app.Services.GetRequiredService<SelfImproverPlugin>();
+var selfImproverConfig = app.Services.GetRequiredService<IOptions<SelfImproverConfig>>().Value;
+await pluginManager.RegisterPlugin(selfImproverPlugin, selfImproverConfig);
+
+var jobOpsPlugin = app.Services.GetRequiredService<JobOpsPlugin>();
+var jobOpsConfig = app.Services.GetRequiredService<IOptions<JobOpsConfig>>().Value;
+await pluginManager.RegisterPlugin(jobOpsPlugin, jobOpsConfig);
+
+var rxResumePlugin = app.Services.GetRequiredService<RxResumePlugin>();
+var rxResumeConfig = app.Services.GetRequiredService<IOptions<RxResumeConfig>>().Value;
+await pluginManager.RegisterPlugin(rxResumePlugin, rxResumeConfig);
+
 // ---------------------------------------------------------------------------
 // Auto-update all plugin repos on startup (clone if missing, pull if exists)
 // ---------------------------------------------------------------------------
@@ -320,6 +419,7 @@ linkedInEasyApplyPlugin.RegisterRoutes(app);
 jobFunnelPlugin.RegisterRoutes(app);
 jobSyncPlugin.RegisterRoutes(app);
 linkedInJobsScraperPlugin.RegisterRoutes(app);
+selfImproverPlugin.RegisterRoutes(app);
 
 // ---------------------------------------------------------------------------
 // Middleware pipeline (order matters)
@@ -585,6 +685,127 @@ api.MapGet("/discovery/lookup/{serviceType}", (string serviceType, ProxyApiRegis
         tags = match.Tags,
         serviceType = match.ServiceType
     });
+});
+
+// -- Local Apps ---------------------------------------------------------------
+api.MapGet("/local-apps", async (LocalAppService svc, CancellationToken ct) =>
+    Results.Ok(await svc.GetAllAsync(ct)));
+
+api.MapGet("/local-apps/{id:int}", async (int id, LocalAppService svc, CancellationToken ct) =>
+{
+    var app = await svc.GetByIdAsync(id, ct);
+    return app is null ? Results.NotFound() : Results.Ok(app);
+});
+
+api.MapPost("/local-apps", async (LocalAppEntity app, LocalAppService svc, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(app.Name) || string.IsNullOrWhiteSpace(app.LocalPath))
+        return Results.BadRequest(new { Error = "Name and LocalPath are required." });
+    var created = await svc.AddAsync(app, ct);
+    return Results.Ok(created);
+});
+
+api.MapPut("/local-apps/{id:int}", async (int id, LocalAppEntity app, LocalAppService svc, CancellationToken ct) =>
+{
+    app.Id = id;
+    await svc.UpdateAsync(app, ct);
+    return Results.Ok(app);
+});
+
+api.MapDelete("/local-apps/{id:int}", async (int id, LocalAppService svc, CancellationToken ct) =>
+{
+    await svc.DeleteAsync(id, ct);
+    return Results.Ok();
+});
+
+api.MapPost("/local-apps/{id:int}/pull", async (int id, LocalAppService svc, CancellationToken ct) =>
+{
+    var app = await svc.GetByIdAsync(id, ct);
+    if (app is null) return Results.NotFound();
+    var result = await svc.PullAsync(app, ct);
+    return Results.Ok(result);
+});
+
+api.MapPost("/local-apps/{id:int}/push", async (int id, LocalAppService svc, CancellationToken ct) =>
+{
+    var app = await svc.GetByIdAsync(id, ct);
+    if (app is null) return Results.NotFound();
+    var result = await svc.PushAsync(app, ct);
+    return Results.Ok(result);
+});
+
+api.MapPost("/local-apps/scan", async (ScanRequest req, AppScannerService scanner, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.FolderPath))
+        return Results.BadRequest(new { Error = "FolderPath is required." });
+    var apps = await scanner.ScanFolderAsync(req.FolderPath, ct);
+    return Results.Ok(apps);
+});
+
+api.MapPost("/local-apps/{id:int}/launch", async (int id, LocalAppService svc, AppProcessManager pm, CancellationToken ct) =>
+{
+    var app = await svc.GetByIdAsync(id, ct);
+    if (app is null) return Results.NotFound();
+    if (string.IsNullOrWhiteSpace(app.LaunchCommand))
+        return Results.BadRequest(new { Error = "No launch command configured." });
+    var ok = pm.Launch(app.Id, app.Name, app.LaunchCommand, app.LocalPath);
+    return ok ? Results.Ok(new { Pid = pm.GetPid(app.Id) }) : Results.StatusCode(500);
+});
+
+api.MapPost("/local-apps/{id:int}/stop", (int id, AppProcessManager pm) =>
+{
+    pm.Stop(id);
+    return Results.Ok();
+});
+
+// -- Local App Documentation ------------------------------------------------
+api.MapGet("/local-apps/{id:int}/docs", async (int id, LocalAppService svc, CancellationToken ct) =>
+{
+    var app = await svc.GetByIdAsync(id, ct);
+    if (app is null) return Results.NotFound();
+    if (string.IsNullOrWhiteSpace(app.LocalPath) || !Directory.Exists(app.LocalPath))
+        return Results.NotFound(new { Error = "App directory not found." });
+
+    var files = new List<object>();
+    var rootPath = app.LocalPath;
+
+    // README files at root
+    foreach (var name in new[] { "README.md", "readme.md", "CLAUDE.md" })
+    {
+        var path = Path.Combine(rootPath, name);
+        if (File.Exists(path))
+            files.Add(new { Name = name, Path = path, Size = new FileInfo(path).Length });
+    }
+
+    // docs/ directory
+    var docsDir = Path.Combine(rootPath, "docs");
+    if (Directory.Exists(docsDir))
+    {
+        foreach (var f in Directory.GetFiles(docsDir, "*.md").OrderBy(Path.GetFileName))
+            files.Add(new { Name = $"docs/{Path.GetFileName(f)}", Path = f, Size = new FileInfo(f).Length });
+    }
+
+    return Results.Ok(new { AppName = app.Name, LocalPath = app.LocalPath, Files = files, Count = files.Count });
+});
+
+api.MapGet("/local-apps/{id:int}/docs/read", async (int id, string file, LocalAppService svc, CancellationToken ct) =>
+{
+    var app = await svc.GetByIdAsync(id, ct);
+    if (app is null) return Results.NotFound();
+
+    // Security: resolve and verify path is within app directory
+    var fullPath = Path.GetFullPath(file);
+    var appPath = Path.GetFullPath(app.LocalPath);
+    if (!fullPath.StartsWith(appPath, StringComparison.OrdinalIgnoreCase))
+        return Results.BadRequest(new { Error = "Path outside app directory." });
+    if (!File.Exists(fullPath))
+        return Results.NotFound(new { Error = "File not found." });
+
+    var content = await File.ReadAllTextAsync(fullPath, ct);
+    if (content.Length > 100_000)
+        content = content[..100_000] + "\n\n--- Truncated (100KB limit) ---";
+
+    return Results.Ok(new { File = file, Name = Path.GetFileName(file), Content = content, Size = content.Length });
 });
 
 // -- Help (API documentation) -----------------------------------------------

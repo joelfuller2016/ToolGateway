@@ -1,0 +1,1094 @@
+@page "/local-apps"
+@rendermode InteractiveServer
+@inject LocalAppService AppService
+@inject AppScannerService Scanner
+@inject AppProcessManager ProcessManager
+@using ToolGateway.Host.Data
+@using ToolGateway.Host.Services
+
+<PageTitle>ToolGateway - Local Apps</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 style="display: inline;">Local Apps</h1>
+        <br />
+        <span class="text-dim" style="font-size: 0.85rem;">@_apps.Count app(s) registered</span>
+    </div>
+    <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+        <button class="tg-btn sm" @onclick="() => _showAddModal = true">+ Add App</button>
+        <button class="tg-btn sm" @onclick="OpenScanModal">Scan Folder</button>
+        <button class="tg-btn sm success" disabled="@_launchingAll" @onclick="LaunchAllEnabledAsync">
+            @if (_launchingAll)
+            {
+                <span class="tg-spinner"></span> <span>Launching...</span>
+            }
+            else
+            {
+                <span>Launch All Enabled</span>
+            }
+        </button>
+        <button class="tg-btn sm danger" @onclick="StopAll">Stop All</button>
+        <button class="tg-btn sm" disabled="@_syncingAll" @onclick="SyncAllAsync">
+            @if (_syncingAll)
+            {
+                <span class="tg-spinner"></span> <span>Syncing...</span>
+            }
+            else
+            {
+                <span>Pull All</span>
+            }
+        </button>
+    </div>
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error">@_error</div>
+}
+
+@if (_successMessage is not null)
+{
+    <div class="tg-alert success">@_successMessage</div>
+}
+
+@if (_loading)
+{
+    <div class="tg-card"><span class="tg-spinner"></span> Loading apps...</div>
+}
+else if (_apps.Count == 0)
+{
+    <div class="tg-card text-dim" style="text-align: center; padding: 3rem;">
+        <p style="font-size: 1.1rem; margin-bottom: 1rem;">No local apps registered yet.</p>
+        <p style="font-size: 0.85rem;">Click <strong>+ Add App</strong> to register one manually, or <strong>Scan Folder</strong> to discover apps in a directory.</p>
+    </div>
+}
+else
+{
+    <div class="la-grid">
+        @foreach (var app in _apps)
+        {
+            var isRunning = ProcessManager.HasAnyRunning(app.Id);
+            var pid = ProcessManager.GetPid(app.Id);
+            var hasComponents = _appComponents.TryGetValue(app.Id, out var components) && components.Count > 0;
+            var isSyncing = _syncingApps.Contains(app.Id);
+            var syncResult = _syncResults.GetValueOrDefault(app.Id);
+
+            <div class="tg-card la-card">
+                <!-- Header -->
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.5rem;">
+                    <div style="display: flex; align-items: center; gap: 0.75rem;">
+                        <span class="la-type-badge @app.AppType">@(app.AppType ?? "?")</span>
+                        <h3 style="font-size: 1.05rem; margin: 0;">@app.Name</h3>
+                        @if (isRunning)
+                        {
+                            <span class="status-badge ready"><span class="status-dot ready"></span>Running</span>
+                        }
+                        else
+                        {
+                            <span class="status-badge disabled"><span class="status-dot disabled"></span>Stopped</span>
+                        }
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 0.5rem;">
+                        <label class="la-toggle" title="Include in Launch All">
+                            <input type="checkbox" checked="@app.IsEnabled"
+                                   @onchange="e => ToggleEnabledAsync(app, (bool)(e.Value ?? false))" />
+                            <span class="la-toggle-slider"></span>
+                        </label>
+                        <button class="tg-btn sm danger" style="padding: 0.15rem 0.45rem; font-size: 0.72rem;"
+                                @onclick="() => DeleteAppAsync(app.Id)" title="Remove">X</button>
+                    </div>
+                </div>
+
+                <!-- Description -->
+                @if (!string.IsNullOrWhiteSpace(app.Description))
+                {
+                    <p style="font-size: 0.82rem; color: var(--tg-text-dim); margin-bottom: 0.75rem;">@app.Description</p>
+                }
+
+                <!-- Metadata -->
+                <div class="la-meta">
+                    <span class="text-dim">Path:</span>
+                    <span style="font-family: monospace; font-size: 0.78rem;">@app.LocalPath</span>
+
+                    @if (app.GitRemoteUrl is not null)
+                    {
+                        <span class="text-dim">Repo:</span>
+                        <span style="font-size: 0.78rem;">
+                            <a href="@app.GitRemoteUrl" target="_blank">@ShortenUrl(app.GitRemoteUrl)</a>
+                        </span>
+                    }
+
+                    @if (app.GitBranch is not null)
+                    {
+                        <span class="text-dim">Branch:</span>
+                        <span>@app.GitBranch</span>
+                    }
+
+                    @if (!hasComponents && app.LaunchCommand is not null)
+                    {
+                        <span class="text-dim">Command:</span>
+                        <span style="font-family: monospace; font-size: 0.78rem;">@app.LaunchCommand</span>
+                    }
+
+                    @if (!hasComponents && app.Port is not null)
+                    {
+                        <span class="text-dim">Port:</span>
+                        <span>@app.Port</span>
+                    }
+
+                    @if (app.LastSynced is not null)
+                    {
+                        <span class="text-dim">Last Synced:</span>
+                        <span>@app.LastSynced.Value.ToString("yyyy-MM-dd HH:mm")</span>
+                    }
+                </div>
+
+                @* Components list *@
+                @if (hasComponents)
+                {
+                    <div class="la-components">
+                        @foreach (var comp in components!)
+                        {
+                            var compRunning = ProcessManager.IsComponentRunning(app.Id, comp.Id);
+                            var compPid = ProcessManager.GetComponentPid(app.Id, comp.Id);
+                            <div class="la-comp-row">
+                                <span class="la-comp-dot @(compRunning ? "running" : "stopped")"></span>
+                                <span class="la-comp-name">@comp.Name</span>
+                                <span class="la-comp-cmd">@comp.LaunchCommand</span>
+                                @if (comp.Port is not null)
+                                {
+                                    <span class="la-comp-port">:@comp.Port</span>
+                                }
+                                @if (compRunning && compPid is not null)
+                                {
+                                    <span class="la-comp-pid">PID @compPid</span>
+                                }
+                                @if (compRunning)
+                                {
+                                    <button class="tg-btn sm danger" style="padding:0.1rem 0.35rem;font-size:0.65rem;"
+                                            @onclick="() => { ProcessManager.StopComponent(app.Id, comp.Id); StateHasChanged(); }">Stop</button>
+                                }
+                                else
+                                {
+                                    var c = comp;
+                                    <button class="tg-btn sm success" style="padding:0.1rem 0.35rem;font-size:0.65rem;"
+                                            @onclick="() => { var wd = !string.IsNullOrWhiteSpace(c.WorkingDirectory) ? Path.Combine(app.LocalPath, c.WorkingDirectory) : app.LocalPath; ProcessManager.LaunchComponent(app.Id, c.Id, c.Name, c.LaunchCommand, wd); StateHasChanged(); }">Start</button>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+
+                <!-- Actions -->
+                <div style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.75rem; flex-wrap: wrap;">
+                    @if (isRunning)
+                    {
+                        <button class="tg-btn sm danger" @onclick="() => StopApp(app)">Stop All</button>
+                        <button class="tg-btn sm" @onclick="() => ViewOutput(app)">Output</button>
+                    }
+                    else
+                    {
+                        <button class="tg-btn sm success" disabled="@(!HasLaunchable(app))"
+                                @onclick="() => LaunchApp(app)">Launch</button>
+                    }
+
+                    <button class="tg-btn sm" @onclick="() => OpenComponentsModal(app)">Components</button>
+
+                    @if (app.GitRemoteUrl is not null)
+                    {
+                        <button class="tg-btn sm" disabled="@isSyncing" @onclick="() => PullAppAsync(app)">
+                            @if (isSyncing) { <span class="tg-spinner"></span> } Pull
+                        </button>
+                        <button class="tg-btn sm" disabled="@isSyncing" @onclick="() => PushAppAsync(app)">Push</button>
+                    }
+
+                    <button class="tg-btn sm" @onclick="() => ViewDocs(app)" title="Documentation">Docs</button>
+                    <button class="tg-btn sm" @onclick="() => EditApp(app)" title="Edit">Edit</button>
+                </div>
+
+                <!-- Sync result -->
+                @if (syncResult is not null)
+                {
+                    <div class="mt-1">
+                        <div class="tg-alert @(syncResult.Success ? "success" : "error")" style="font-size: 0.78rem; padding: 0.5rem 0.75rem;">
+                            @(syncResult.Success ? "OK" : "Failed")
+                        </div>
+                        @if (!string.IsNullOrWhiteSpace(syncResult.Output))
+                        {
+                            <div class="update-output" style="max-height: 120px;">@syncResult.Output</div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    </div>
+}
+
+<!-- Output Modal -->
+@if (_showOutputModal && _outputApp is not null)
+{
+    <div class="la-modal-backdrop" @onclick="() => _showOutputModal = false">
+        <div class="la-modal" style="max-width: 800px;" @onclick:stopPropagation>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+                <h3 style="margin: 0;">Output: @_outputApp.Name</h3>
+                <button class="tg-btn sm" @onclick="() => _showOutputModal = false">Close</button>
+            </div>
+            <div class="log-viewer" style="height: 50vh;">
+                <pre style="margin: 0; color: var(--tg-text);">@ProcessManager.GetOutput(_outputApp.Id)</pre>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Docs Modal -->
+@if (_showDocsModal && _docsApp is not null)
+{
+    <div class="la-modal-backdrop" @onclick="() => _showDocsModal = false">
+        <div class="la-modal" style="max-width: 900px;" @onclick:stopPropagation>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+                <h3 style="margin: 0;">📄 Docs: @_docsApp.Name</h3>
+                <button class="tg-btn sm" @onclick="() => _showDocsModal = false">Close</button>
+            </div>
+
+            @if (_docsFiles.Count > 0)
+            {
+                <div style="margin-bottom: 1rem;">
+                    <h4 style="margin: 0 0 0.5rem 0; font-size: 0.85rem; color: var(--tg-text-muted);">
+                        Documentation Files (@_docsFiles.Count)
+                    </h4>
+                    <div style="display: flex; flex-wrap: wrap; gap: 0.4rem;">
+                        @foreach (var doc in _docsFiles)
+                        {
+                            <button class="tg-btn sm @(doc == _selectedDocFile ? "primary" : "")"
+                                    @onclick="() => LoadDocFile(doc)"
+                                    style="font-size: 0.75rem;">
+                                @System.IO.Path.GetFileName(doc)
+                            </button>
+                        }
+                    </div>
+                </div>
+            }
+            else
+            {
+                <div class="tg-alert" style="font-size: 0.8rem; padding: 0.5rem 0.75rem; margin-bottom: 1rem;">
+                    No documentation files found in this app's directory.
+                </div>
+            }
+
+            @if (!string.IsNullOrEmpty(_docsContent))
+            {
+                <div style="font-size: 0.78rem; color: var(--tg-text-muted); margin-bottom: 0.25rem;">
+                    @_selectedDocFile
+                </div>
+                <div class="log-viewer" style="height: 55vh;">
+                    <pre style="margin: 0; color: var(--tg-text); white-space: pre-wrap; word-wrap: break-word;">@_docsContent</pre>
+                </div>
+            }
+        </div>
+    </div>
+}
+
+<!-- Add App Modal -->
+@if (_showAddModal)
+{
+    <div class="la-modal-backdrop" @onclick="() => _showAddModal = false">
+        <div class="la-modal" @onclick:stopPropagation>
+            <h3 style="margin-bottom: 1rem;">Add Local App</h3>
+
+            <div style="display: grid; gap: 0.75rem;">
+                <div>
+                    <label class="form-label">Name *</label>
+                    <input class="form-input" @bind="_editName" placeholder="My App" />
+                </div>
+                <div>
+                    <label class="form-label">Local Path *</label>
+                    <input class="form-input" @bind="_editPath" placeholder="C:\Users\you\projects\my-app" />
+                </div>
+                <div>
+                    <label class="form-label">Description</label>
+                    <input class="form-input" @bind="_editDescription" placeholder="What does this app do?" />
+                </div>
+                <div>
+                    <label class="form-label">Git Remote URL</label>
+                    <input class="form-input" @bind="_editGitUrl" placeholder="https://github.com/user/repo.git" />
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
+                    <div>
+                        <label class="form-label">Launch Command</label>
+                        <input class="form-input" @bind="_editLaunchCmd" placeholder="dotnet run" />
+                    </div>
+                    <div>
+                        <label class="form-label">App Type</label>
+                        <select class="form-input" @bind="_editAppType">
+                            <option value="">Auto-detect</option>
+                            <option value="dotnet">.NET</option>
+                            <option value="node">Node.js</option>
+                            <option value="python">Python</option>
+                            <option value="docker">Docker</option>
+                            <option value="rust">Rust</option>
+                            <option value="go">Go</option>
+                            <option value="other">Other</option>
+                        </select>
+                    </div>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
+                    <div>
+                        <label class="form-label">Port</label>
+                        <input class="form-input" type="number" @bind="_editPort" placeholder="5000" />
+                    </div>
+                    <div>
+                        <label class="form-label">Branch</label>
+                        <input class="form-input" @bind="_editBranch" placeholder="main" />
+                    </div>
+                </div>
+            </div>
+
+            @if (_modalError is not null)
+            {
+                <div class="tg-alert error" style="margin-top: 0.75rem;">@_modalError</div>
+            }
+
+            <div style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1.25rem;">
+                <button class="tg-btn sm" @onclick="() => _showAddModal = false">Cancel</button>
+                <button class="tg-btn sm success" @onclick="SaveAppAsync">
+                    @(_editingId is not null ? "Update" : "Add App")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Scan Folder Modal -->
+@if (_showScanModal)
+{
+    <div class="la-modal-backdrop" @onclick="() => _showScanModal = false">
+        <div class="la-modal" style="max-width: 700px;" @onclick:stopPropagation>
+            <h3 style="margin-bottom: 1rem;">Scan Folder for Apps</h3>
+
+            <div style="display: flex; gap: 0.5rem; margin-bottom: 0.75rem;">
+                <input class="form-input" @bind="_scanPath" placeholder="C:\Users\you\projects" />
+                <button class="tg-btn sm" @onclick="ToggleFolderBrowser" title="Browse folders">
+                    <span class="la-fb-icon">&#x1F4C2;</span>
+                </button>
+                <button class="tg-btn sm" disabled="@_scanning" @onclick="RunScanAsync">
+                    @if (_scanning) { <span class="tg-spinner"></span> } Scan
+                </button>
+            </div>
+
+            @if (_showFolderBrowser)
+            {
+                <div class="la-folder-browser">
+                    <!-- Breadcrumb -->
+                    <div class="la-fb-breadcrumb">
+                        @{ var crumbs = GetBreadcrumbs(_browserPath); }
+                        @for (var i = 0; i < crumbs.Count; i++)
+                        {
+                            var crumb = crumbs[i];
+                            var isLast = i == crumbs.Count - 1;
+                            if (isLast)
+                            {
+                                <span class="la-fb-crumb active">@crumb.Name</span>
+                            }
+                            else
+                            {
+                                var path = crumb.FullPath;
+                                <span class="la-fb-crumb" @onclick="() => NavigateTo(path)">@crumb.Name</span>
+                                <span style="color: var(--tg-text-dim); margin: 0 0.15rem;">/</span>
+                            }
+                        }
+                    </div>
+
+                    <!-- Quick-access drives -->
+                    <div style="display: flex; gap: 0.35rem; margin-bottom: 0.5rem; flex-wrap: wrap;">
+                        @foreach (var drive in _availableDrives)
+                        {
+                            <button class="tg-btn sm" style="padding: 0.15rem 0.5rem; font-size: 0.72rem;"
+                                    @onclick="() => NavigateTo(drive)">@drive</button>
+                        }
+                    </div>
+
+                    <!-- Directory listing -->
+                    <div class="la-fb-list">
+                        @if (_browserPath != Path.GetPathRoot(_browserPath))
+                        {
+                            <div class="la-fb-item" @onclick="NavigateUp">
+                                <span class="la-fb-dir-icon">..</span>
+                            </div>
+                        }
+
+                        @if (_browserError is not null)
+                        {
+                            <div style="padding: 0.5rem; font-size: 0.78rem; color: var(--tg-error);">@_browserError</div>
+                        }
+                        else if (_browserDirs.Count == 0)
+                        {
+                            <div style="padding: 0.5rem; font-size: 0.78rem; color: var(--tg-text-dim);">No subdirectories</div>
+                        }
+                        else
+                        {
+                            @foreach (var (dir, hasGit) in _browserDirs)
+                            {
+                                var dirName = Path.GetFileName(dir);
+                                var dirPath = dir;
+                                <div class="la-fb-item" @onclick="() => NavigateTo(dirPath)">
+                                    <span class="la-fb-dir-icon @(hasGit ? "git" : "")">@(hasGit ? "\u25A3" : "\u25A1")</span>
+                                    <span style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">@dirName</span>
+                                    @if (hasGit)
+                                    {
+                                        <span style="font-size: 0.65rem; color: var(--tg-success); margin-left: 0.5rem;">git</span>
+                                    }
+                                </div>
+                            }
+                        }
+                    </div>
+
+                    <!-- Select button -->
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.5rem;">
+                        <span style="font-size: 0.72rem; color: var(--tg-text-dim); font-family: monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;">
+                            @_browserPath
+                        </span>
+                        <button class="tg-btn sm success" @onclick="SelectBrowserFolder">Select</button>
+                    </div>
+                </div>
+            }
+
+            @if (_scanError is not null)
+            {
+                <div class="tg-alert error">@_scanError</div>
+            }
+
+            @if (_scannedApps.Count > 0)
+            {
+                <div style="margin-bottom: 0.75rem; font-size: 0.82rem; color: var(--tg-text-dim);">
+                    Found @_scannedApps.Count app(s) with git repos. Select which to add:
+                </div>
+
+                <div style="max-height: 400px; overflow-y: auto;">
+                    @foreach (var sa in _scannedApps)
+                    {
+                        <div class="tg-card" style="margin-bottom: 0.5rem; padding: 0.75rem;">
+                            <div style="display: flex; align-items: center; gap: 0.75rem;">
+                                <input type="checkbox" checked="@_selectedScanned.Contains(sa.LocalPath)"
+                                       @onchange="e => ToggleScanSelection(sa.LocalPath, (bool)(e.Value ?? false))"
+                                       style="accent-color: var(--tg-success);" />
+                                <div style="flex: 1; min-width: 0;">
+                                    <div style="display: flex; align-items: center; gap: 0.5rem;">
+                                        <span class="la-type-badge @sa.AppType">@(sa.AppType ?? "?")</span>
+                                        <strong>@sa.Name</strong>
+                                    </div>
+                                    <div style="font-size: 0.75rem; color: var(--tg-text-dim); font-family: monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                                        @sa.LocalPath
+                                    </div>
+                                    @if (sa.GitRemoteUrl is not null)
+                                    {
+                                        <div style="font-size: 0.72rem; color: var(--tg-text-dim);">@ShortenUrl(sa.GitRemoteUrl)</div>
+                                    }
+                                </div>
+                            </div>
+                        </div>
+                    }
+                </div>
+
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 1rem;">
+                    <div style="display: flex; gap: 0.5rem;">
+                        <button class="tg-btn sm" @onclick="SelectAllScanned">Select All</button>
+                        <button class="tg-btn sm" @onclick="() => _selectedScanned.Clear()">Clear</button>
+                    </div>
+                    <button class="tg-btn sm success" disabled="@(_selectedScanned.Count == 0)" @onclick="AddSelectedAppsAsync">
+                        Add @_selectedScanned.Count App(s)
+                    </button>
+                </div>
+            }
+            else if (!_scanning && _scanPath is not null && _hasScanned)
+            {
+                <div class="text-dim" style="font-size: 0.85rem;">No apps with git repos found in this folder.</div>
+            }
+
+            <div style="display: flex; justify-content: flex-end; margin-top: 1rem;">
+                <button class="tg-btn sm" @onclick="() => _showScanModal = false">Close</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private List<LocalAppEntity> _apps = [];
+    private bool _loading = true;
+    private string? _error;
+    private string? _successMessage;
+
+    // Add/Edit modal
+    private bool _showAddModal;
+    private int? _editingId;
+    private string _editName = "";
+    private string _editPath = "";
+    private string _editDescription = "";
+    private string _editGitUrl = "";
+    private string _editLaunchCmd = "";
+    private string _editAppType = "";
+    private int? _editPort;
+    private string _editBranch = "";
+    private string? _modalError;
+
+    // Scan modal
+    private bool _showScanModal;
+    private string _scanPath = "";
+    private bool _scanning;
+    private bool _hasScanned;
+    private string? _scanError;
+    private List<ScannedApp> _scannedApps = [];
+    private HashSet<string> _selectedScanned = [];
+
+    // Folder browser
+    private bool _showFolderBrowser;
+    private string _browserPath = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    private List<(string Path, bool HasGit)> _browserDirs = [];
+    private string? _browserError;
+    private string[] _availableDrives = [];
+
+    // Output modal
+    private bool _showOutputModal;
+    private LocalAppEntity? _outputApp;
+
+    // Components
+    private Dictionary<int, List<AppComponentEntity>> _appComponents = [];
+
+    // Components modal
+    private bool _showComponentsModal;
+    private LocalAppEntity? _componentsApp;
+    private List<AppComponentEntity> _editComponents = [];
+    private string _newCompName = "";
+    private string _newCompCommand = "";
+    private string _newCompWorkDir = "";
+    private int? _newCompPort;
+
+    // Docs modal
+    private bool _showDocsModal;
+    private LocalAppEntity? _docsApp;
+    private List<string> _docsFiles = [];
+    private string _docsContent = "";
+    private string _selectedDocFile = "";
+
+    // Sync state
+    private HashSet<int> _syncingApps = [];
+    private Dictionary<int, GitSyncResult> _syncResults = [];
+    private bool _syncingAll;
+    private bool _launchingAll;
+
+    protected override async Task OnInitializedAsync() => await LoadAppsAsync();
+
+    private async Task LoadAppsAsync()
+    {
+        _loading = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            _apps = await AppService.GetAllAsync();
+            _appComponents.Clear();
+            foreach (var app in _apps)
+            {
+                var comps = await AppService.GetComponentsAsync(app.Id);
+                if (comps.Count > 0)
+                    _appComponents[app.Id] = comps;
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load apps: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+
+    // --- Launch / Stop ---
+
+    private bool HasLaunchable(LocalAppEntity app) =>
+        _appComponents.TryGetValue(app.Id, out var comps) && comps.Any(c => c.IsEnabled)
+        || !string.IsNullOrWhiteSpace(app.LaunchCommand);
+
+    private void LaunchApp(LocalAppEntity app)
+    {
+        if (_appComponents.TryGetValue(app.Id, out var comps) && comps.Count > 0)
+        {
+            foreach (var comp in comps.Where(c => c.IsEnabled).OrderBy(c => c.Order))
+            {
+                var workDir = !string.IsNullOrWhiteSpace(comp.WorkingDirectory)
+                    ? Path.Combine(app.LocalPath, comp.WorkingDirectory)
+                    : app.LocalPath;
+                ProcessManager.LaunchComponent(app.Id, comp.Id, $"{app.Name}/{comp.Name}", comp.LaunchCommand, workDir);
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(app.LaunchCommand))
+        {
+            ProcessManager.Launch(app.Id, app.Name, app.LaunchCommand, app.LocalPath);
+        }
+        StateHasChanged();
+    }
+
+    private void StopApp(LocalAppEntity app)
+    {
+        ProcessManager.Stop(app.Id);
+        StateHasChanged();
+    }
+
+    private async Task LaunchAllEnabledAsync()
+    {
+        _launchingAll = true;
+        StateHasChanged();
+
+        foreach (var app in _apps.Where(a => a.IsEnabled && HasLaunchable(a)))
+        {
+            if (!ProcessManager.HasAnyRunning(app.Id))
+            {
+                LaunchApp(app);
+                await Task.Delay(500);
+                StateHasChanged();
+            }
+        }
+
+        _launchingAll = false;
+        StateHasChanged();
+    }
+
+    private void StopAll()
+    {
+        ProcessManager.StopAll();
+        StateHasChanged();
+    }
+
+    private void ViewOutput(LocalAppEntity app)
+    {
+        _outputApp = app;
+        _showOutputModal = true;
+    }
+
+    // --- Docs ---
+
+    private void ViewDocs(LocalAppEntity app)
+    {
+        _docsApp = app;
+        _docsFiles = [];
+        _docsContent = "";
+        _selectedDocFile = "";
+
+        if (string.IsNullOrWhiteSpace(app.LocalPath) || !Directory.Exists(app.LocalPath))
+        {
+            _showDocsModal = true;
+            return;
+        }
+
+        // Collect documentation files
+        var rootPath = app.LocalPath;
+
+        // README files at root
+        foreach (var readme in new[] { "README.md", "readme.md", "README.txt", "CLAUDE.md" })
+        {
+            var path = Path.Combine(rootPath, readme);
+            if (File.Exists(path)) _docsFiles.Add(path);
+        }
+
+        // docs/ directory files (one level deep)
+        var docsDir = Path.Combine(rootPath, "docs");
+        if (Directory.Exists(docsDir))
+        {
+            var docFiles = Directory.GetFiles(docsDir, "*.md")
+                .OrderBy(f => Path.GetFileName(f))
+                .ToList();
+            _docsFiles.AddRange(docFiles);
+        }
+
+        // Auto-load first file (README.md if available)
+        if (_docsFiles.Count > 0)
+        {
+            LoadDocFile(_docsFiles[0]);
+        }
+
+        _showDocsModal = true;
+    }
+
+    private void LoadDocFile(string filePath)
+    {
+        _selectedDocFile = filePath;
+        try
+        {
+            _docsContent = File.ReadAllText(filePath);
+            // Truncate very large files to prevent UI freeze
+            if (_docsContent.Length > 100_000)
+            {
+                _docsContent = _docsContent[..100_000] + "\n\n--- Truncated (100KB limit) ---";
+            }
+        }
+        catch (Exception ex)
+        {
+            _docsContent = $"Error reading file: {ex.Message}";
+        }
+    }
+
+    // --- Git Sync ---
+
+    private async Task PullAppAsync(LocalAppEntity app)
+    {
+        _syncingApps.Add(app.Id);
+        _syncResults.Remove(app.Id);
+        StateHasChanged();
+
+        var result = await AppService.PullAsync(app, CancellationToken.None);
+        _syncResults[app.Id] = result;
+        _syncingApps.Remove(app.Id);
+
+        if (result.Success)
+            await LoadAppsAsync(); // Refresh LastSynced
+        else
+            StateHasChanged();
+    }
+
+    private async Task PushAppAsync(LocalAppEntity app)
+    {
+        _syncingApps.Add(app.Id);
+        _syncResults.Remove(app.Id);
+        StateHasChanged();
+
+        var result = await AppService.PushAsync(app, CancellationToken.None);
+        _syncResults[app.Id] = result;
+        _syncingApps.Remove(app.Id);
+        StateHasChanged();
+    }
+
+    private async Task SyncAllAsync()
+    {
+        _syncingAll = true;
+        _syncResults.Clear();
+        StateHasChanged();
+
+        foreach (var app in _apps.Where(a => a.GitRemoteUrl is not null))
+        {
+            _syncingApps.Add(app.Id);
+            StateHasChanged();
+
+            var result = await AppService.PullAsync(app, CancellationToken.None);
+            _syncResults[app.Id] = result;
+            _syncingApps.Remove(app.Id);
+            StateHasChanged();
+        }
+
+        _syncingAll = false;
+        await LoadAppsAsync();
+    }
+
+    // --- Toggle Enabled ---
+
+    private async Task ToggleEnabledAsync(LocalAppEntity app, bool enabled)
+    {
+        await AppService.SetEnabledAsync(app.Id, enabled);
+        app.IsEnabled = enabled;
+        StateHasChanged();
+    }
+
+    // --- Add / Edit / Delete ---
+
+    private void EditApp(LocalAppEntity app)
+    {
+        _editingId = app.Id;
+        _editName = app.Name;
+        _editPath = app.LocalPath;
+        _editDescription = app.Description ?? "";
+        _editGitUrl = app.GitRemoteUrl ?? "";
+        _editLaunchCmd = app.LaunchCommand ?? "";
+        _editAppType = app.AppType ?? "";
+        _editPort = app.Port;
+        _editBranch = app.GitBranch ?? "";
+        _modalError = null;
+        _showAddModal = true;
+    }
+
+    private async Task SaveAppAsync()
+    {
+        _modalError = null;
+
+        if (string.IsNullOrWhiteSpace(_editName) || string.IsNullOrWhiteSpace(_editPath))
+        {
+            _modalError = "Name and Local Path are required.";
+            return;
+        }
+
+        try
+        {
+            if (_editingId is not null)
+            {
+                var existing = await AppService.GetByIdAsync(_editingId.Value);
+                if (existing is null) { _modalError = "App not found."; return; }
+
+                existing.Name = _editName.Trim();
+                existing.LocalPath = _editPath.Trim();
+                existing.Description = string.IsNullOrWhiteSpace(_editDescription) ? null : _editDescription.Trim();
+                existing.GitRemoteUrl = string.IsNullOrWhiteSpace(_editGitUrl) ? null : _editGitUrl.Trim();
+                existing.LaunchCommand = string.IsNullOrWhiteSpace(_editLaunchCmd) ? null : _editLaunchCmd.Trim();
+                existing.AppType = string.IsNullOrWhiteSpace(_editAppType) ? null : _editAppType.Trim();
+                existing.Port = _editPort;
+                existing.GitBranch = string.IsNullOrWhiteSpace(_editBranch) ? null : _editBranch.Trim();
+
+                await AppService.UpdateAsync(existing);
+                _successMessage = $"Updated {existing.Name}";
+            }
+            else
+            {
+                var app = new LocalAppEntity
+                {
+                    Name = _editName.Trim(),
+                    LocalPath = _editPath.Trim(),
+                    Description = string.IsNullOrWhiteSpace(_editDescription) ? null : _editDescription.Trim(),
+                    GitRemoteUrl = string.IsNullOrWhiteSpace(_editGitUrl) ? null : _editGitUrl.Trim(),
+                    LaunchCommand = string.IsNullOrWhiteSpace(_editLaunchCmd) ? null : _editLaunchCmd.Trim(),
+                    AppType = string.IsNullOrWhiteSpace(_editAppType) ? null : _editAppType.Trim(),
+                    Port = _editPort,
+                    GitBranch = string.IsNullOrWhiteSpace(_editBranch) ? null : _editBranch.Trim()
+                };
+
+                await AppService.AddAsync(app);
+                _successMessage = $"Added {app.Name}";
+            }
+
+            _showAddModal = false;
+            ResetEditFields();
+            await LoadAppsAsync();
+            _ = ClearSuccessAfterDelay();
+        }
+        catch (Exception ex)
+        {
+            _modalError = ex.Message;
+        }
+    }
+
+    private async Task DeleteAppAsync(int id)
+    {
+        ProcessManager.Stop(id);
+        await AppService.DeleteAsync(id);
+        await LoadAppsAsync();
+    }
+
+    private void ResetEditFields()
+    {
+        _editingId = null;
+        _editName = "";
+        _editPath = "";
+        _editDescription = "";
+        _editGitUrl = "";
+        _editLaunchCmd = "";
+        _editAppType = "";
+        _editPort = null;
+        _editBranch = "";
+        _modalError = null;
+    }
+
+    // --- Scan ---
+
+    private void OpenScanModal()
+    {
+        _showScanModal = true;
+        _showFolderBrowser = false;
+        _scanError = null;
+        _hasScanned = false;
+        _scannedApps.Clear();
+        _selectedScanned.Clear();
+    }
+
+    private async Task RunScanAsync()
+    {
+        _scanError = null;
+        _scannedApps.Clear();
+        _selectedScanned.Clear();
+        _hasScanned = false;
+
+        if (string.IsNullOrWhiteSpace(_scanPath))
+        {
+            _scanError = "Enter a folder path to scan.";
+            return;
+        }
+
+        if (!Directory.Exists(_scanPath))
+        {
+            _scanError = "Folder does not exist.";
+            return;
+        }
+
+        _scanning = true;
+        StateHasChanged();
+
+        try
+        {
+            _scannedApps = await Scanner.ScanFolderAsync(_scanPath.Trim(), CancellationToken.None);
+            _hasScanned = true;
+
+            // Pre-select all
+            foreach (var sa in _scannedApps)
+                _selectedScanned.Add(sa.LocalPath);
+        }
+        catch (Exception ex)
+        {
+            _scanError = $"Scan failed: {ex.Message}";
+        }
+        finally
+        {
+            _scanning = false;
+            StateHasChanged();
+        }
+    }
+
+    private void ToggleScanSelection(string path, bool selected)
+    {
+        if (selected) _selectedScanned.Add(path);
+        else _selectedScanned.Remove(path);
+    }
+
+    private void SelectAllScanned()
+    {
+        foreach (var sa in _scannedApps)
+            _selectedScanned.Add(sa.LocalPath);
+    }
+
+    private async Task AddSelectedAppsAsync()
+    {
+        var toAdd = _scannedApps
+            .Where(sa => _selectedScanned.Contains(sa.LocalPath))
+            .Select(sa => new LocalAppEntity
+            {
+                Name = sa.Name,
+                LocalPath = sa.LocalPath,
+                GitRemoteUrl = sa.GitRemoteUrl,
+                GitBranch = sa.GitBranch,
+                AppType = sa.AppType,
+                LaunchCommand = sa.LaunchCommand
+            });
+
+        await AppService.AddRangeAsync(toAdd);
+        _showScanModal = false;
+        _scannedApps.Clear();
+        _selectedScanned.Clear();
+        _successMessage = $"Added apps from scan.";
+        await LoadAppsAsync();
+        _ = ClearSuccessAfterDelay();
+    }
+
+    // --- Folder Browser ---
+
+    private void ToggleFolderBrowser()
+    {
+        _showFolderBrowser = !_showFolderBrowser;
+        if (_showFolderBrowser)
+        {
+            _availableDrives = DriveInfo.GetDrives()
+                .Where(d => d.IsReady)
+                .Select(d => d.RootDirectory.FullName)
+                .ToArray();
+
+            // Start from the scan path if set, otherwise user profile
+            if (!string.IsNullOrWhiteSpace(_scanPath) && Directory.Exists(_scanPath))
+                _browserPath = _scanPath;
+            else
+                _browserPath = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+            LoadBrowserDirs();
+        }
+    }
+
+    private void NavigateTo(string path)
+    {
+        _browserPath = path;
+        LoadBrowserDirs();
+    }
+
+    private void NavigateUp()
+    {
+        var parent = Directory.GetParent(_browserPath)?.FullName;
+        if (parent is not null)
+        {
+            _browserPath = parent;
+            LoadBrowserDirs();
+        }
+    }
+
+    private void LoadBrowserDirs()
+    {
+        _browserError = null;
+        _browserDirs.Clear();
+
+        try
+        {
+            _browserDirs = Directory.GetDirectories(_browserPath)
+                .Where(d =>
+                {
+                    var name = Path.GetFileName(d);
+                    return !name.StartsWith('.') && name != "node_modules" && name != "$Recycle.Bin" && name != "System Volume Information";
+                })
+                .OrderBy(d => Path.GetFileName(d), StringComparer.OrdinalIgnoreCase)
+                .Take(200)
+                .Select(d => (Path: d, HasGit: Directory.Exists(System.IO.Path.Combine(d, ".git"))))
+                .ToList();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            _browserError = "Access denied";
+        }
+        catch (Exception ex)
+        {
+            _browserError = ex.Message;
+        }
+    }
+
+    private void SelectBrowserFolder()
+    {
+        _scanPath = _browserPath;
+        _showFolderBrowser = false;
+    }
+
+    private static List<(string Name, string FullPath)> GetBreadcrumbs(string path)
+    {
+        var crumbs = new List<(string Name, string FullPath)>();
+        var dir = new DirectoryInfo(path);
+        var parts = new List<DirectoryInfo>();
+
+        var current = dir;
+        while (current is not null)
+        {
+            parts.Add(current);
+            current = current.Parent;
+        }
+
+        parts.Reverse();
+        foreach (var p in parts)
+        {
+            var name = p.Parent is null ? p.FullName.TrimEnd('\\') : p.Name;
+            crumbs.Add((name, p.FullName));
+        }
+
+        return crumbs;
+    }
+
+    // --- Helpers ---
+
+    private static string ShortenUrl(string url)
+    {
+        var display = url;
+        if (display.StartsWith("https://github.com/"))
+            display = display["https://github.com/".Length..];
+        if (display.EndsWith(".git"))
+            display = display[..^4];
+        return display.TrimEnd('/');
+    }
+
+    private async Task ClearSuccessAfterDelay()
+    {
+        try
+        {
+            await Task.Delay(4000);
+            _successMessage = null;
+            StateHasChanged();
+        }
+        catch (ObjectDisposedException) { }
+    }
+}
