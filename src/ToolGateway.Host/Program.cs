@@ -758,6 +758,30 @@ api.MapPost("/local-apps/{id:int}/stop", (int id, AppProcessManager pm) =>
     return Results.Ok();
 });
 
+// -- Local App Components -------------------------------------------------------
+api.MapGet("/local-apps/{id:int}/components", async (int id, LocalAppService svc, CancellationToken ct) =>
+    Results.Ok(await svc.GetComponentsAsync(id, ct)));
+
+api.MapPost("/local-apps/{id:int}/components", async (int id, AppComponentEntity comp, LocalAppService svc, CancellationToken ct) =>
+{
+    comp.LocalAppId = id;
+    var created = await svc.AddComponentAsync(comp, ct);
+    return Results.Ok(created);
+});
+
+api.MapPut("/local-apps/components/{compId:int}", async (int compId, AppComponentEntity comp, LocalAppService svc, CancellationToken ct) =>
+{
+    comp.Id = compId;
+    await svc.UpdateComponentAsync(comp, ct);
+    return Results.Ok(comp);
+});
+
+api.MapDelete("/local-apps/components/{compId:int}", async (int compId, LocalAppService svc, CancellationToken ct) =>
+{
+    await svc.DeleteComponentAsync(compId, ct);
+    return Results.Ok();
+});
+
 // -- Local App Documentation ------------------------------------------------
 api.MapGet("/local-apps/{id:int}/docs", async (int id, LocalAppService svc, CancellationToken ct) =>
 {

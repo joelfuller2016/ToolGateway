@@ -511,6 +511,105 @@ else
     </div>
 }
 
+<!-- Components Modal -->
+@if (_showComponentsModal && _componentsApp is not null)
+{
+    <div class="la-modal-backdrop" @onclick="() => _showComponentsModal = false">
+        <div class="la-modal" style="max-width: 650px;" @onclick:stopPropagation>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+                <h3 style="margin: 0;">Components: @_componentsApp.Name</h3>
+                <button class="tg-btn sm" @onclick="() => _showComponentsModal = false">Close</button>
+            </div>
+
+            <p style="font-size: 0.78rem; color: var(--tg-text-dim); margin-bottom: 1rem;">
+                Configure launch components. When you click Launch, all enabled components start in order.
+                Working directory is relative to the app path.
+            </p>
+
+            @if (_editComponents.Count > 0)
+            {
+                <div style="margin-bottom: 1rem;">
+                    @foreach (var comp in _editComponents.OrderBy(c => c.Order))
+                    {
+                        var c = comp;
+                        <div class="tg-card" style="margin-bottom: 0.5rem; padding: 0.75rem;">
+                            <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem;">
+                                <label class="la-toggle" title="Enabled">
+                                    <input type="checkbox" checked="@c.IsEnabled"
+                                           @onchange="async e => { c.IsEnabled = (bool)(e.Value ?? false); await AppService.UpdateComponentAsync(c); }" />
+                                    <span class="la-toggle-slider"></span>
+                                </label>
+                                <strong style="flex: 1;">@c.Name</strong>
+                                <span class="text-dim" style="font-size: 0.72rem;">Order: @c.Order</span>
+                                <button class="tg-btn sm danger" style="padding:0.1rem 0.35rem;font-size:0.65rem;"
+                                        @onclick="async () => { await AppService.DeleteComponentAsync(c.Id); _editComponents.Remove(c); await ReloadComponents(); }">X</button>
+                            </div>
+                            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; font-size: 0.82rem;">
+                                <div>
+                                    <label class="form-label">Command</label>
+                                    <input class="form-input" value="@c.LaunchCommand"
+                                           @onchange="async (e) => { c.LaunchCommand = e.Value?.ToString() ?? string.Empty; await AppService.UpdateComponentAsync(c); }" />
+                                </div>
+                                <div>
+                                    <label class="form-label">Working Dir (relative)</label>
+                                    <input class="form-input" value="@(c.WorkingDirectory ?? string.Empty)" placeholder="(app root)"
+                                           @onchange="async (e) => { c.WorkingDirectory = string.IsNullOrWhiteSpace(e.Value?.ToString()) ? null : e.Value?.ToString(); await AppService.UpdateComponentAsync(c); }" />
+                                </div>
+                                <div>
+                                    <label class="form-label">Port</label>
+                                    <input class="form-input" type="number" value="@c.Port"
+                                           @onchange="async (e) => { c.Port = int.TryParse(e.Value?.ToString(), out var p) ? p : null; await AppService.UpdateComponentAsync(c); }" />
+                                </div>
+                                <div>
+                                    <label class="form-label">Order</label>
+                                    <input class="form-input" type="number" value="@c.Order"
+                                           @onchange="async (e) => { c.Order = int.TryParse(e.Value?.ToString(), out var o) ? o : 0; await AppService.UpdateComponentAsync(c); }" />
+                                </div>
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+            else
+            {
+                <div class="text-dim" style="font-size: 0.85rem; margin-bottom: 1rem;">
+                    No components configured. The app uses its single launch command.
+                    Add components to launch multiple processes (backend, frontend, worker, etc.).
+                </div>
+            }
+
+            <!-- Add new component -->
+            <div style="border-top: 1px solid var(--tg-border); padding-top: 0.75rem;">
+                <div style="font-size: 0.82rem; font-weight: 600; margin-bottom: 0.5rem;">Add Component</div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;">
+                    <div>
+                        <label class="form-label">Name *</label>
+                        <input class="form-input" @bind="_newCompName" placeholder="Backend" />
+                    </div>
+                    <div>
+                        <label class="form-label">Command *</label>
+                        <input class="form-input" @bind="_newCompCommand" placeholder="dotnet run" />
+                    </div>
+                    <div>
+                        <label class="form-label">Working Dir (relative)</label>
+                        <input class="form-input" @bind="_newCompWorkDir" placeholder="src/MyApp.Host" />
+                    </div>
+                    <div>
+                        <label class="form-label">Port</label>
+                        <input class="form-input" type="number" @bind="_newCompPort" placeholder="5000" />
+                    </div>
+                </div>
+                <div style="margin-top: 0.5rem;">
+                    <button class="tg-btn sm success" @onclick="AddComponentAsync"
+                            disabled="@(string.IsNullOrWhiteSpace(_newCompName) || string.IsNullOrWhiteSpace(_newCompCommand))">
+                        + Add
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
 @code {
     private List<LocalAppEntity> _apps = [];
     private bool _loading = true;
@@ -867,7 +966,9 @@ else
     private async Task DeleteAppAsync(int id)
     {
         ProcessManager.Stop(id);
+        await AppService.DeleteComponentsForAppAsync(id);
         await AppService.DeleteAsync(id);
+        _appComponents.Remove(id);
         await LoadAppsAsync();
     }
 
@@ -972,6 +1073,51 @@ else
         _successMessage = $"Added apps from scan.";
         await LoadAppsAsync();
         _ = ClearSuccessAfterDelay();
+    }
+
+    // --- Components ---
+
+    private void OpenComponentsModal(LocalAppEntity app)
+    {
+        _componentsApp = app;
+        _editComponents = _appComponents.TryGetValue(app.Id, out var comps) ? comps.ToList() : [];
+        _newCompName = "";
+        _newCompCommand = "";
+        _newCompWorkDir = "";
+        _newCompPort = null;
+        _showComponentsModal = true;
+    }
+
+    private async Task AddComponentAsync()
+    {
+        if (_componentsApp is null || string.IsNullOrWhiteSpace(_newCompName) || string.IsNullOrWhiteSpace(_newCompCommand))
+            return;
+
+        var comp = new AppComponentEntity
+        {
+            LocalAppId = _componentsApp.Id,
+            Name = _newCompName.Trim(),
+            LaunchCommand = _newCompCommand.Trim(),
+            WorkingDirectory = string.IsNullOrWhiteSpace(_newCompWorkDir) ? null : _newCompWorkDir.Trim(),
+            Port = _newCompPort,
+            Order = _editComponents.Count,
+            IsEnabled = true
+        };
+
+        await AppService.AddComponentAsync(comp);
+        _newCompName = "";
+        _newCompCommand = "";
+        _newCompWorkDir = "";
+        _newCompPort = null;
+        await ReloadComponents();
+    }
+
+    private async Task ReloadComponents()
+    {
+        if (_componentsApp is null) return;
+        _editComponents = await AppService.GetComponentsAsync(_componentsApp.Id);
+        _appComponents[_componentsApp.Id] = _editComponents.ToList();
+        StateHasChanged();
     }
 
     // --- Folder Browser ---
