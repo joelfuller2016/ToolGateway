@@ -1,0 +1,525 @@
+# ToolGateway -- Application Documentation
+
+> Generated: 2026-04-09 | Version: Based on codebase analysis of `src/ToolGateway.Host`
+
+---
+
+## 1. Overview
+
+**ToolGateway** is a modular local API gateway built with ASP.NET Core (.NET 10) and Blazor Server. It wraps external tools, local applications, and third-party services behind a unified REST API with a web-based dashboard. It serves as the central hub for the job automation pipeline, providing plugin management, reverse proxy routing, service discovery, and local app lifecycle management.
+
+| Property | Value |
+|----------|-------|
+| **Tech Stack** | .NET 10, ASP.NET Core, Blazor Server, EF Core, SQLite, YARP |
+| **Port** | `5234` (default, configurable via `urls`) |
+| **Database** | SQLite (`toolgateway.db`) |
+| **UI** | Blazor Server (Interactive SSR) at `https://localhost:5001` |
+| **License** | Private |
+| **Repository** | `joelfuller2016/ToolGateway` |
+
+### Key Capabilities
+
+- **Plugin System** -- 13 registered plugins with lifecycle management, health checks, auto-update
+- **Reverse Proxy** -- YARP-based HTTP forwarding to 7+ backend services
+- **Service Discovery** -- REST API for apps to find each other by type or tag
+- **Local App Manager** -- Register, scan, launch, stop, git pull/push local applications
+- **Self-Improver AI** -- Built-in AI plugin for iterative prompt refinement and skill learning
+- **Settings Management** -- Persistent key-value configuration store
+- **Test Runner** -- Discover and execute plugin tests from the dashboard
+
+---
+
+## 2. Architecture Diagram
+
+```mermaid
+graph TD
+    subgraph Clients
+        Browser["Browser / Blazor UI"]
+        MCP["MCP / CLI Clients"]
+        Apps["Other Apps"]
+    end
+
+    subgraph ToolGateway["ToolGateway (Port 5234)"]
+        API["REST API<br/>/api/*"]
+        Proxy["YARP Reverse Proxy<br/>/proxy/{name}/*"]
+        Blazor["Blazor Server UI"]
+        PM["PluginManager"]
+        Discovery["Service Discovery"]
+        LocalApps["Local App Service"]
+        Settings["Settings Service"]
+        DB[(SQLite<br/>toolgateway.db)]
+    end
+
+    subgraph Plugins["13 Plugins"]
+        OpenCli["OpenCLI"]
+        FlareSolverr["FlareSolverr"]
+        JobSpy["JobSpy"]
+        ResumeMatcher["Resume Matcher AI"]
+        AiCounsel["AI Counsel"]
+        SelfImprover["Self-Improver"]
+        JobOps["JobOps (Docker)"]
+        RxResume["Reactive Resume (Docker)"]
+        LinkedInPlugins["LinkedIn MCP / Easy Apply /<br/>Jobs Scraper"]
+        JobFunnel["JobFunnel"]
+        JobSync["JobSync"]
+    end
+
+    subgraph ProxiedServices["Proxied Backend Services"]
+        ResumeBuilder["Resume Builder :5255"]
+        EmailTracker["Job Email Tracker :5253"]
+        ZeroRouter["ZeroRouter :5256"]
+        FlareSvc["FlareSolverr :8191"]
+        ScraperAPI["Job Scraper API :8002"]
+        ScraperUI["Job Scraper UI :3001"]
+        BoardEngine["Job Board Engine :5050"]
+    end
+
+    Browser --> Blazor
+    MCP --> API
+    Apps --> API
+    Apps --> Proxy
+
+    API --> PM
+    API --> Discovery
+    API --> LocalApps
+    API --> Settings
+    PM --> DB
+    Settings --> DB
+    LocalApps --> DB
+    Discovery --> DB
+
+    Proxy --> ResumeBuilder
+    Proxy --> EmailTracker
+    Proxy --> ZeroRouter
+    Proxy --> FlareSvc
+    Proxy --> ScraperAPI
+    Proxy --> ScraperUI
+    Proxy --> BoardEngine
+
+    PM --> OpenCli
+    PM --> FlareSolverr
+    PM --> JobSpy
+    PM --> ResumeMatcher
+    PM --> AiCounsel
+    PM --> SelfImprover
+    PM --> JobOps
+    PM --> RxResume
+    PM --> LinkedInPlugins
+    PM --> JobFunnel
+    PM --> JobSync
+```
+
+---
+
+## 3. Data Flow Diagram
+
+```mermaid
+flowchart LR
+    Client["Client Request"] --> Gateway["ToolGateway :5234"]
+
+    Gateway -->|"/proxy/zerorouter/*"| ZR["ZeroRouter :5256"]
+    Gateway -->|"/proxy/job-email-tracker/*"| JET["Email Tracker :5253"]
+    Gateway -->|"/proxy/resume-builder/*"| RB["Resume Builder :5255"]
+    Gateway -->|"/proxy/job-scraper-api/*"| JSA["Scraper API :8002"]
+    Gateway -->|"/proxy/flaresolverr/*"| FS["FlareSolverr :8191"]
+
+    Gateway -->|"/api/plugins"| PM["Plugin Manager"]
+    Gateway -->|"/api/discovery"| SD["Service Discovery"]
+    Gateway -->|"/api/local-apps"| LA["Local App Manager"]
+    Gateway -->|"/api/settings"| SS["Settings Store"]
+
+    PM --> DB[(SQLite)]
+    SD --> DB
+    LA --> DB
+    SS --> DB
+
+    SD -->|"Health Probes"| ZR
+    SD -->|"Health Probes"| JET
+    SD -->|"Health Probes"| RB
+```
+
+---
+
+## 4. Database Schema
+
+### Table: `ProxyApiSettings`
+
+Stores configuration for reverse-proxied backend services.
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `Id` | INTEGER PK | Auto-increment ID |
+| `Name` | TEXT UNIQUE | Service name (e.g., "zerorouter") |
+| `BaseUrl` | TEXT | Upstream URL (e.g., "http://localhost:5256") |
+| `Description` | TEXT | Human-readable description |
+| `Enabled` | INTEGER | 1 = active, 0 = disabled |
+| `TimeoutSeconds` | INTEGER | Request timeout (default: 30) |
+| `DefaultHeadersJson` | TEXT | JSON object of default headers |
+| `TagsJson` | TEXT | JSON array of tags for discovery |
+| `ServiceType` | TEXT | Type identifier (e.g., "ai-router", "email-tracker") |
+
+### Table: `AppSettings`
+
+General-purpose key-value configuration store.
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `Key` | TEXT PK | Setting key (e.g., "Proxy:MaxLogEntries") |
+| `Value` | TEXT | Setting value |
+| `Description` | TEXT | Human-readable description |
+| `Category` | TEXT | Grouping category (default: "General") |
+| `LastModified` | DATETIME | Last update timestamp |
+
+### Table: `LocalApps`
+
+Registered local applications managed by the gateway.
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `Id` | INTEGER PK | Auto-increment ID |
+| `Name` | TEXT | Application name |
+| `Description` | TEXT | Optional description |
+| `LocalPath` | TEXT UNIQUE | Filesystem path to the app |
+| `GitRemoteUrl` | TEXT | Git remote URL |
+| `GitBranch` | TEXT | Current git branch |
+| `LaunchCommand` | TEXT | Shell command to start the app |
+| `AppType` | TEXT | Application type identifier |
+| `Port` | INTEGER | Port the app listens on |
+| `IsEnabled` | INTEGER | 1 = enabled |
+| `LastSynced` | TEXT | Last git sync timestamp |
+| `LastLaunched` | TEXT | Last launch timestamp |
+| `AddedAt` | TEXT | Registration timestamp |
+
+### Table: `AppComponents`
+
+Launchable sub-components of a local app (e.g., backend + frontend).
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `Id` | INTEGER PK | Auto-increment ID |
+| `LocalAppId` | INTEGER FK | Parent LocalApp ID |
+| `Name` | TEXT | Component name |
+| `LaunchCommand` | TEXT | Shell command to start |
+| `WorkingDirectory` | TEXT | Working directory override |
+| `Port` | INTEGER | Port this component uses |
+| `Order` | INTEGER | Launch order |
+| `IsEnabled` | INTEGER | 1 = enabled |
+
+### Table: `ProcessLogs` (SelfImprover Plugin)
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `Id` | BIGINT PK | Auto-increment ID |
+| `Timestamp` | DATETIME | Log timestamp |
+| `Operation` | TEXT | Operation type (refine, reflect, evaluate, research, chat, learn, recall) |
+| `AppName` | TEXT | Target application name |
+| `TaskType` | TEXT | Task classification |
+| `InputSummary` | TEXT | Truncated input (500 chars) |
+| `OutputSummary` | TEXT | Truncated output (500 chars) |
+| `DurationMs` | INTEGER | Execution time in milliseconds |
+| `TokensUsed` | INTEGER | LLM tokens consumed |
+| `ModelUsed` | TEXT | Model identifier |
+| `Score` | REAL | Quality score |
+| `Success` | INTEGER | 1 = success |
+| `ErrorMessage` | TEXT | Error details if failed |
+| `MetadataJson` | TEXT | Extra context as JSON |
+
+### Table: `Reflections` (SelfImprover Plugin)
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `Id` | INTEGER PK | Auto-increment |
+| `AppName` | TEXT | Application context |
+| `TaskType` | TEXT | Task classification |
+| `ReflectionText` | TEXT | Self-analysis content |
+| `ContextSummary` | TEXT | Summarized context |
+| `Outcome` | TEXT | Result: improved, unchanged, worse, unknown |
+| `CreatedAt` | DATETIME | Creation timestamp |
+
+### Table: `Skills` (SelfImprover Plugin)
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `Id` | INTEGER PK | Auto-increment |
+| `AppName` | TEXT | Application context |
+| `TaskType` | TEXT | Task classification |
+| `SkillName` | TEXT | Learned skill name |
+| `Description` | TEXT | Skill description |
+| `PromptTemplate` | TEXT | Associated prompt template |
+| `ExampleInput` | TEXT | Example input |
+| `ExampleOutput` | TEXT | Example output |
+| `SuccessCount` | INTEGER | Times used successfully |
+| `FailCount` | INTEGER | Times failed |
+| `LastUsed` | DATETIME | Last usage timestamp |
+| `CreatedAt` | DATETIME | Creation timestamp |
+
+### Table: `PromptVersions` (SelfImprover Plugin)
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `Id` | INTEGER PK | Auto-increment |
+| `AppName` | TEXT | Application context |
+| `TaskType` | TEXT | Task classification |
+| `PromptText` | TEXT | Full prompt content |
+| `Score` | REAL | Quality score |
+| `EvaluationCount` | INTEGER | Number of evaluations |
+| `ParentId` | INTEGER | Parent version (evolution chain) |
+| `Generation` | INTEGER | Evolution generation (default: 1) |
+| `IsActive` | INTEGER | 1 = currently active prompt |
+| `CreatedAt` | DATETIME | Creation timestamp |
+
+### Table: `ImprovementPlans` (SelfImprover Plugin)
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `Id` | INTEGER PK | Auto-increment |
+| `Title` | TEXT | Plan title |
+| `Description` | TEXT | Plan details |
+| `Category` | TEXT | performance, quality, reliability, feature |
+| `Priority` | TEXT | P0, P1, P2, P3 |
+| `Status` | TEXT | proposed, approved, in-progress, completed, rejected |
+| `SourceAnalysis` | TEXT | Analysis that generated this plan |
+| `SuggestedActionsJson` | TEXT | JSON array of action items |
+| `Impact` | TEXT | Expected impact description |
+| `CreatedAt` | DATETIME | Creation timestamp |
+| `UpdatedAt` | DATETIME | Last update |
+| `CompletedAt` | DATETIME | Completion timestamp |
+
+### Table: `ResearchResults` (SelfImprover Plugin)
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `Id` | INTEGER PK | Auto-increment |
+| `Query` | TEXT | Search query |
+| `Source` | TEXT | web, github, mcp |
+| `ResultSummary` | TEXT | Summarized results |
+| `RawDataJson` | TEXT | Raw response data |
+| `Relevance` | REAL | Relevance score |
+| `CreatedAt` | DATETIME | Creation timestamp |
+| `ExpiresAt` | DATETIME | Cache expiration |
+
+### Table: `MemoryEntries` (SelfImprover Plugin)
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `Id` | INTEGER PK | Auto-increment |
+| `Category` | TEXT | fact, preference, pattern, insight |
+| `Key` | TEXT | Memory key |
+| `Value` | TEXT | Memory value |
+| `Confidence` | REAL | Confidence score (default: 1.0) |
+| `Source` | TEXT | Origin of this memory |
+| `CreatedAt` | DATETIME | Creation timestamp |
+| `LastAccessed` | DATETIME | Last access timestamp |
+| `AccessCount` | INTEGER | Number of retrievals |
+
+---
+
+## 5. API Endpoints
+
+### Plugin Management
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/plugins` | List all registered plugins with metadata |
+| GET | `/api/plugins/{name}` | Get plugin type and status |
+| GET | `/api/plugins/{name}/instructions` | Get plugin documentation |
+| POST | `/api/admin/update/{plugin}` | Git pull + post-install for a plugin repo |
+
+### Instructions
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/instructions` | Get all plugin instructions |
+| GET | `/api/instructions/{category}` | Filter by category (Setup, Usage, Configuration, Troubleshooting, Api) |
+
+### Test Runner
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/tests` | Discover all available tests |
+| POST | `/api/tests/run` | Run all plugin tests |
+| POST | `/api/tests/{plugin}/run` | Run tests for a specific plugin |
+| POST | `/api/tests/{plugin}/{test}/run` | Run a single test |
+
+### Settings
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/settings` | Get all settings (optional `?category=`) |
+| GET | `/api/settings/categories` | List setting categories |
+| GET | `/api/settings/{key}` | Get a single setting |
+| POST | `/api/settings` | Create or update a setting |
+| DELETE | `/api/settings/{key}` | Delete a setting |
+
+### Proxy Configuration
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/proxy/apis` | List all proxy API configurations |
+| GET | `/api/proxy/apis/{name}` | Get a specific proxy config |
+| POST | `/api/proxy/apis` | Add or update a proxy API |
+| DELETE | `/api/proxy/apis/{name}` | Remove a proxy API |
+| GET | `/api/proxy/logs` | Get proxy logs (optional `?apiName=`) |
+| DELETE | `/api/proxy/logs` | Clear all proxy logs |
+
+### Service Discovery
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/discovery` | List all services with health status (optional `?tag=` or `?type=`) |
+| GET | `/api/discovery/lookup/{serviceType}` | Find a service by type |
+
+### Local App Management
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/local-apps` | List all registered local apps |
+| GET | `/api/local-apps/{id}` | Get a specific app |
+| POST | `/api/local-apps` | Register a new app |
+| PUT | `/api/local-apps/{id}` | Update an app |
+| DELETE | `/api/local-apps/{id}` | Remove an app |
+| POST | `/api/local-apps/{id}/pull` | Git pull for an app |
+| POST | `/api/local-apps/{id}/push` | Git push for an app |
+| POST | `/api/local-apps/scan` | Scan a folder for apps to register |
+| POST | `/api/local-apps/{id}/launch` | Launch an app process |
+| POST | `/api/local-apps/{id}/stop` | Stop a running app process |
+| GET | `/api/local-apps/{id}/docs` | List documentation files in app directory |
+| GET | `/api/local-apps/{id}/docs/read` | Read a specific doc file (`?file=`) |
+
+### Reverse Proxy Pass-Through
+
+| Method | Path | Description |
+|--------|------|-------------|
+| ANY | `/proxy/{apiName}/{**catchAll}` | Forward request to upstream service |
+
+### Health Checks
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/health` | Full health check |
+| GET | `/health/live` | Liveness probe (process is up) |
+| GET | `/health/ready` | Readiness probe |
+| GET | `/health/plugins` | Plugin health checks only |
+
+### Help
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/help` | Auto-generated API documentation |
+
+---
+
+## 6. Plugin System
+
+### Architecture
+
+Plugins implement the `IPlugin<TConfig>` interface (or extend `PluginBase<TConfig>`). Each plugin:
+1. Declares immutable `PluginMetadata` (name, display name, description, version, tags)
+2. Registers its own HTTP routes via `RegisterRoutes(IEndpointRouteBuilder)`
+3. Has a strongly-typed configuration class implementing `IPluginConfig`
+4. Supports lifecycle states: Unloaded, Initializing, Ready, Error, Disabled
+5. Optionally provides health checks, test suites, and documentation instructions
+
+### Registered Plugins (13)
+
+| Plugin | Type | Description |
+|--------|------|-------------|
+| **OpenCLI** | Daemon | Natural language CLI tool (Node.js daemon on port 19825) |
+| **FlareSolverr** | Daemon | Cloudflare bypass proxy (port 8191) |
+| **JobSpy** | Daemon | Python job scraper (port 8765) |
+| **Resume Matcher AI** | Service | AI-powered resume-to-job matching via ZeroRouter |
+| **AI Counsel** | Service | Multi-model AI deliberation via ZeroRouter |
+| **Self-Improver** | Service | Iterative AI prompt refinement, skills, memory |
+| **JobOps** | Docker | Docker-managed job tracking container (port 3005) |
+| **Reactive Resume** | Docker Compose | Resume builder stack (port 3010) |
+| **LinkedIn MCP** | Documentation | LinkedIn MCP server reference |
+| **LinkedIn Easy Apply** | Documentation | LinkedIn Easy Apply bot reference |
+| **JobFunnel** | Documentation | JobFunnel scraper reference |
+| **JobSync** | Documentation | JobSync reference |
+| **LinkedIn Jobs Scraper** | Documentation | LinkedIn jobs scraper reference |
+
+### Plugin Lifecycle
+
+1. `RegisterServices()` -- DI registration (before `Build()`)
+2. `InitializeAsync()` -- Configuration validation, daemon startup
+3. `RegisterRoutes()` -- HTTP endpoint registration
+4. `ShutdownAsync()` -- Graceful cleanup
+
+---
+
+## 7. Features List
+
+- Blazor Server dashboard with interactive UI
+- 13 modular plugins with independent lifecycle management
+- YARP reverse proxy with logging middleware for 7+ backend services
+- Service discovery with health probing (by tag, by type)
+- Local app registration, scanning, launch/stop, git pull/push
+- App component management (multi-process apps)
+- Per-plugin health checks with ASP.NET Core health check system
+- Auto-update plugin git repos on startup with post-install commands
+- Plugin test discovery and execution
+- Documentation browsing for local apps (README.md, docs/*.md)
+- Persistent settings store with categories
+- Proxy request/response body logging
+- OpenAPI documentation endpoint
+
+---
+
+## 8. Configuration Reference
+
+### appsettings.json
+
+| Section | Key | Default | Description |
+|---------|-----|---------|-------------|
+| `Proxy` | `MaxLogEntries` | `1000` | Max proxy log entries in memory |
+| `Proxy` | `MaxBodyLogSize` | `8192` | Max body size captured in proxy logs (bytes) |
+| `Proxy:Apis[]` | `Name` | -- | Service identifier |
+| `Proxy:Apis[]` | `BaseUrl` | -- | Upstream URL |
+| `Proxy:Apis[]` | `ServiceType` | -- | Type for service discovery |
+| `Proxy:Apis[]` | `Tags` | `[]` | Tags for filtering |
+| `Proxy:Apis[]` | `TimeoutSeconds` | `30` | Request timeout |
+| `Plugins:*` | `Enabled` | `true` | Enable/disable plugin |
+| `Plugins:*` | `RepositoryUrl` | -- | Git clone URL |
+| `Plugins:*` | `LocalPath` | -- | Local filesystem path |
+| `Plugins:*` | `PostInstallCommand` | -- | Command after git clone/pull |
+
+### Proxied Services (Pre-configured)
+
+| Name | BaseUrl | ServiceType | Description |
+|------|---------|-------------|-------------|
+| `resume-builder` | `http://localhost:5255` | `resume-builder` | Resume Builder |
+| `job-email-tracker` | `http://localhost:5253` | `email-tracker` | Job Email Tracker |
+| `zerorouter` | `http://localhost:5256` | `ai-router` | ZeroRouter AI |
+| `flaresolverr` | `http://localhost:8191` | `flaresolverr` | FlareSolverr |
+| `job-scraper-api` | `http://localhost:8002` | `job-scraper` | Job Scraper API |
+| `job-scraper-ui` | `http://localhost:3001` | `job-scraper-ui` | Job Scraper Frontend |
+| `job-board-engine` | `http://localhost:5050` | `job-board` | Job Board Engine |
+
+---
+
+## 9. Pipeline Integration
+
+ToolGateway is the **central hub** of the job automation pipeline:
+
+```mermaid
+graph LR
+    TG["ToolGateway :5234"]
+
+    TG -->|"Proxy"| ZR["ZeroRouter :5256<br/>AI Model Routing"]
+    TG -->|"Proxy"| JET["Email Tracker :5253<br/>Gmail Scanning"]
+    TG -->|"Proxy"| RB["Resume Builder :5255<br/>ATS Scoring"]
+    TG -->|"Proxy"| JSA["Job Scraper :8002<br/>Multi-site Scraping"]
+    TG -->|"Proxy"| JBE["Job Board Engine :5050<br/>Board Discovery"]
+
+    JET -->|"AI via"| ZR
+    RB -->|"AI via"| ZR
+    JSA -->|"Cloudflare via"| FS["FlareSolverr :8191"]
+
+    JET -->|"Discovery API"| TG
+    RB -->|"Discovery API"| TG
+```
+
+- **Service Discovery**: Apps call `GET /api/discovery/lookup/{type}` at startup to find each other
+- **Reverse Proxy**: All inter-service communication can route through `/proxy/{name}/...`
+- **AI Routing**: All AI requests from any app flow through ZeroRouter (proxied by ToolGateway)
+- **Health Monitoring**: Dashboard shows real-time health of all services
