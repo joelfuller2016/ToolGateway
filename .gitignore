@@ -1,3 +1,14 @@
 bin/
 obj/
 .vs/
+
+# GSD workshop scratch folders (per-session, not source)
+.gsd-*/
+
+# SQLite runtime files (source-of-truth schema lives in code)
+src/ToolGateway.Host/toolgateway.db
+src/ToolGateway.Host/toolgateway.db-shm
+src/ToolGateway.Host/toolgateway.db-wal
+
+# Local MCP server artifact
+sqlite_mcp_server.db
