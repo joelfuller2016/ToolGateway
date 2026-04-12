@@ -1,0 +1,369 @@
+@page "/self-improver"
+@rendermode InteractiveServer
+@using ToolGateway.Host.Data
+@using ToolGateway.Host.Services
+@inject IHttpClientFactory HttpClientFactory
+@inject NavigationManager Nav
+@inject SettingsService SettingsService
+
+<PageTitle>ToolGateway - Self-Improver</PageTitle>
+
+<div class="si-chat-container">
+    <!-- Header -->
+    <div class="si-chat-header">
+        <h1 style="font-size: 1.1rem; margin: 0;">Self-Improver</h1>
+        <div style="display: flex; align-items: center; gap: 12px; margin-left: auto;">
+            <div style="display: flex; align-items: center; gap: 6px;">
+                <label class="form-label" style="margin: 0; font-size: 0.8rem;">Model</label>
+                <select class="form-input" style="width: auto; min-width: 200px; padding: 4px 8px; font-size: 0.82rem;"
+                        @bind="_selectedModel">
+                    @if (_modelsLoading)
+                    {
+                        <option value="">Loading models...</option>
+                    }
+                    else if (_models.Count == 0)
+                    {
+                        <option value="">No models available</option>
+                    }
+                    else
+                    {
+                        @foreach (var model in _models)
+                        {
+                            <option value="@model">@model</option>
+                        }
+                    }
+                </select>
+                <button class="tg-btn sm" @onclick="LoadModelsAsync" title="Refresh models">
+                    @if (_modelsLoading)
+                    {
+                        <span class="tg-spinner"></span>
+                    }
+                    else
+                    {
+                        <span style="font-size: 0.8rem;">Reload</span>
+                    }
+                </button>
+            </div>
+            <div style="display: flex; align-items: center; gap: 4px;">
+                <input type="checkbox" id="si-stream" @bind="_streaming"
+                       style="accent-color: var(--tg-success);" disabled title="Streaming not yet supported in Blazor Server" />
+                <label for="si-stream" style="font-size: 0.8rem; color: var(--tg-text-dim);">Stream</label>
+            </div>
+            <button class="tg-btn sm danger" @onclick="ClearChat">Clear</button>
+        </div>
+    </div>
+
+    <!-- Error banner -->
+    @if (_error is not null)
+    {
+        <div class="tg-alert error" style="margin: 8px 20px 0;">
+            @_error
+            <button style="float: right; background: none; border: none; color: var(--tg-text-dim); cursor: pointer; font-size: 1rem;"
+                    @onclick='() => _error = null'>x</button>
+        </div>
+    }
+
+    <!-- Messages -->
+    <div class="si-chat-messages" @ref="_messagesContainer">
+        @if (_messages.Count == 0)
+        {
+            <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; flex: 1; color: var(--tg-text-dim);">
+                <div style="font-size: 2rem; margin-bottom: 0.75rem; opacity: 0.5;">&#x1f9e0;</div>
+                <div style="font-size: 1rem; margin-bottom: 0.5rem;">Self-Improver Brain Interface</div>
+                <div style="font-size: 0.82rem;">Send a message to start a conversation with the AI.</div>
+                <div style="font-size: 0.78rem; margin-top: 0.5rem;">The self-improver can refine, reflect, evaluate, and learn from interactions.</div>
+            </div>
+        }
+        else
+        {
+            @foreach (var msg in _messages)
+            {
+                <div class="si-msg-wrapper @(msg.Role == "user" ? "si-msg-wrapper-user" : "si-msg-wrapper-assistant")">
+                    <div class="si-msg @(msg.Role == "user" ? "si-msg-user" : msg.IsError ? "si-msg-error" : "si-msg-assistant")">
+                        @msg.Content
+                    </div>
+                    <div class="si-msg-meta">
+                        @msg.Timestamp.ToString("HH:mm:ss")
+                        @if (!string.IsNullOrEmpty(msg.Model))
+                        {
+                            <span> | @msg.Model</span>
+                        }
+                        @if (msg.LatencyMs > 0)
+                        {
+                            <span> | @(msg.LatencyMs)ms</span>
+                        }
+                        @if (msg.Tokens > 0)
+                        {
+                            <span> | @(msg.Tokens) tokens</span>
+                        }
+                    </div>
+                </div>
+            }
+        }
+
+        @if (_sending)
+        {
+            <div class="si-msg-wrapper si-msg-wrapper-assistant">
+                <div class="si-msg si-msg-assistant">
+                    <span class="si-typing">
+                        <span>.</span><span>.</span><span>.</span>
+                    </span>
+                </div>
+            </div>
+        }
+    </div>
+
+    <!-- Input area -->
+    <div class="si-chat-input-area">
+        <textarea @ref="_textAreaRef"
+                  @bind="_userInput"
+                  @bind:event="oninput"
+                  @onkeydown="HandleKeyDown"
+                  placeholder="Type a message... (Enter to send, Shift+Enter for newline)"
+                  rows="1"
+                  disabled="@_sending"></textarea>
+        <button class="tg-btn success" @onclick="SendMessageAsync" disabled="@(_sending || string.IsNullOrWhiteSpace(_userInput))"
+                style="align-self: flex-end; border-radius: 10px; padding: 10px 20px; min-height: 44px;">
+            @if (_sending)
+            {
+                <span class="tg-spinner"></span>
+            }
+            else
+            {
+                <span>Send</span>
+            }
+        </button>
+    </div>
+</div>
+
+<style>
+    .si-chat-container { display: flex; flex-direction: column; height: calc(100vh - 120px); }
+    .si-chat-header { padding: 12px 20px; border-bottom: 1px solid var(--tg-border); display: flex; align-items: center; gap: 12px; }
+    .si-chat-messages { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+    .si-msg-wrapper { display: flex; flex-direction: column; }
+    .si-msg-wrapper-user { align-items: flex-end; }
+    .si-msg-wrapper-assistant { align-items: flex-start; }
+    .si-msg { max-width: 75%; padding: 10px 16px; border-radius: 14px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+    .si-msg-user { background: var(--tg-accent); color: #fff; border-bottom-right-radius: 4px; }
+    .si-msg-assistant { background: var(--tg-card); border: 1px solid var(--tg-border); border-bottom-left-radius: 4px; }
+    .si-msg-error { background: rgba(231,76,60,0.1); border: 1px solid var(--tg-error); }
+    .si-msg-meta { font-size: 11px; color: var(--tg-text-dim); margin-top: 4px; }
+    .si-chat-input-area { padding: 12px 20px; border-top: 1px solid var(--tg-border); display: flex; gap: 8px; }
+    .si-chat-input-area textarea { flex: 1; background: var(--tg-bg); color: var(--tg-text); border: 1px solid var(--tg-border); border-radius: 10px; padding: 10px 14px; font-size: 14px; font-family: inherit; resize: none; min-height: 44px; max-height: 120px; }
+    .si-chat-input-area textarea:focus { outline: none; border-color: var(--tg-accent); }
+    .si-typing span { animation: si-blink 1.4s infinite both; }
+    .si-typing span:nth-child(2) { animation-delay: 0.2s; }
+    .si-typing span:nth-child(3) { animation-delay: 0.4s; }
+    @@keyframes si-blink { 0%,80%,100% { opacity: 0.2; } 40% { opacity: 1; } }
+</style>
+
+@code {
+    private ElementReference _messagesContainer;
+    private ElementReference _textAreaRef;
+
+    private List<ChatMessage> _messages = new();
+    private List<string> _models = new();
+    private string _selectedModel = "";
+    private string _userInput = "";
+    private bool _streaming;
+    private bool _sending;
+    private bool _modelsLoading;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadModelsAsync();
+        await LoadDefaultModelAsync();
+    }
+
+    private async Task LoadDefaultModelAsync()
+    {
+        try
+        {
+            var setting = await SettingsService.GetAsync("SelfImprover:DefaultModel");
+            if (setting is not null && !string.IsNullOrWhiteSpace(setting.Value))
+            {
+                _selectedModel = setting.Value;
+            }
+            else if (_models.Count > 0 && string.IsNullOrEmpty(_selectedModel))
+            {
+                _selectedModel = _models[0];
+            }
+        }
+        catch
+        {
+            if (_models.Count > 0)
+                _selectedModel = _models[0];
+        }
+    }
+
+    private async Task LoadModelsAsync()
+    {
+        _modelsLoading = true;
+        StateHasChanged();
+
+        try
+        {
+            var zeroRouterUrl = "http://localhost:5256";
+            var setting = await SettingsService.GetAsync("SelfImprover:ZeroRouterUrl");
+            if (setting is not null && !string.IsNullOrWhiteSpace(setting.Value))
+                zeroRouterUrl = setting.Value.TrimEnd('/');
+
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(10);
+
+            var response = await client.GetAsync($"{zeroRouterUrl}/v1/models");
+            if (response.IsSuccessStatusCode)
+            {
+                var json = await response.Content.ReadFromJsonAsync<ModelsResponse>();
+                if (json?.Data is not null)
+                {
+                    _models = json.Data.Select(m => m.Id).Where(id => !string.IsNullOrEmpty(id)).ToList();
+                    if (_models.Count > 0 && string.IsNullOrEmpty(_selectedModel))
+                        _selectedModel = _models[0];
+                }
+            }
+            else
+            {
+                _error = $"Failed to load models: HTTP {(int)response.StatusCode}";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to connect to ZeroRouter: {ex.Message}";
+            _models = new List<string> { "auto" };
+            if (string.IsNullOrEmpty(_selectedModel))
+                _selectedModel = "auto";
+        }
+        finally
+        {
+            _modelsLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !e.ShiftKey)
+        {
+            await SendMessageAsync();
+        }
+    }
+
+    private async Task SendMessageAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_userInput) || _sending) return;
+
+        var input = _userInput.Trim();
+        _userInput = "";
+        _error = null;
+        _sending = true;
+
+        _messages.Add(new ChatMessage
+        {
+            Role = "user",
+            Content = input,
+            Timestamp = DateTime.Now
+        });
+
+        StateHasChanged();
+
+        try
+        {
+            var baseUri = Nav.BaseUri.TrimEnd('/');
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(120);
+
+            var requestBody = new
+            {
+                Messages = _messages
+                    .Where(m => !m.IsError)
+                    .Select(m => new { Role = m.Role, Content = m.Content })
+                    .ToList(),
+                Model = _selectedModel,
+                Stream = false
+            };
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var response = await client.PostAsJsonAsync($"{baseUri}/api/self-improver/chat", requestBody);
+            sw.Stop();
+
+            if (response.IsSuccessStatusCode)
+            {
+                var result = await response.Content.ReadFromJsonAsync<ChatApiResponse>();
+
+                _messages.Add(new ChatMessage
+                {
+                    Role = "assistant",
+                    Content = result?.Content ?? "(empty response)",
+                    Model = result?.Model ?? _selectedModel,
+                    LatencyMs = sw.ElapsedMilliseconds,
+                    Tokens = result?.TokensUsed ?? 0,
+                    Timestamp = DateTime.Now
+                });
+            }
+            else
+            {
+                var errorBody = await response.Content.ReadAsStringAsync();
+                _messages.Add(new ChatMessage
+                {
+                    Role = "assistant",
+                    Content = $"Error {(int)response.StatusCode}: {errorBody}",
+                    IsError = true,
+                    LatencyMs = sw.ElapsedMilliseconds,
+                    Timestamp = DateTime.Now
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            _messages.Add(new ChatMessage
+            {
+                Role = "assistant",
+                Content = $"Request failed: {ex.Message}",
+                IsError = true,
+                Timestamp = DateTime.Now
+            });
+        }
+        finally
+        {
+            _sending = false;
+            StateHasChanged();
+        }
+    }
+
+    private void ClearChat()
+    {
+        _messages.Clear();
+        _error = null;
+    }
+
+    // DTO classes for JSON deserialization
+    private sealed class ModelsResponse
+    {
+        public List<ModelEntry> Data { get; set; } = new();
+    }
+
+    private sealed class ModelEntry
+    {
+        public string Id { get; set; } = "";
+    }
+
+    private sealed class ChatApiResponse
+    {
+        public string? Content { get; set; }
+        public string? Model { get; set; }
+        public int TokensUsed { get; set; }
+    }
+
+    private sealed class ChatMessage
+    {
+        public string Role { get; set; } = "user";
+        public string Content { get; set; } = "";
+        public string? Model { get; set; }
+        public long LatencyMs { get; set; }
+        public int Tokens { get; set; }
+        public bool IsError { get; set; }
+        public DateTime Timestamp { get; set; } = DateTime.Now;
+    }
+}

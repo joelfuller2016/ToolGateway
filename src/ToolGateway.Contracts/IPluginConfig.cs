@@ -31,4 +31,11 @@ public interface IPluginConfig
     /// Null or empty to skip.
     /// </summary>
     string? PostInstallCommand { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional URL to the plugin's web dashboard/UI.
+    /// When set, the plugin management page shows an "Open UI" button.
+    /// Null or empty if the plugin has no web interface.
+    /// </summary>
+    string? DashboardUrl { get => null; set { } }
 }

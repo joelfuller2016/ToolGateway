@@ -519,6 +519,265 @@
             Instructions = Instructions.GetPluginInstructions("flaresolverr").ToList()
         });
 
+        // Self-Improver AI plugin
+        var selfImproverMeta = plugins.FirstOrDefault(p => p.Name == "self-improver");
+        var selfImproverStatus = selfImproverMeta is not null ? PluginManager.GetPluginStatus("self-improver") : PluginStatus.Unloaded;
+
+        _features.Add(new FeatureData
+        {
+            Key = "self-improver",
+            DisplayName = "Self-Improver AI",
+            Description = "An autonomous AI system that learns from every interaction. It refines outputs through " +
+                "iterative critique loops, reflects on failures to avoid repeating them, accumulates reusable skills, " +
+                "evolves prompts through testing, and runs self-improvement cycles that analyze its own logs and " +
+                "generate improvement plans. Uses ZeroRouter (178+ free AI models) as its brain.",
+            Status = selfImproverStatus.ToString(),
+            Features =
+            [
+                "Self-Refine: generate, critique, improve loop until quality threshold met",
+                "Reflexion: verbal self-reflection on failures, stored for future recall",
+                "Skill Library: extracts reusable prompt templates from successes",
+                "Prompt Evolution: OPRO-style optimization with test case scoring",
+                "Auto-Improve: autonomous GSD-like loop (analyze, reflect, plan, execute, verify)",
+                "Research Engine: AI-powered topic research with caching",
+                "Persistent Memory: key-value store with confidence and access tracking",
+                "Full Process Logging: every operation logged with timing, tokens, scores",
+                "Chat Interface: interactive brain with model selection",
+                "Improvement Plans: auto-generated suggestions from log analysis"
+            ],
+            QuickLinks =
+            [
+                new("/self-improver", "Chat Brain"),
+                new("/self-improver/settings", "Settings"),
+                new("/self-improver/logs", "Process Logs"),
+                new("/self-improver/plans", "Improvement Plans"),
+                new("/self-improver/skills", "Skills Library")
+            ],
+            Instructions =
+            [
+                new("What Is the Self-Improver?", """
+                    The Self-Improver is an AI system that gets better over time by learning
+                    from every interaction. It runs as a ToolGateway plugin and uses ZeroRouter
+                    (178+ free AI models) for all its AI operations at zero cost.
+
+                    CORE IDEA: Every AI call generates data. The Self-Improver analyzes that
+                    data to find patterns, learn from mistakes, and improve its own prompts.
+
+                    It implements four well-known AI self-improvement patterns:
+                      1. Self-Refine (Madaan et al.) - iterative critique and improvement
+                      2. Reflexion (Shinn et al.) - verbal self-reflection on failures
+                      3. OPRO (Yang et al.) - prompt optimization via test cases
+                      4. Skill Library (Voyager pattern) - accumulating reusable solutions
+
+                    Any app in the ToolGateway ecosystem can call the Self-Improver API
+                    to refine outputs, learn from failures, or recall prior knowledge.
+                    """, InstructionCategory.Setup, 1),
+
+                new("How the Self-Refine Loop Works", """
+                    POST /api/self-improver/refine
+
+                    The refine loop takes your input and iteratively improves it:
+
+                    1. GENERATE: ZeroRouter produces an initial output
+                    2. CRITIQUE: A separate AI call scores the output 0-100 and identifies flaws
+                    3. IMPROVE: The output is rewritten to address the critique
+                    4. REPEAT: Steps 2-3 repeat until score >= threshold (default: 80)
+                       or max iterations reached (default: 3)
+                    5. RETURN: The best-scoring output across all iterations is returned
+
+                    The loop automatically recalls prior knowledge (skills + reflections)
+                    before generating, so it improves over time.
+
+                    Example: Send a rough job description, get back a polished one that
+                    scores 90+ on professionalism, specificity, and tone.
+                    """, InstructionCategory.Usage, 1),
+
+                new("How Reflexion Memory Works", """
+                    POST /api/self-improver/reflect
+                    POST /api/self-improver/recall
+
+                    When something fails, the system generates a verbal reflection:
+                    - What went wrong (the error)
+                    - Root cause analysis (why it happened)
+                    - Suggested fix (what to do differently)
+
+                    This reflection is stored in the database, tagged by app + task type.
+
+                    Next time the same app/task runs, calling /recall retrieves all prior
+                    reflections for that context. The refine loop injects these automatically.
+
+                    Example: Job scraper fails on Indeed -> reflection stored ->
+                    next Indeed scrape gets "use data-testid attributes" in context.
+                    """, InstructionCategory.Usage, 2),
+
+                new("How the Skill Library Works", """
+                    POST /api/self-improver/learn
+                    GET  /api/self-improver/skills
+
+                    When a task succeeds, calling /learn with success=true asks ZeroRouter
+                    to extract a reusable skill from the interaction:
+                    - Skill name and description
+                    - A prompt template that can be reused
+                    - Example input/output for reference
+
+                    Skills accumulate over time. The /recall endpoint returns relevant
+                    skills alongside reflections, giving future tasks a head start.
+
+                    Each skill tracks success/fail counts so you can see which work.
+                    """, InstructionCategory.Usage, 3),
+
+                new("How Prompt Evolution Works (OPRO)", """
+                    POST /api/self-improver/prompts/evolve
+
+                    Inspired by Google's OPRO paper. Given a prompt and test cases:
+
+                    1. ZeroRouter generates 3 variant prompts using different strategies
+                       (more specific, chain-of-thought, few-shot examples, etc.)
+                    2. Each variant (+ the original as baseline) is tested against ALL test cases
+                    3. Each test output is scored 0-100 by a separate evaluation call
+                    4. Variants are ranked by average score
+                    5. The winner is saved as a new PromptVersion with generation tracking
+                    6. If the winner beats the current active prompt, it becomes active
+
+                    Over multiple evolution cycles, prompts get measurably better.
+                    The generation chain (parent -> child -> grandchild) is tracked.
+                    """, InstructionCategory.Usage, 4),
+
+                new("How Auto-Improve Works", """
+                    POST /api/self-improver/auto-improve
+
+                    This is the autonomous GSD-like self-improvement loop:
+
+                    ANALYZE: Scans ProcessLogs for failure patterns, low scores, slow ops
+                    REFLECT: Generates verbal reflections on the worst issues found
+                    PLAN:    Creates ImprovementPlan entries with root cause + actions
+                    EXECUTE: Stores lessons as reflections + memories for future recall
+                    VERIFY:  Asks ZeroRouter: "is this cycle complete or do we need more?"
+                    LOOP:    Repeats if verification says more work needed (up to maxCycles)
+
+                    The plans it creates are visible in the UI at /self-improver/plans.
+                    Each plan has priority (high/medium/low), category, status lifecycle
+                    (proposed -> approved -> in-progress -> completed), and suggested actions.
+
+                    Everything is logged. The system literally reviews its own work.
+                    """, InstructionCategory.Usage, 5),
+
+                new("API Reference", """
+                    CORE AI OPERATIONS:
+                      POST /api/self-improver/chat         Chat with the AI brain
+                      POST /api/self-improver/refine       Self-refine loop
+                      POST /api/self-improver/evaluate     Score output 0-100
+                      POST /api/self-improver/reflect      Generate failure reflection
+                      POST /api/self-improver/learn        Store lesson (success or failure)
+                      POST /api/self-improver/recall       Retrieve prior context
+                      POST /api/self-improver/research     Research a topic
+                      POST /api/self-improver/auto-improve Autonomous improvement cycle
+
+                    DATA OPERATIONS:
+                      GET  /api/self-improver/skills       List skill library
+                      POST /api/self-improver/skills       Create a skill
+                      GET  /api/self-improver/prompts      List prompt versions
+                      POST /api/self-improver/prompts/evolve  Evolve a prompt
+                      GET  /api/self-improver/plans        List improvement plans
+                      POST /api/self-improver/plans        Create a plan
+                      PUT  /api/self-improver/plans/{id}   Update plan status
+                      GET  /api/self-improver/logs         Query process logs
+                      GET  /api/self-improver/memory       Query memory entries
+                      POST /api/self-improver/memory       Store memory entry
+                      GET  /api/self-improver/settings     Get plugin settings
+                      PUT  /api/self-improver/settings     Update settings
+                      GET  /api/self-improver/reflections  List reflections
+                      GET  /api/self-improver/status       Health + stats
+                    """, InstructionCategory.Api, 1),
+
+                new("Configuration", """
+                    All settings are configurable via the UI at /self-improver/settings
+                    or via appsettings.json under Plugins:SelfImprover.
+
+                    ZeroRouterUrl          http://localhost:5256  AI backend
+                    DefaultModel           auto                  Model for AI calls
+                    MaxRefineIterations    3                     Max refine loop passes
+                    ScoreThreshold         80                    Min score to accept
+                    Temperature            0.7                   Sampling temperature
+                    MaxTokens              4096                  Max tokens per completion
+                    EnableResearch         true                  Allow research calls
+                    EnableMemory           true                  Allow memory storage
+                    LogRetentionDays       30                    Log cleanup window
+                    ResearchCacheTTLHours  24                    Research cache lifetime
+                    TimeoutSeconds         120                   Request timeout
+
+                    Settings saved in the UI take effect within 30 seconds
+                    (cached for performance).
+                    """, InstructionCategory.Configuration, 1),
+
+                new("Database Tables", """
+                    The Self-Improver adds 7 tables to the ToolGateway SQLite database:
+
+                    ProcessLogs       Every operation with timing, tokens, scores
+                    Reflections       Failure analysis with root cause
+                    Skills            Reusable prompt templates with success tracking
+                    PromptVersions    Evolved prompts with generation chains
+                    ImprovementPlans  Auto-generated improvement suggestions
+                    ResearchResults   Cached research with TTL expiration
+                    MemoryEntries     Key-value memory with confidence scores
+
+                    Tables are auto-created on first startup. No migrations needed.
+                    """, InstructionCategory.Configuration, 2),
+
+                new("ZeroRouter Not Available (503 errors)", """
+                    The Self-Improver needs ZeroRouter running for all AI operations.
+
+                    1. Check ZeroRouter is running: curl http://localhost:5256/health
+                    2. If not running, start it:
+                       cd C:\Users\joelf\ZeroRouter && npm start
+                    3. Check the Settings page shows "CONNECTED"
+                    4. If the URL is wrong, update it in Settings
+
+                    Some free models return 502 on longer prompts. This is a model
+                    limitation, not a plugin bug. Try a different model or shorter input.
+                    """, InstructionCategory.Troubleshooting, 1),
+
+                new("Low Scores or Poor Output Quality", """
+                    If the refine loop produces low scores:
+
+                    1. Be specific in your criteria (not just "quality")
+                    2. Increase MaxRefineIterations in Settings
+                    3. Lower ScoreThreshold if 80 is too aggressive
+                    4. Check which model ZeroRouter is routing to - some are weaker
+                    5. Use /evaluate to test your criteria independently
+                    6. Check /self-improver/logs for error patterns
+                    7. Run /auto-improve to let the system diagnose itself
+                    """, InstructionCategory.Troubleshooting, 2),
+
+                new("How Apps Use the Self-Improver", """
+                    Any app in the ToolGateway ecosystem can call the Self-Improver API.
+
+                    BEFORE A TASK (get context):
+                      POST /api/self-improver/recall
+                      { "appName": "my-app", "taskType": "my-task" }
+                      -> Returns: prior reflections, skills, active prompt
+
+                    AFTER SUCCESS (store learning):
+                      POST /api/self-improver/learn
+                      { "appName": "my-app", "taskType": "my-task",
+                        "input": "...", "output": "...", "success": true }
+                      -> Extracts a reusable skill
+
+                    AFTER FAILURE (store reflection):
+                      POST /api/self-improver/learn
+                      { "appName": "my-app", ..., "success": false }
+                      -> Generates and stores a reflection
+
+                    IMPROVE OUTPUT (refine loop):
+                      POST /api/self-improver/refine
+                      { "input": "rough draft", "criteria": "professional, specific" }
+                      -> Returns polished output with score
+
+                    The more apps use it, the smarter it gets.
+                    """, InstructionCategory.Usage, 6)
+            ]
+        });
+
         // Getting Started guide
         _features.Add(new FeatureData
         {

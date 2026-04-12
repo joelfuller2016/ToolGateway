@@ -1,0 +1,326 @@
+@page "/self-improver/logs"
+@rendermode InteractiveServer
+@using ToolGateway.Host.Services
+@inject IHttpClientFactory HttpClientFactory
+@inject NavigationManager Nav
+
+<PageTitle>ToolGateway - Self-Improver Logs</PageTitle>
+
+<div class="page-header">
+    <h1>Self-Improver Logs</h1>
+    <a href="/self-improver" style="font-size: 0.85rem; color: var(--tg-success); text-decoration: none;">
+        Back to Chat
+    </a>
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error" style="margin-bottom: 1rem;">@_error</div>
+}
+
+<!-- Filter Bar -->
+<div class="tg-card" style="margin-bottom: 1rem;">
+    <div style="display: flex; gap: 0.75rem; align-items: flex-end; flex-wrap: wrap;">
+        <div>
+            <label class="form-label">Operation</label>
+            <select class="form-input" style="min-width: 140px;" @bind="_filterOperation" @bind:after="ResetAndLoadAsync">
+                <option value="">All Operations</option>
+                <option value="refine">Refine</option>
+                <option value="reflect">Reflect</option>
+                <option value="evaluate">Evaluate</option>
+                <option value="research">Research</option>
+                <option value="chat">Chat</option>
+                <option value="learn">Learn</option>
+                <option value="recall">Recall</option>
+            </select>
+        </div>
+        <div>
+            <label class="form-label">App Name</label>
+            <input type="text" class="form-input" style="min-width: 160px;" @bind="_filterAppName"
+                   placeholder="Filter by app..." />
+        </div>
+        <div>
+            <label class="form-label">From</label>
+            <input type="date" class="form-input" @bind="_filterDateFrom" />
+        </div>
+        <div>
+            <label class="form-label">To</label>
+            <input type="date" class="form-input" @bind="_filterDateTo" />
+        </div>
+        <button class="tg-btn sm" @onclick="ResetAndLoadAsync">
+            Apply
+        </button>
+        <button class="tg-btn sm" @onclick="ClearFilters">
+            Clear
+        </button>
+        <span class="text-dim" style="font-size: 0.78rem; margin-left: auto;">
+            @_totalCount log(s) found
+        </span>
+    </div>
+</div>
+
+<!-- Log Table -->
+@if (_loading)
+{
+    <div class="tg-card">
+        <span class="tg-spinner"></span> Loading logs...
+    </div>
+}
+else if (_logs.Count == 0)
+{
+    <div class="tg-card text-dim">No log entries found matching the current filters.</div>
+}
+else
+{
+    <div style="overflow-x: auto;">
+        <table style="width: 100%; border-collapse: collapse;">
+            <thead>
+                <tr style="border-bottom: 2px solid var(--tg-border); text-align: left; font-size: 0.82rem;">
+                    <th style="padding: 0.5rem;">Timestamp</th>
+                    <th style="padding: 0.5rem;">Operation</th>
+                    <th style="padding: 0.5rem;">App</th>
+                    <th style="padding: 0.5rem;">Task Type</th>
+                    <th style="padding: 0.5rem;">Model</th>
+                    <th style="padding: 0.5rem; text-align: right;">Duration</th>
+                    <th style="padding: 0.5rem; text-align: right;">Tokens</th>
+                    <th style="padding: 0.5rem; text-align: right;">Score</th>
+                    <th style="padding: 0.5rem; text-align: center;">Status</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var log in _logs)
+                {
+                    var isExpanded = _expandedLogId == log.Id.ToString();
+
+                    <tr style="border-bottom: 1px solid var(--tg-border); cursor: pointer; @(isExpanded ? "background: rgba(15,52,96,0.15);" : "")"
+                        @onclick="() => ToggleExpand(log.Id)">
+                        <td style="padding: 0.5rem; font-size: 0.82rem; white-space: nowrap;">
+                            @log.Timestamp.ToString("yyyy-MM-dd HH:mm:ss")
+                        </td>
+                        <td style="padding: 0.5rem;">
+                            <span class="tg-tag">@log.Operation</span>
+                        </td>
+                        <td style="padding: 0.5rem; font-size: 0.85rem;">@(log.AppName ?? "--")</td>
+                        <td style="padding: 0.5rem; font-size: 0.85rem; color: var(--tg-text-dim);">@(log.TaskType ?? "--")</td>
+                        <td style="padding: 0.5rem; font-size: 0.82rem; color: var(--tg-text-dim);">@(log.ModelUsed ?? "--")</td>
+                        <td style="padding: 0.5rem; font-size: 0.82rem; text-align: right;">
+                            @if (log.DurationMs > 0)
+                            {
+                                @($"{log.DurationMs}ms")
+                            }
+                            else
+                            {
+                                <span class="text-dim">--</span>
+                            }
+                        </td>
+                        <td style="padding: 0.5rem; font-size: 0.82rem; text-align: right;">
+                            @if (log.TokensUsed > 0)
+                            {
+                                @log.TokensUsed.ToString("N0")
+                            }
+                            else
+                            {
+                                <span class="text-dim">--</span>
+                            }
+                        </td>
+                        <td style="padding: 0.5rem; font-size: 0.82rem; text-align: right;">
+                            @if (log.Score.HasValue)
+                            {
+                                <span style="color: @(log.Score.Value >= 70 ? "var(--tg-success)" : log.Score.Value >= 40 ? "var(--tg-warning)" : "var(--tg-error)");">
+                                    @log.Score.Value
+                                </span>
+                            }
+                            else
+                            {
+                                <span class="text-dim">--</span>
+                            }
+                        </td>
+                        <td style="padding: 0.5rem; text-align: center;">
+                            <span class="status-badge @(log.Success ? "ready" : "error")">
+                                <span class="status-dot @(log.Success ? "ready" : "error")"></span>
+                                @(log.Success ? "OK" : "Fail")
+                            </span>
+                        </td>
+                    </tr>
+
+                    @if (isExpanded)
+                    {
+                        <tr style="border-bottom: 1px solid var(--tg-border);">
+                            <td colspan="9" style="padding: 1rem; background: rgba(15,52,96,0.08);">
+                                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+                                    <div>
+                                        <label class="form-label">Input Summary</label>
+                                        <div style="background: var(--tg-bg); border: 1px solid var(--tg-border); border-radius: 6px; padding: 10px; font-size: 0.82rem; white-space: pre-wrap; max-height: 200px; overflow-y: auto;">@(log.InputSummary ?? "(no input recorded)")</div>
+                                    </div>
+                                    <div>
+                                        <label class="form-label">Output Summary</label>
+                                        <div style="background: var(--tg-bg); border: 1px solid var(--tg-border); border-radius: 6px; padding: 10px; font-size: 0.82rem; white-space: pre-wrap; max-height: 200px; overflow-y: auto;">@(log.OutputSummary ?? "(no output recorded)")</div>
+                                    </div>
+                                </div>
+                                @if (!string.IsNullOrEmpty(log.ErrorMessage))
+                                {
+                                    <div style="margin-top: 0.75rem;">
+                                        <label class="form-label" style="color: var(--tg-error);">Error</label>
+                                        <div style="background: rgba(231,76,60,0.08); border: 1px solid var(--tg-error); border-radius: 6px; padding: 10px; font-size: 0.82rem; white-space: pre-wrap;">@log.ErrorMessage</div>
+                                    </div>
+                                }
+                            </td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+    </div>
+
+    <!-- Pagination -->
+    <div style="display: flex; align-items: center; justify-content: center; gap: 0.75rem; margin-top: 1rem;">
+        <button class="tg-btn sm" @onclick="PreviousPage" disabled="@(_currentPage <= 1)">
+            Previous
+        </button>
+        <span class="text-dim" style="font-size: 0.85rem;">
+            Page @_currentPage of @_totalPages
+        </span>
+        <button class="tg-btn sm" @onclick="NextPage" disabled="@(_currentPage >= _totalPages)">
+            Next
+        </button>
+    </div>
+}
+
+@code {
+    private List<LogEntry> _logs = new();
+    private bool _loading = true;
+    private string? _error;
+
+    // Filters
+    private string _filterOperation = "";
+    private string _filterAppName = "";
+    private DateTime? _filterDateFrom;
+    private DateTime? _filterDateTo;
+
+    // Pagination
+    private int _currentPage = 1;
+    private int _pageSize = 25;
+    private int _totalCount;
+    private int _totalPages => Math.Max(1, (int)Math.Ceiling((double)_totalCount / _pageSize));
+
+    // Expand
+    private string? _expandedLogId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadLogsAsync();
+    }
+
+    private async Task LoadLogsAsync()
+    {
+        _loading = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            var baseUri = Nav.BaseUri.TrimEnd('/');
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(30);
+
+            var offset = (_currentPage - 1) * _pageSize;
+            var queryParams = new List<string>
+            {
+                $"limit={_pageSize}",
+                $"offset={offset}"
+            };
+
+            if (!string.IsNullOrWhiteSpace(_filterOperation))
+                queryParams.Add($"operation={Uri.EscapeDataString(_filterOperation)}");
+            if (!string.IsNullOrWhiteSpace(_filterAppName))
+                queryParams.Add($"appName={Uri.EscapeDataString(_filterAppName)}");
+
+            var url = $"{baseUri}/api/self-improver/logs?{string.Join("&", queryParams)}";
+            var response = await client.GetAsync(url);
+
+            if (response.IsSuccessStatusCode)
+            {
+                var items = await response.Content.ReadFromJsonAsync<List<LogEntry>>();
+                _logs = items ?? new();
+                // Estimate: if we got a full page, there are probably more
+                _totalCount = offset + _logs.Count + (_logs.Count == _pageSize ? _pageSize : 0);
+            }
+            else
+            {
+                _error = $"Failed to load logs: HTTP {(int)response.StatusCode}";
+                _logs = new();
+                _totalCount = 0;
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load logs: {ex.Message}";
+            _logs = new();
+            _totalCount = 0;
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ResetAndLoadAsync()
+    {
+        _currentPage = 1;
+        _expandedLogId = null;
+        await LoadLogsAsync();
+    }
+
+    private void ClearFilters()
+    {
+        _filterOperation = "";
+        _filterAppName = "";
+        _filterDateFrom = null;
+        _filterDateTo = null;
+        _ = ResetAndLoadAsync();
+    }
+
+    private async Task PreviousPage()
+    {
+        if (_currentPage > 1)
+        {
+            _currentPage--;
+            _expandedLogId = null;
+            await LoadLogsAsync();
+        }
+    }
+
+    private async Task NextPage()
+    {
+        if (_currentPage < _totalPages)
+        {
+            _currentPage++;
+            _expandedLogId = null;
+            await LoadLogsAsync();
+        }
+    }
+
+    private void ToggleExpand(long id)
+    {
+        _expandedLogId = _expandedLogId == id.ToString() ? null : id.ToString();
+    }
+
+    // DTO matching ProcessLogDto from API
+    private sealed class LogEntry
+    {
+        public long Id { get; set; }
+        public DateTime Timestamp { get; set; }
+        public string Operation { get; set; } = "";
+        public string? AppName { get; set; }
+        public string? TaskType { get; set; }
+        public string? ModelUsed { get; set; }
+        public int DurationMs { get; set; }
+        public int TokensUsed { get; set; }
+        public double? Score { get; set; }
+        public bool Success { get; set; }
+        public string? InputSummary { get; set; }
+        public string? OutputSummary { get; set; }
+        public string? ErrorMessage { get; set; }
+    }
+}

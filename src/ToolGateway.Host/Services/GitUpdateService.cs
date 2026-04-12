@@ -96,28 +96,47 @@ public sealed class GitUpdateService
 
                 if (pullResult.ExitCode != 0)
                 {
-                    // If ff-only fails, try a regular pull (handles diverged branches).
-                    _logger.LogWarning("Fast-forward pull failed, trying regular pull for {LocalPath}", localPath);
+                    // If ff-only fails, force-sync to upstream (handles diverged branches, merge conflicts, etc.).
+                    _logger.LogWarning("Fast-forward pull failed for {LocalPath}, force-syncing to origin/{Branch}", localPath, defaultBranch);
 
-                    var regularPull = await Cli.Wrap("git")
-                        .WithArguments(["-C", localPath, "pull", "origin", defaultBranch])
+                    // Abort any in-progress merge that would block reset.
+                    await Cli.Wrap("git")
+                        .WithArguments(["-C", localPath, "merge", "--abort"])
                         .WithValidation(CommandResultValidation.None)
                         .ExecuteBufferedAsync(ct);
 
-                    output.AppendLine(regularPull.StandardOutput);
-                    if (!string.IsNullOrWhiteSpace(regularPull.StandardError))
-                        output.AppendLine(regularPull.StandardError);
+                    // Fetch latest from remote.
+                    var fetchResult = await Cli.Wrap("git")
+                        .WithArguments(["-C", localPath, "fetch", "origin", defaultBranch])
+                        .WithValidation(CommandResultValidation.None)
+                        .ExecuteBufferedAsync(ct);
 
-                    if (regularPull.ExitCode != 0)
+                    output.AppendLine(fetchResult.StandardOutput);
+                    if (!string.IsNullOrWhiteSpace(fetchResult.StandardError))
+                        output.AppendLine(fetchResult.StandardError);
+
+                    // Hard-reset to upstream — these are third-party repos, local changes are disposable.
+                    var resetResult = await Cli.Wrap("git")
+                        .WithArguments(["-C", localPath, "reset", "--hard", $"origin/{defaultBranch}"])
+                        .WithValidation(CommandResultValidation.None)
+                        .ExecuteBufferedAsync(ct);
+
+                    output.AppendLine(resetResult.StandardOutput);
+                    if (!string.IsNullOrWhiteSpace(resetResult.StandardError))
+                        output.AppendLine(resetResult.StandardError);
+
+                    if (resetResult.ExitCode != 0)
                     {
-                        _logger.LogError("git pull failed with exit code {ExitCode}: {StdErr}",
-                            regularPull.ExitCode, regularPull.StandardError);
+                        _logger.LogError("git reset --hard failed with exit code {ExitCode}: {StdErr}",
+                            resetResult.ExitCode, resetResult.StandardError);
                         return new UpdateResult(
                             Success: false,
                             FilesChanged: 0,
                             NewCommits: 0,
                             Output: output.ToString().Trim());
                     }
+
+                    _logger.LogInformation("Force-synced {LocalPath} to origin/{Branch}", localPath, defaultBranch);
                 }
 
                 // Get new HEAD.

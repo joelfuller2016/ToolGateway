@@ -36,6 +36,13 @@ public interface IPluginManager
     T? GetPlugin<T>() where T : class;
 
     /// <summary>
+    /// Gets the configuration object for a plugin by name.
+    /// </summary>
+    /// <param name="name">The unique plugin name.</param>
+    /// <returns>The config object, or <c>null</c> if not found.</returns>
+    IPluginConfig? GetPluginConfig(string name);
+
+    /// <summary>
     /// Initializes all registered and enabled plugins in dependency order.
     /// </summary>
     /// <param name="ct">Cancellation token to abort initialization.</param>

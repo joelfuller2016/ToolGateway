@@ -41,12 +41,12 @@ public sealed class DeliberateSmokeTest : IPluginTest<AiCounselPlugin>
                     sw.Elapsed, null);
             }
 
-            // Run a minimal deliberation
+            // Run a minimal deliberation with two valid adapters
             var result = await _service.DeliberateAsync(
                 question: "Should log levels default to INFO or DEBUG in production? Answer in one sentence.",
                 mode: "quick",
                 rounds: 1,
-                participants: [("zerorouter", "auto")],
+                participants: null,  // Use defaults (claude + gemini)
                 ct: ct);
 
             sw.Stop();

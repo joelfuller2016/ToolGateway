@@ -31,6 +31,18 @@ public interface IPlugin
     /// </summary>
     /// <returns>An ordered, read-only list of plugin instructions.</returns>
     IReadOnlyList<PluginInstruction> GetInstructions();
+
+    /// <summary>
+    /// Gets the URL to the plugin's web dashboard/UI, or null if no UI is available.
+    /// Computed dynamically from the plugin's running state and configuration.
+    /// </summary>
+    string? DashboardUrl => null;
+
+    /// <summary>
+    /// Whether the plugin's UI is currently reachable.
+    /// Used to show/hide the Open UI button and indicate health status.
+    /// </summary>
+    bool IsDashboardReachable => false;
 }
 
 /// <summary>

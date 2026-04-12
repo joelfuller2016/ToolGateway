@@ -9,11 +9,21 @@ namespace ToolGateway.Host.Services;
 /// <summary>
 /// Runs plugin tests and streams results via <see cref="IAsyncEnumerable{T}"/>.
 /// Each test executes in isolation -- one failure does not stop the rest.
+/// Tests that exceed <see cref="DefaultTestTimeout"/> are cancelled automatically.
 /// </summary>
 public sealed class TestRunnerService : ITestRunnerService
 {
     private readonly TestDiscoveryService _discovery;
     private readonly ILogger<TestRunnerService> _logger;
+
+    /// <summary>
+    /// Maximum time a single test may run before being cancelled.
+    /// Prevents one hanging test from blocking the entire suite.
+    /// Integration and E2E tests get longer timeouts since they involve external services.
+    /// </summary>
+    private static readonly TimeSpan DefaultTestTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan IntegrationTestTimeout = TimeSpan.FromSeconds(120);
+    private static readonly TimeSpan EndToEndTestTimeout = TimeSpan.FromSeconds(180);
 
     public TestRunnerService(TestDiscoveryService discovery, ILogger<TestRunnerService> logger)
     {
@@ -93,17 +103,45 @@ public sealed class TestRunnerService : ITestRunnerService
         var category = testInstance.Category;
         var sw = Stopwatch.StartNew();
 
+        // Pick timeout based on test category — integration/E2E tests get more time.
+        var timeout = category switch
+        {
+            TestCategory.Integration => IntegrationTestTimeout,
+            TestCategory.EndToEnd => EndToEndTestTimeout,
+            _ => DefaultTestTimeout
+        };
+
+        // Create a linked token that cancels on EITHER caller cancellation OR per-test timeout.
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(timeout);
+
         try
         {
-            _logger.LogDebug("Running test {PluginName}/{TestName}", pluginName, testName);
+            _logger.LogDebug("Running test {PluginName}/{TestName} (timeout: {Timeout}s, category: {Category})",
+                pluginName, testName, timeout.TotalSeconds, category);
 
-            var result = await testInstance.RunAsync(ct);
+            var result = await testInstance.RunAsync(timeoutCts.Token);
             sw.Stop();
 
             _logger.LogDebug("Test {PluginName}/{TestName} completed: {Passed} in {Duration}ms",
                 pluginName, testName, result.Passed, sw.ElapsedMilliseconds);
 
             return result;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && timeoutCts.IsCancellationRequested)
+        {
+            // Per-test timeout — not a caller cancellation.
+            sw.Stop();
+            _logger.LogWarning("Test {PluginName}/{TestName} timed out after {Timeout}s",
+                pluginName, testName, timeout.TotalSeconds);
+            return new TestResult(
+                Passed: false,
+                TestName: testName,
+                PluginName: pluginName,
+                Category: category,
+                Message: $"Test timed out after {timeout.TotalSeconds}s.",
+                Duration: sw.Elapsed,
+                ErrorDetail: $"Exceeded {timeout.TotalSeconds}s timeout ({category} category). The test may depend on an unavailable service.");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

@@ -1,0 +1,439 @@
+@page "/self-improver/skills"
+@rendermode InteractiveServer
+@using ToolGateway.Host.Services
+@inject IHttpClientFactory HttpClientFactory
+@inject NavigationManager Nav
+
+<PageTitle>ToolGateway - Self-Improver Skills</PageTitle>
+
+<div class="page-header">
+    <h1>Skills Library</h1>
+    <div style="display: flex; align-items: center; gap: 0.75rem;">
+        <a href="/self-improver" style="font-size: 0.85rem; color: var(--tg-success); text-decoration: none;">
+            Back to Chat
+        </a>
+        <button class="tg-btn success" @onclick="ShowNewSkillForm">New Skill</button>
+    </div>
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error" style="margin-bottom: 1rem;">@_error</div>
+}
+@if (_success is not null)
+{
+    <div class="tg-alert success" style="margin-bottom: 1rem;">@_success</div>
+}
+
+<!-- Search Bar -->
+<div style="display: flex; gap: 0.75rem; margin-bottom: 1.25rem; align-items: center;">
+    <div style="flex: 1; position: relative;">
+        <input type="text" class="form-input" @bind="_searchQuery" @bind:event="oninput"
+               @bind:after="ApplyFilter" placeholder="Search skills by name, app, or task type..." />
+    </div>
+    <button class="tg-btn sm" @onclick="LoadSkillsAsync" disabled="@_loading">
+        @if (_loading) { <span class="tg-spinner"></span> } Refresh
+    </button>
+    <span class="text-dim" style="font-size: 0.82rem;">@_filteredSkills.Count skill(s)</span>
+</div>
+
+<!-- New Skill Form -->
+@if (_showNewSkillForm)
+{
+    <div class="tg-card" style="margin-bottom: 1.5rem; border-color: var(--tg-success);">
+        <h3 style="font-size: 1rem; margin-bottom: 1rem;">@(_editingSkillId is not null ? "Edit" : "Create") Skill</h3>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem;">
+            <div>
+                <label class="form-label">Name</label>
+                <input type="text" class="form-input" @bind="_newSkill.SkillName" placeholder="Skill name" />
+            </div>
+            <div>
+                <label class="form-label">App</label>
+                <input type="text" class="form-input" @bind="_newSkill.AppName" placeholder="Application name" />
+            </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem;">
+            <div>
+                <label class="form-label">Task Type</label>
+                <input type="text" class="form-input" @bind="_newSkill.TaskType" placeholder="e.g. summarize, translate, analyze" />
+            </div>
+            <div>
+                <label class="form-label">Description</label>
+                <input type="text" class="form-input" @bind="_newSkill.Description" placeholder="Brief description" />
+            </div>
+        </div>
+
+        <div style="margin-bottom: 0.75rem;">
+            <label class="form-label">Prompt Template</label>
+            <textarea class="form-input" rows="5" @bind="_newSkill.PromptTemplate"
+                      placeholder="Enter the prompt template with {{placeholders}}..."
+                      style="font-family: 'Cascadia Code', monospace; font-size: 0.82rem;"></textarea>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem;">
+            <div>
+                <label class="form-label">Example Input</label>
+                <textarea class="form-input" rows="3" @bind="_newSkill.ExampleInput"
+                          placeholder="Sample input..." style="font-family: 'Cascadia Code', monospace; font-size: 0.82rem;"></textarea>
+            </div>
+            <div>
+                <label class="form-label">Example Output</label>
+                <textarea class="form-input" rows="3" @bind="_newSkill.ExampleOutput"
+                          placeholder="Expected output..." style="font-family: 'Cascadia Code', monospace; font-size: 0.82rem;"></textarea>
+            </div>
+        </div>
+
+        <div style="display: flex; gap: 0.5rem;">
+            <button class="tg-btn success" @onclick="SaveSkillAsync" disabled="@_submitting">
+                @if (_submitting) { <span class="tg-spinner"></span> }
+                @(_editingSkillId is not null ? "Update" : "Create")
+            </button>
+            <button class="tg-btn" @onclick="CancelNewSkill">Cancel</button>
+        </div>
+    </div>
+}
+
+<!-- Skills Grid -->
+@if (_loading)
+{
+    <div class="tg-card">
+        <span class="tg-spinner"></span> Loading skills...
+    </div>
+}
+else if (_filteredSkills.Count == 0)
+{
+    <div class="tg-card text-dim">
+        @if (string.IsNullOrEmpty(_searchQuery))
+        {
+            <span>No skills found. Create one to get started.</span>
+        }
+        else
+        {
+            <span>No skills match "@_searchQuery".</span>
+        }
+    </div>
+}
+else
+{
+    <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 1rem;">
+        @foreach (var skill in _filteredSkills)
+        {
+            var isExpanded = _expandedSkillId == skill.Id.ToString();
+
+            <div class="tg-card" style="@(isExpanded ? "grid-column: 1 / -1;" : "")">
+                <!-- Skill Card Header -->
+                <div style="display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 0.5rem; cursor: pointer;"
+                     @onclick="() => ToggleExpand(skill.Id)">
+                    <div>
+                        <h3 style="font-size: 1rem; margin: 0 0 4px 0;">@skill.SkillName</h3>
+                        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                            @if (!string.IsNullOrEmpty(skill.AppName))
+                            {
+                                <span class="tg-tag">@skill.AppName</span>
+                            }
+                            @if (!string.IsNullOrEmpty(skill.TaskType))
+                            {
+                                <span class="tg-tag">@skill.TaskType</span>
+                            }
+                        </div>
+                    </div>
+                    <span style="color: var(--tg-text-dim); font-size: 0.85rem; transform: @(isExpanded ? "rotate(180deg)" : "rotate(0)"); transition: transform 0.2s;">
+                        V
+                    </span>
+                </div>
+
+                @if (!string.IsNullOrEmpty(skill.Description))
+                {
+                    <p style="font-size: 0.82rem; color: var(--tg-text-dim); margin: 0 0 0.5rem 0;">@skill.Description</p>
+                }
+
+                <!-- Stats Row -->
+                <div style="display: flex; align-items: center; gap: 1rem; font-size: 0.78rem; color: var(--tg-text-dim);">
+                    @if (skill.SuccessCount + skill.FailCount > 0)
+                    {
+                        var total = skill.SuccessCount + skill.FailCount;
+                        var rate = total > 0 ? (double)skill.SuccessCount / total * 100 : 0;
+                        <span>
+                            <span style="color: var(--tg-success);">@skill.SuccessCount</span>
+                            /
+                            <span style="color: var(--tg-error);">@skill.FailCount</span>
+                            <span style="margin-left: 4px;">(@rate.ToString("F0")%)</span>
+                        </span>
+                    }
+                    else
+                    {
+                        <span>No usage data</span>
+                    }
+                    @if (skill.LastUsed.HasValue)
+                    {
+                        <span>Last: @skill.LastUsed.Value.ToString("yyyy-MM-dd HH:mm")</span>
+                    }
+                </div>
+
+                <!-- Expanded Content -->
+                @if (isExpanded)
+                {
+                    <div style="border-top: 1px solid var(--tg-border); padding-top: 0.75rem; margin-top: 0.75rem;">
+                        @if (!string.IsNullOrEmpty(skill.PromptTemplate))
+                        {
+                            <div style="margin-bottom: 0.75rem;">
+                                <label class="form-label">Prompt Template</label>
+                                <div style="background: var(--tg-bg); border: 1px solid var(--tg-border); border-radius: 6px; padding: 10px; font-size: 0.82rem; font-family: 'Cascadia Code', monospace; white-space: pre-wrap; max-height: 200px; overflow-y: auto;">@skill.PromptTemplate</div>
+                            </div>
+                        }
+
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem;">
+                            <div>
+                                <label class="form-label">Example Input</label>
+                                <div style="background: var(--tg-bg); border: 1px solid var(--tg-border); border-radius: 6px; padding: 10px; font-size: 0.82rem; font-family: 'Cascadia Code', monospace; white-space: pre-wrap; max-height: 150px; overflow-y: auto;">@(skill.ExampleInput ?? "(none)")</div>
+                            </div>
+                            <div>
+                                <label class="form-label">Example Output</label>
+                                <div style="background: var(--tg-bg); border: 1px solid var(--tg-border); border-radius: 6px; padding: 10px; font-size: 0.82rem; font-family: 'Cascadia Code', monospace; white-space: pre-wrap; max-height: 150px; overflow-y: auto;">@(skill.ExampleOutput ?? "(none)")</div>
+                            </div>
+                        </div>
+
+                        <div style="font-size: 0.78rem; color: var(--tg-text-dim); margin-bottom: 0.75rem;">
+                            Created: @skill.CreatedAt.ToString("yyyy-MM-dd HH:mm")
+                            @if (skill.LastUsed.HasValue)
+                            {
+                                <span> | Last Used: @skill.LastUsed.Value.ToString("yyyy-MM-dd HH:mm")</span>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+}
+
+@code {
+    private List<SkillEntry> _skills = new();
+    private List<SkillEntry> _filteredSkills = new();
+    private bool _loading = true;
+    private bool _submitting;
+    private string? _error;
+    private string? _success;
+    private string _searchQuery = "";
+
+    // Expand
+    private string? _expandedSkillId;
+
+    // New/edit skill form
+    private bool _showNewSkillForm;
+    private string? _editingSkillId;
+    private SkillEntry _newSkill = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadSkillsAsync();
+    }
+
+    private async Task LoadSkillsAsync()
+    {
+        _loading = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            var baseUri = Nav.BaseUri.TrimEnd('/');
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(30);
+
+            var response = await client.GetAsync($"{baseUri}/api/self-improver/skills");
+
+            if (response.IsSuccessStatusCode)
+            {
+                _skills = await response.Content.ReadFromJsonAsync<List<SkillEntry>>() ?? new();
+            }
+            else
+            {
+                _error = $"Failed to load skills: HTTP {(int)response.StatusCode}";
+                _skills = new();
+            }
+
+            ApplyFilter();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load skills: {ex.Message}";
+            _skills = new();
+            _filteredSkills = new();
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+
+    private void ApplyFilter()
+    {
+        if (string.IsNullOrWhiteSpace(_searchQuery))
+        {
+            _filteredSkills = _skills.OrderBy(s => s.SkillName).ToList();
+        }
+        else
+        {
+            var query = _searchQuery.Trim().ToLowerInvariant();
+            _filteredSkills = _skills
+                .Where(s =>
+                    (s.SkillName?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                    (s.AppName?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                    (s.TaskType?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                    (s.Description?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false))
+                .OrderBy(s => s.SkillName)
+                .ToList();
+        }
+    }
+
+    private void ShowNewSkillForm()
+    {
+        _newSkill = new SkillEntry();
+        _editingSkillId = null;
+        _showNewSkillForm = true;
+        ClearMessages();
+    }
+
+    private void EditSkill(SkillEntry skill)
+    {
+        _newSkill = new SkillEntry
+        {
+            SkillName = skill.SkillName,
+            AppName = skill.AppName,
+            TaskType = skill.TaskType,
+            Description = skill.Description,
+            PromptTemplate = skill.PromptTemplate,
+            ExampleInput = skill.ExampleInput,
+            ExampleOutput = skill.ExampleOutput
+        };
+        _editingSkillId = skill.Id.ToString();
+        _showNewSkillForm = true;
+        ClearMessages();
+    }
+
+    private void CancelNewSkill()
+    {
+        _showNewSkillForm = false;
+        _editingSkillId = null;
+        ClearMessages();
+    }
+
+    private async Task SaveSkillAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_newSkill.SkillName))
+        {
+            _error = "Skill name is required.";
+            return;
+        }
+
+        _submitting = true;
+        ClearMessages();
+        StateHasChanged();
+
+        try
+        {
+            var createRequest = new
+            {
+                SkillName = _newSkill.SkillName,
+                AppName = _newSkill.AppName,
+                TaskType = _newSkill.TaskType,
+                Description = _newSkill.Description,
+                PromptTemplate = _newSkill.PromptTemplate ?? "",
+                ExampleInput = _newSkill.ExampleInput,
+                ExampleOutput = _newSkill.ExampleOutput
+            };
+
+            var baseUri = Nav.BaseUri.TrimEnd('/');
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(15);
+
+            var response = await client.PostAsJsonAsync($"{baseUri}/api/self-improver/skills", createRequest);
+
+            if (response.IsSuccessStatusCode)
+            {
+                _success = $"Skill '{_newSkill.SkillName}' created.";
+                _showNewSkillForm = false;
+                await LoadSkillsAsync();
+            }
+            else
+            {
+                var body = await response.Content.ReadAsStringAsync();
+                _error = $"Failed to save skill: HTTP {(int)response.StatusCode} - {body}";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to save skill: {ex.Message}";
+        }
+        finally
+        {
+            _submitting = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task DeleteSkillAsync(string? skillId)
+    {
+        if (string.IsNullOrEmpty(skillId)) return;
+
+        ClearMessages();
+
+        try
+        {
+            var baseUri = Nav.BaseUri.TrimEnd('/');
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(15);
+
+            var response = await client.DeleteAsync($"{baseUri}/api/self-improver/skills/{skillId}");
+
+            if (response.IsSuccessStatusCode)
+            {
+                _success = "Skill deleted.";
+                _expandedSkillId = null;
+                await LoadSkillsAsync();
+            }
+            else
+            {
+                _error = $"Failed to delete skill: HTTP {(int)response.StatusCode}";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to delete skill: {ex.Message}";
+        }
+
+        StateHasChanged();
+    }
+
+    private void ToggleExpand(int id)
+    {
+        _expandedSkillId = _expandedSkillId == id.ToString() ? null : id.ToString();
+    }
+
+    private void ClearMessages()
+    {
+        _error = null;
+        _success = null;
+    }
+
+    // DTO matching SkillDto from API
+    private sealed class SkillEntry
+    {
+        public int Id { get; set; }
+        public string SkillName { get; set; } = "";
+        public string? AppName { get; set; }
+        public string? TaskType { get; set; }
+        public string? Description { get; set; }
+        public string? PromptTemplate { get; set; }
+        public string? ExampleInput { get; set; }
+        public string? ExampleOutput { get; set; }
+        public int SuccessCount { get; set; }
+        public int FailCount { get; set; }
+        public DateTime? LastUsed { get; set; }
+        public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    }
+}

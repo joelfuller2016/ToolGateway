@@ -1,0 +1,487 @@
+@page "/self-improver/plans"
+@rendermode InteractiveServer
+@using ToolGateway.Host.Services
+@inject IHttpClientFactory HttpClientFactory
+@inject NavigationManager Nav
+
+<PageTitle>ToolGateway - Self-Improver Plans</PageTitle>
+
+<div class="page-header">
+    <h1>Improvement Plans</h1>
+    <div style="display: flex; align-items: center; gap: 0.75rem;">
+        <a href="/self-improver" style="font-size: 0.85rem; color: var(--tg-success); text-decoration: none;">
+            Back to Chat
+        </a>
+        <button class="tg-btn success" @onclick="ShowNewPlanForm">New Plan</button>
+    </div>
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error" style="margin-bottom: 1rem;">@_error</div>
+}
+@if (_success is not null)
+{
+    <div class="tg-alert success" style="margin-bottom: 1rem;">@_success</div>
+}
+
+<!-- Stats Cards -->
+@if (!_loading)
+{
+    <div class="tg-stat-grid" style="margin-bottom: 1.5rem;">
+        <div class="tg-stat">
+            <div class="stat-value" style="color: var(--tg-text);">@_plans.Count</div>
+            <div class="stat-label">Total Plans</div>
+        </div>
+        <div class="tg-stat">
+            <div class="stat-value" style="color: var(--tg-success);">@_plans.Count(p => p.Status is "active" or "in_progress")</div>
+            <div class="stat-label">Active</div>
+        </div>
+        <div class="tg-stat">
+            <div class="stat-value" style="color: var(--tg-text-dim);">@_plans.Count(p => p.Status == "completed")</div>
+            <div class="stat-label">Completed</div>
+        </div>
+        <div class="tg-stat">
+            <div class="stat-value" style="color: var(--tg-error);">@_plans.Count(p => p.Priority == "high" || p.Priority == "critical")</div>
+            <div class="stat-label">High Priority</div>
+        </div>
+    </div>
+}
+
+<!-- New Plan Form -->
+@if (_showNewPlanForm)
+{
+    <div class="tg-card" style="margin-bottom: 1.5rem; border-color: var(--tg-success);">
+        <h3 style="font-size: 1rem; margin-bottom: 1rem;">Create Improvement Plan</h3>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem;">
+            <div>
+                <label class="form-label">Title</label>
+                <input type="text" class="form-input" @bind="_newPlan.Title" placeholder="Plan title" />
+            </div>
+            <div>
+                <label class="form-label">Category</label>
+                <input type="text" class="form-input" @bind="_newPlan.Category" placeholder="e.g. performance, accuracy, ux" />
+            </div>
+        </div>
+
+        <div style="margin-bottom: 0.75rem;">
+            <label class="form-label">Description</label>
+            <textarea class="form-input" rows="3" @bind="_newPlan.Description" placeholder="Describe what this plan aims to improve..."></textarea>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem;">
+            <div>
+                <label class="form-label">Priority</label>
+                <select class="form-input" @bind="_newPlan.Priority">
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                    <option value="critical">Critical</option>
+                </select>
+            </div>
+            <div>
+                <label class="form-label">Impact</label>
+                <input type="text" class="form-input" @bind="_newPlan.Impact" placeholder="Expected impact description" />
+            </div>
+        </div>
+
+        <div style="margin-bottom: 0.75rem;">
+            <label class="form-label">Source Analysis</label>
+            <textarea class="form-input" rows="2" @bind="_newPlan.SourceAnalysis" placeholder="What analysis led to this plan..."></textarea>
+        </div>
+
+        <div style="margin-bottom: 0.75rem;">
+            <label class="form-label">Suggested Actions (one per line)</label>
+            <textarea class="form-input" rows="3" @bind="_newPlanActionsText" placeholder="Action 1&#10;Action 2&#10;Action 3"></textarea>
+        </div>
+
+        <div style="display: flex; gap: 0.5rem;">
+            <button class="tg-btn success" @onclick="CreatePlanAsync" disabled="@_submitting">
+                @if (_submitting) { <span class="tg-spinner"></span> }
+                Create
+            </button>
+            <button class="tg-btn" @onclick="CancelNewPlan">Cancel</button>
+        </div>
+    </div>
+}
+
+<!-- Filters -->
+<div style="display: flex; gap: 0.75rem; margin-bottom: 1rem; align-items: center;">
+    <select class="form-input" style="width: auto;" @bind="_filterStatus" @bind:after="LoadPlansAsync">
+        <option value="">All Statuses</option>
+        <option value="pending">Pending</option>
+        <option value="approved">Approved</option>
+        <option value="active">Active</option>
+        <option value="in_progress">In Progress</option>
+        <option value="completed">Completed</option>
+        <option value="rejected">Rejected</option>
+    </select>
+    <select class="form-input" style="width: auto;" @bind="_filterPriority" @bind:after="LoadPlansAsync">
+        <option value="">All Priorities</option>
+        <option value="low">Low</option>
+        <option value="medium">Medium</option>
+        <option value="high">High</option>
+        <option value="critical">Critical</option>
+    </select>
+    <button class="tg-btn sm" @onclick="LoadPlansAsync" disabled="@_loading">
+        @if (_loading) { <span class="tg-spinner"></span> } Refresh
+    </button>
+</div>
+
+<!-- Plans Grid -->
+@if (_loading)
+{
+    <div class="tg-card">
+        <span class="tg-spinner"></span> Loading plans...
+    </div>
+}
+else if (_filteredPlans.Count == 0)
+{
+    <div class="tg-card text-dim">No improvement plans found.</div>
+}
+else
+{
+    @foreach (var plan in _filteredPlans)
+    {
+        var isExpanded = _expandedPlanId == plan.Id.ToString();
+
+        <div class="tg-card" style="margin-bottom: 1rem;">
+            <!-- Plan Header -->
+            <div style="display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 0.5rem; cursor: pointer;"
+                 @onclick="() => ToggleExpand(plan.Id)">
+                <div style="flex: 1;">
+                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
+                        <h3 style="font-size: 1rem; margin: 0;">@plan.Title</h3>
+                        <span class="tg-tag" style="@CategoryColor(plan.Category)">@(plan.Category ?? "general")</span>
+                        <span class="tg-tag" style="@PriorityColor(plan.Priority)">@(plan.Priority ?? "medium")</span>
+                        <span class="status-badge @StatusClass(plan.Status)">
+                            <span class="status-dot @StatusClass(plan.Status)"></span>
+                            @FormatStatus(plan.Status)
+                        </span>
+                    </div>
+                    <p style="font-size: 0.85rem; color: var(--tg-text-dim); margin: 0;">
+                        @plan.Description
+                    </p>
+                </div>
+                <span style="color: var(--tg-text-dim); font-size: 0.85rem; transform: @(isExpanded ? "rotate(180deg)" : "rotate(0)"); transition: transform 0.2s;">
+                    V
+                </span>
+            </div>
+
+            <!-- Expanded Content -->
+            @if (isExpanded)
+            {
+                <div style="border-top: 1px solid var(--tg-border); padding-top: 0.75rem; margin-top: 0.5rem;">
+                    @if (!string.IsNullOrEmpty(plan.SourceAnalysis))
+                    {
+                        <div style="margin-bottom: 0.75rem;">
+                            <label class="form-label">Source Analysis</label>
+                            <div style="font-size: 0.85rem; color: var(--tg-text-dim); white-space: pre-wrap;">@plan.SourceAnalysis</div>
+                        </div>
+                    }
+
+                    @{ var actions = plan.GetSuggestedActions(); }
+                    @if (actions.Count > 0)
+                    {
+                        <div style="margin-bottom: 0.75rem;">
+                            <label class="form-label">Suggested Actions</label>
+                            <ul style="margin: 0.25rem 0 0 1.25rem; font-size: 0.85rem;">
+                                @foreach (var action in actions)
+                                {
+                                    <li style="margin-bottom: 0.25rem;">@action</li>
+                                }
+                            </ul>
+                        </div>
+                    }
+
+                    @if (!string.IsNullOrEmpty(plan.Impact))
+                    {
+                        <div style="margin-bottom: 0.75rem;">
+                            <label class="form-label">Expected Impact</label>
+                            <div style="font-size: 0.85rem; color: var(--tg-text-dim);">@plan.Impact</div>
+                        </div>
+                    }
+
+                    <div style="font-size: 0.78rem; color: var(--tg-text-dim); margin-bottom: 0.75rem;">
+                        Created: @plan.CreatedAt.ToString("yyyy-MM-dd HH:mm")
+                        <span> | Updated: @plan.UpdatedAt.ToString("yyyy-MM-dd HH:mm")</span>
+                        @if (plan.CompletedAt.HasValue)
+                        {
+                            <span> | Completed: @plan.CompletedAt.Value.ToString("yyyy-MM-dd HH:mm")</span>
+                        }
+                    </div>
+
+                    <!-- Status change actions -->
+                    <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+                        @if (plan.Status is "proposed")
+                        {
+                            <button class="tg-btn sm success" @onclick="@(() => UpdateStatusAsync(plan.Id, @"approved"))" @onclick:stopPropagation>Approve</button>
+                            <button class="tg-btn sm danger" @onclick="@(() => UpdateStatusAsync(plan.Id, @"rejected"))" @onclick:stopPropagation>Reject</button>
+                        }
+                        @if (plan.Status is "approved")
+                        {
+                            <button class="tg-btn sm success" @onclick="@(() => UpdateStatusAsync(plan.Id, @"in-progress"))" @onclick:stopPropagation>Start</button>
+                            <button class="tg-btn sm danger" @onclick="@(() => UpdateStatusAsync(plan.Id, @"rejected"))" @onclick:stopPropagation>Reject</button>
+                        }
+                        @if (plan.Status is "in-progress")
+                        {
+                            <button class="tg-btn sm success" @onclick="@(() => UpdateStatusAsync(plan.Id, @"completed"))" @onclick:stopPropagation>Complete</button>
+                        }
+                        @if (plan.Status is "completed" or "rejected")
+                        {
+                            <button class="tg-btn sm" @onclick="@(() => UpdateStatusAsync(plan.Id, @"proposed"))" @onclick:stopPropagation>Reopen</button>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    }
+}
+
+@code {
+    private List<PlanEntry> _plans = new();
+    private bool _loading = true;
+    private bool _submitting;
+    private string? _error;
+    private string? _success;
+
+    // Filters
+    private string _filterStatus = "";
+    private string _filterPriority = "";
+
+    // Expand
+    private string? _expandedPlanId;
+
+    // New plan form
+    private bool _showNewPlanForm;
+    private PlanEntry _newPlan = new();
+    private string _newPlanActionsText = "";
+
+    private List<PlanEntry> _filteredPlans => _plans
+        .Where(p => string.IsNullOrEmpty(_filterStatus) || p.Status == _filterStatus)
+        .Where(p => string.IsNullOrEmpty(_filterPriority) || p.Priority == _filterPriority)
+        .OrderByDescending(p => p.CreatedAt)
+        .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadPlansAsync();
+    }
+
+    private async Task LoadPlansAsync()
+    {
+        _loading = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            var baseUri = Nav.BaseUri.TrimEnd('/');
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(30);
+
+            var queryParams = new List<string>();
+            if (!string.IsNullOrWhiteSpace(_filterStatus))
+                queryParams.Add($"status={Uri.EscapeDataString(_filterStatus)}");
+            if (!string.IsNullOrWhiteSpace(_filterPriority))
+                queryParams.Add($"priority={Uri.EscapeDataString(_filterPriority)}");
+
+            var query = queryParams.Count > 0 ? "?" + string.Join("&", queryParams) : "";
+            var response = await client.GetAsync($"{baseUri}/api/self-improver/plans{query}");
+
+            if (response.IsSuccessStatusCode)
+            {
+                _plans = await response.Content.ReadFromJsonAsync<List<PlanEntry>>() ?? new();
+            }
+            else
+            {
+                _error = $"Failed to load plans: HTTP {(int)response.StatusCode}";
+                _plans = new();
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load plans: {ex.Message}";
+            _plans = new();
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+
+    private void ShowNewPlanForm()
+    {
+        _newPlan = new PlanEntry { Priority = "medium", Status = "proposed" };
+        _newPlanActionsText = "";
+        _showNewPlanForm = true;
+        ClearMessages();
+    }
+
+    private void CancelNewPlan()
+    {
+        _showNewPlanForm = false;
+        ClearMessages();
+    }
+
+    private async Task CreatePlanAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_newPlan.Title))
+        {
+            _error = "Title is required.";
+            return;
+        }
+
+        _submitting = true;
+        ClearMessages();
+        StateHasChanged();
+
+        try
+        {
+            var suggestedActions = _newPlanActionsText
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(a => a.Trim())
+                .Where(a => !string.IsNullOrEmpty(a))
+                .ToList();
+
+            var createRequest = new
+            {
+                Title = _newPlan.Title,
+                Description = _newPlan.Description,
+                Category = _newPlan.Category,
+                Priority = _newPlan.Priority,
+                SuggestedActions = suggestedActions
+            };
+
+            var baseUri = Nav.BaseUri.TrimEnd('/');
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(30);
+
+            var response = await client.PostAsJsonAsync($"{baseUri}/api/self-improver/plans", createRequest);
+
+            if (response.IsSuccessStatusCode)
+            {
+                _success = $"Plan '{_newPlan.Title}' created.";
+                _showNewPlanForm = false;
+                await LoadPlansAsync();
+            }
+            else
+            {
+                var body = await response.Content.ReadAsStringAsync();
+                _error = $"Failed to create plan: HTTP {(int)response.StatusCode} - {body}";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to create plan: {ex.Message}";
+        }
+        finally
+        {
+            _submitting = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task UpdateStatusAsync(int planId, string newStatus)
+    {
+        if (planId <= 0) return;
+
+        ClearMessages();
+
+        try
+        {
+            var baseUri = Nav.BaseUri.TrimEnd('/');
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(15);
+
+            var payload = new { status = newStatus };
+            var response = await client.PutAsJsonAsync($"{baseUri}/api/self-improver/plans/{planId}", payload);
+
+            if (response.IsSuccessStatusCode)
+            {
+                _success = $"Plan status updated to '{newStatus}'.";
+                await LoadPlansAsync();
+            }
+            else
+            {
+                _error = $"Failed to update plan: HTTP {(int)response.StatusCode}";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to update plan: {ex.Message}";
+        }
+
+        StateHasChanged();
+    }
+
+    private void ToggleExpand(int id)
+    {
+        _expandedPlanId = _expandedPlanId == id.ToString() ? null : id.ToString();
+    }
+
+    private void ClearMessages()
+    {
+        _error = null;
+        _success = null;
+    }
+
+    private static string StatusClass(string? status) => status switch
+    {
+        "in-progress" => "ready",
+        "completed" => "disabled",
+        "approved" => "initializing",
+        "rejected" => "error",
+        "proposed" => "initializing",
+        _ => "initializing"
+    };
+
+    private static string FormatStatus(string? status) => status switch
+    {
+        "in-progress" => "In Progress",
+        _ => System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(status ?? "proposed")
+    };
+
+    private static string PriorityColor(string? priority) => priority switch
+    {
+        "critical" => "background: rgba(231,76,60,0.2); color: var(--tg-error); border-color: var(--tg-error);",
+        "high" => "background: rgba(255,193,7,0.15); color: var(--tg-warning); border-color: var(--tg-warning);",
+        "medium" => "",
+        "low" => "opacity: 0.7;",
+        _ => ""
+    };
+
+    private static string CategoryColor(string? category) => category switch
+    {
+        "performance" => "background: rgba(78,204,163,0.15); color: var(--tg-success); border-color: var(--tg-success);",
+        "accuracy" => "background: rgba(15,52,96,0.3); color: #6ea8fe; border-color: #6ea8fe;",
+        "ux" => "background: rgba(255,193,7,0.15); color: var(--tg-warning); border-color: var(--tg-warning);",
+        _ => ""
+    };
+
+    // DTO matching ImprovementPlanDto from API
+    private sealed class PlanEntry
+    {
+        public int Id { get; set; }
+        public string Title { get; set; } = "";
+        public string? Description { get; set; }
+        public string? Category { get; set; }
+        public string? Priority { get; set; } = "medium";
+        public string? Status { get; set; } = "proposed";
+        public string? SourceAnalysis { get; set; }
+        public string? SuggestedActionsJson { get; set; }
+        public string? Impact { get; set; }
+        public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+        public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+        public DateTime? CompletedAt { get; set; }
+
+        public List<string> GetSuggestedActions()
+        {
+            if (string.IsNullOrWhiteSpace(SuggestedActionsJson)) return new();
+            try { return System.Text.Json.JsonSerializer.Deserialize<List<string>>(SuggestedActionsJson) ?? new(); }
+            catch { return new(); }
+        }
+    }
+}

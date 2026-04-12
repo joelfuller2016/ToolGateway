@@ -1,0 +1,307 @@
+@page "/self-improver/settings"
+@rendermode InteractiveServer
+@using ToolGateway.Host.Data
+@using ToolGateway.Host.Services
+@inject SettingsService SettingsService
+@inject IHttpClientFactory HttpClientFactory
+
+<PageTitle>ToolGateway - Self-Improver Settings</PageTitle>
+
+<div class="page-header">
+    <h1>Self-Improver Settings</h1>
+    <a href="/self-improver" style="font-size: 0.85rem; color: var(--tg-success); text-decoration: none;">
+        Back to Chat
+    </a>
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error" style="margin-bottom: 1rem;">@_error</div>
+}
+
+@if (_success is not null)
+{
+    <div class="tg-alert success" style="margin-bottom: 1rem;">@_success</div>
+}
+
+@if (_loading)
+{
+    <div class="tg-card">
+        <span class="tg-spinner"></span> Loading settings...
+    </div>
+}
+else
+{
+    <!-- Connection Status Card -->
+    <div class="tg-card" style="margin-bottom: 1.5rem;">
+        <div style="display: flex; align-items: center; justify-content: space-between;">
+            <div style="display: flex; align-items: center; gap: 10px;">
+                <h3 style="font-size: 1rem; margin: 0;">ZeroRouter Connection</h3>
+                @if (_connectionChecking)
+                {
+                    <span class="tg-spinner"></span>
+                }
+                else
+                {
+                    <span class="status-badge @(_connectionOk ? "ready" : "error")">
+                        <span class="status-dot @(_connectionOk ? "ready" : "error")"></span>
+                        @(_connectionOk ? "Connected" : "Unreachable")
+                    </span>
+                }
+            </div>
+            <button class="tg-btn sm" @onclick="CheckConnectionAsync" disabled="@_connectionChecking">
+                Test Connection
+            </button>
+        </div>
+        @if (!string.IsNullOrEmpty(_connectionInfo))
+        {
+            <div style="font-size: 0.82rem; color: var(--tg-text-dim); margin-top: 0.5rem;">@_connectionInfo</div>
+        }
+    </div>
+
+    <!-- Settings Form -->
+    <div class="tg-card" style="margin-bottom: 1.5rem;">
+        <h3 style="font-size: 1rem; margin-bottom: 1rem;">Configuration</h3>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+            <!-- ZeroRouter URL -->
+            <div>
+                <label class="form-label">ZeroRouter URL</label>
+                <input type="text" class="form-input" @bind="_zeroRouterUrl" placeholder="http://localhost:5256" />
+                <div style="font-size: 0.75rem; color: var(--tg-text-dim); margin-top: 2px;">Base URL for the ZeroRouter API</div>
+            </div>
+
+            <!-- Default Model -->
+            <div>
+                <label class="form-label">Default Model</label>
+                <input type="text" class="form-input" @bind="_defaultModel" placeholder="auto" />
+                <div style="font-size: 0.75rem; color: var(--tg-text-dim); margin-top: 2px;">Default model for chat completions</div>
+            </div>
+
+            <!-- Max Refine Iterations -->
+            <div>
+                <label class="form-label">Max Refine Iterations</label>
+                <input type="number" class="form-input" @bind="_maxRefineIterations" min="1" max="10" />
+                <div style="font-size: 0.75rem; color: var(--tg-text-dim); margin-top: 2px;">Maximum number of refinement passes (1-10)</div>
+            </div>
+
+            <!-- Score Threshold -->
+            <div>
+                <label class="form-label">Score Threshold</label>
+                <input type="number" class="form-input" @bind="_scoreThreshold" min="0" max="100" />
+                <div style="font-size: 0.75rem; color: var(--tg-text-dim); margin-top: 2px;">Minimum quality score to accept output (0-100)</div>
+            </div>
+
+            <!-- Temperature -->
+            <div>
+                <label class="form-label">Temperature</label>
+                <input type="number" class="form-input" @bind="_temperature" min="0" max="2.0" step="0.1" />
+                <div style="font-size: 0.75rem; color: var(--tg-text-dim); margin-top: 2px;">Sampling temperature (0.0-2.0)</div>
+            </div>
+
+            <!-- Max Tokens -->
+            <div>
+                <label class="form-label">Max Tokens</label>
+                <input type="number" class="form-input" @bind="_maxTokens" min="100" max="32000" step="100" />
+                <div style="font-size: 0.75rem; color: var(--tg-text-dim); margin-top: 2px;">Maximum tokens per completion (100-32000)</div>
+            </div>
+
+            <!-- Enable Research -->
+            <div>
+                <label class="form-label">Features</label>
+                <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 4px;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <input type="checkbox" id="si-enable-research" @bind="_enableResearch"
+                               style="accent-color: var(--tg-success);" />
+                        <label for="si-enable-research" style="font-size: 0.85rem;">Enable Research</label>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <input type="checkbox" id="si-enable-memory" @bind="_enableMemory"
+                               style="accent-color: var(--tg-success);" />
+                        <label for="si-enable-memory" style="font-size: 0.85rem;">Enable Memory</label>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Timeout Seconds -->
+            <div>
+                <label class="form-label">Timeout (seconds)</label>
+                <input type="number" class="form-input" @bind="_timeoutSeconds" min="10" max="300" />
+                <div style="font-size: 0.75rem; color: var(--tg-text-dim); margin-top: 2px;">Request timeout in seconds (10-300)</div>
+            </div>
+
+            <!-- Log Retention Days -->
+            <div>
+                <label class="form-label">Log Retention (days)</label>
+                <input type="number" class="form-input" @bind="_logRetentionDays" min="1" max="365" />
+                <div style="font-size: 0.75rem; color: var(--tg-text-dim); margin-top: 2px;">Days to keep process logs (1-365)</div>
+            </div>
+
+            <!-- Research Cache TTL -->
+            <div>
+                <label class="form-label">Research Cache TTL (hours)</label>
+                <input type="number" class="form-input" @bind="_researchCacheTtlHours" min="1" max="168" />
+                <div style="font-size: 0.75rem; color: var(--tg-text-dim); margin-top: 2px;">Cache lifetime for research results (1-168 hours)</div>
+            </div>
+        </div>
+
+        <!-- Save button -->
+        <div style="margin-top: 1.5rem; display: flex; gap: 0.75rem;">
+            <button class="tg-btn success" @onclick="SaveSettingsAsync" disabled="@_saving">
+                @if (_saving)
+                {
+                    <span class="tg-spinner"></span>
+                    <span>Saving...</span>
+                }
+                else
+                {
+                    <span>Save Settings</span>
+                }
+            </button>
+            <button class="tg-btn" @onclick="LoadSettingsAsync">Reset</button>
+        </div>
+    </div>
+}
+
+@code {
+    private bool _loading = true;
+    private bool _saving;
+    private string? _error;
+    private string? _success;
+
+    // Connection status
+    private bool _connectionChecking;
+    private bool _connectionOk;
+    private string? _connectionInfo;
+
+    // Setting values
+    private string _zeroRouterUrl = "http://localhost:5256";
+    private string _defaultModel = "auto";
+    private int _maxRefineIterations = 3;
+    private int _scoreThreshold = 80;
+    private double _temperature = 0.7;
+    private int _maxTokens = 4096;
+    private bool _enableResearch = true;
+    private bool _enableMemory = true;
+    private int _logRetentionDays = 30;
+    private int _researchCacheTtlHours = 24;
+    private int _timeoutSeconds = 120;
+
+    private const string Category = "SelfImprover";
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadSettingsAsync();
+        _ = CheckConnectionAsync();
+    }
+
+    private async Task LoadSettingsAsync()
+    {
+        _loading = true;
+        _error = null;
+        _success = null;
+        StateHasChanged();
+
+        try
+        {
+            var settings = await SettingsService.GetCategoryAsDictAsync(Category);
+
+            _zeroRouterUrl = settings.GetValueOrDefault("SelfImprover:ZeroRouterUrl", "http://localhost:5256");
+            _defaultModel = settings.GetValueOrDefault("SelfImprover:DefaultModel", "auto");
+            _maxRefineIterations = int.TryParse(settings.GetValueOrDefault("SelfImprover:MaxRefineIterations", "3"), out var mri) ? mri : 3;
+            _scoreThreshold = int.TryParse(settings.GetValueOrDefault("SelfImprover:ScoreThreshold", "80"), out var st) ? st : 80;
+            _temperature = double.TryParse(settings.GetValueOrDefault("SelfImprover:Temperature", "0.7"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var temp) ? temp : 0.7;
+            _maxTokens = int.TryParse(settings.GetValueOrDefault("SelfImprover:MaxTokens", "4096"), out var mt) ? mt : 4096;
+            _enableResearch = settings.GetValueOrDefault("SelfImprover:EnableResearch", "true").Equals("true", StringComparison.OrdinalIgnoreCase);
+            _enableMemory = settings.GetValueOrDefault("SelfImprover:EnableMemory", "true").Equals("true", StringComparison.OrdinalIgnoreCase);
+            _logRetentionDays = int.TryParse(settings.GetValueOrDefault("SelfImprover:LogRetentionDays", "30"), out var lrd) ? lrd : 30;
+            _researchCacheTtlHours = int.TryParse(settings.GetValueOrDefault("SelfImprover:ResearchCacheTtlHours", "24"), out var rct) ? rct : 24;
+            _timeoutSeconds = int.TryParse(settings.GetValueOrDefault("SelfImprover:TimeoutSeconds", "120"), out var ts) ? ts : 120;
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load settings: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task SaveSettingsAsync()
+    {
+        _saving = true;
+        _error = null;
+        _success = null;
+        StateHasChanged();
+
+        try
+        {
+            // Validate ranges
+            _maxRefineIterations = Math.Clamp(_maxRefineIterations, 1, 10);
+            _scoreThreshold = Math.Clamp(_scoreThreshold, 0, 100);
+            _temperature = Math.Clamp(_temperature, 0.0, 2.0);
+            _maxTokens = Math.Clamp(_maxTokens, 100, 32000);
+            _logRetentionDays = Math.Clamp(_logRetentionDays, 1, 365);
+            _researchCacheTtlHours = Math.Clamp(_researchCacheTtlHours, 1, 168);
+            _timeoutSeconds = Math.Clamp(_timeoutSeconds, 10, 300);
+
+            await SettingsService.SetAsync("SelfImprover:ZeroRouterUrl", _zeroRouterUrl, "ZeroRouter API base URL", Category);
+            await SettingsService.SetAsync("SelfImprover:DefaultModel", _defaultModel, "Default model for completions", Category);
+            await SettingsService.SetAsync("SelfImprover:MaxRefineIterations", _maxRefineIterations.ToString(), "Maximum refinement iterations", Category);
+            await SettingsService.SetAsync("SelfImprover:ScoreThreshold", _scoreThreshold.ToString(), "Minimum quality score threshold", Category);
+            await SettingsService.SetAsync("SelfImprover:Temperature", _temperature.ToString(System.Globalization.CultureInfo.InvariantCulture), "Sampling temperature", Category);
+            await SettingsService.SetAsync("SelfImprover:MaxTokens", _maxTokens.ToString(), "Maximum tokens per completion", Category);
+            await SettingsService.SetAsync("SelfImprover:EnableResearch", _enableResearch.ToString().ToLowerInvariant(), "Enable research capabilities", Category);
+            await SettingsService.SetAsync("SelfImprover:EnableMemory", _enableMemory.ToString().ToLowerInvariant(), "Enable memory/learning", Category);
+            await SettingsService.SetAsync("SelfImprover:LogRetentionDays", _logRetentionDays.ToString(), "Days to retain process logs", Category);
+            await SettingsService.SetAsync("SelfImprover:ResearchCacheTtlHours", _researchCacheTtlHours.ToString(), "Research cache TTL in hours", Category);
+            await SettingsService.SetAsync("SelfImprover:TimeoutSeconds", _timeoutSeconds.ToString(), "Request timeout in seconds", Category);
+
+            _success = "Settings saved successfully.";
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to save settings: {ex.Message}";
+        }
+        finally
+        {
+            _saving = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task CheckConnectionAsync()
+    {
+        _connectionChecking = true;
+        _connectionInfo = null;
+        StateHasChanged();
+
+        try
+        {
+            var url = _zeroRouterUrl.TrimEnd('/');
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(5);
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var response = await client.GetAsync($"{url}/v1/models");
+            sw.Stop();
+
+            _connectionOk = response.IsSuccessStatusCode;
+            _connectionInfo = _connectionOk
+                ? $"Connected to {url} ({sw.ElapsedMilliseconds}ms)"
+                : $"HTTP {(int)response.StatusCode} from {url} ({sw.ElapsedMilliseconds}ms)";
+        }
+        catch (Exception ex)
+        {
+            _connectionOk = false;
+            _connectionInfo = $"Connection failed: {ex.Message}";
+        }
+        finally
+        {
+            _connectionChecking = false;
+            StateHasChanged();
+        }
+    }
+}

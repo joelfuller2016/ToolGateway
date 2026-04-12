@@ -86,4 +86,10 @@ public abstract class PluginBase<TConfig> : IPlugin<TConfig>
     /// </summary>
     /// <returns>An ordered, read-only list of plugin instructions.</returns>
     public virtual IReadOnlyList<PluginInstruction> GetInstructions() => [];
+
+    /// <inheritdoc />
+    public virtual string? DashboardUrl => Config.DashboardUrl;
+
+    /// <inheritdoc />
+    public virtual bool IsDashboardReachable => false;
 }

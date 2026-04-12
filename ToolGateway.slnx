@@ -12,5 +12,8 @@
     <Project Path="src/ToolGateway.Plugins.LinkedInEasyApply/ToolGateway.Plugins.LinkedInEasyApply.csproj" />
     <Project Path="src/ToolGateway.Plugins.AiCounsel/ToolGateway.Plugins.AiCounsel.csproj" />
     <Project Path="src/ToolGateway.Plugins.JobFunnel/ToolGateway.Plugins.JobFunnel.csproj" />
+    <Project Path="src/ToolGateway.Plugins.SelfImprover/ToolGateway.Plugins.SelfImprover.csproj" />
+    <Project Path="src/ToolGateway.Plugins.JobOps/ToolGateway.Plugins.JobOps.csproj" />
+    <Project Path="src/ToolGateway.Plugins.RxResume/ToolGateway.Plugins.RxResume.csproj" />
   </Folder>
 </Solution>

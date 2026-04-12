@@ -6,7 +6,21 @@
 <PageTitle>ToolGateway - Plugins</PageTitle>
 
 <div class="page-header">
-    <h1>Plugin Management</h1>
+    <h1 style="display: inline;">Plugin Management</h1>
+    <button class="tg-btn sm" style="margin-left: 1rem; vertical-align: middle;"
+            disabled="@_syncingAll"
+            @onclick="SyncAllReposAsync">
+        @if (_syncingAll)
+        {
+            <span class="tg-spinner"></span>
+            <span>Syncing @_syncProgress/@_syncTotal...</span>
+        }
+        else
+        {
+            <span>Sync All Repos</span>
+        }
+    </button>
+    <br />
     <span class="text-dim" style="font-size: 0.85rem;">@_plugins.Count plugin(s) registered</span>
 </div>
 
@@ -87,6 +101,29 @@ else
 
             <!-- Actions -->
             <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+                @{
+                    var pluginInstance = PluginManager.GetPlugin(plugin.Name);
+                    var dashboardUrl = pluginInstance?.DashboardUrl;
+                    var isReachable = pluginInstance?.IsDashboardReachable ?? false;
+                }
+                @if (!string.IsNullOrWhiteSpace(dashboardUrl))
+                {
+                    <a href="@dashboardUrl" target="_blank"
+                       class="tg-btn sm @(isReachable ? "success" : "")"
+                       style="text-decoration: none; @(isReachable ? "" : "opacity: 0.6;")"
+                       title="@(isReachable ? $"Open {plugin.DisplayName} at {dashboardUrl}" : $"{plugin.DisplayName} is not running — UI may not load")">
+                        @if (isReachable)
+                        {
+                            <span style="color: #4ade80;">&#9679;</span>
+                        }
+                        else
+                        {
+                            <span style="color: #f87171;">&#9679;</span>
+                        }
+                        <span>Open UI &#8599;</span>
+                    </a>
+                }
+
                 @if (plugin.RepositoryUrl is not null)
                 {
                     <button class="tg-btn sm"
@@ -148,6 +185,9 @@ else
     private string? _error;
     private HashSet<string> _updatingPlugins = new();
     private Dictionary<string, UpdateResult> _updateResults = new();
+    private bool _syncingAll;
+    private int _syncProgress;
+    private int _syncTotal;
 
     protected override async Task OnInitializedAsync()
     {
@@ -176,6 +216,19 @@ else
         }
     }
 
+    private (string LocalPath, string? PostInstall) ResolvePluginPaths(PluginMetadata plugin)
+    {
+        var config = PluginManager.GetPluginConfig(plugin.Name);
+        if (config is not null && !string.IsNullOrWhiteSpace(config.LocalPath))
+            return (config.LocalPath, config.PostInstallCommand);
+
+        // Fallback to generic path if config doesn't have one.
+        var fallback = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "ToolGateway", "plugins", plugin.Name);
+        return (fallback, null);
+    }
+
     private async Task UpdateFromGitAsync(PluginMetadata plugin)
     {
         if (plugin.RepositoryUrl is null) return;
@@ -186,13 +239,10 @@ else
 
         try
         {
-            // Use the plugin name as a subfolder under a common plugins directory.
-            var localPath = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "ToolGateway", "plugins", plugin.Name);
+            var (localPath, postInstall) = ResolvePluginPaths(plugin);
 
             var result = await GitUpdate.UpdatePluginRepoAsync(
-                plugin.RepositoryUrl, localPath, CancellationToken.None);
+                plugin.RepositoryUrl, localPath, CancellationToken.None, postInstall);
 
             _updateResults[plugin.Name] = result;
         }
@@ -207,6 +257,54 @@ else
         finally
         {
             _updatingPlugins.Remove(plugin.Name);
+            StateHasChanged();
+        }
+    }
+
+    private async Task SyncAllReposAsync()
+    {
+        var pluginsWithRepos = _plugins.Where(p => p.RepositoryUrl is not null).ToList();
+        if (pluginsWithRepos.Count == 0) return;
+
+        _syncingAll = true;
+        _syncProgress = 0;
+        _syncTotal = pluginsWithRepos.Count;
+        _updateResults.Clear();
+        StateHasChanged();
+
+        try
+        {
+            foreach (var plugin in pluginsWithRepos)
+            {
+                _updatingPlugins.Add(plugin.Name);
+                StateHasChanged();
+
+                try
+                {
+                    var (localPath, postInstall) = ResolvePluginPaths(plugin);
+
+                    var result = await GitUpdate.UpdatePluginRepoAsync(
+                        plugin.RepositoryUrl!, localPath, CancellationToken.None, postInstall);
+
+                    _updateResults[plugin.Name] = result;
+                }
+                catch (Exception ex)
+                {
+                    _updateResults[plugin.Name] = new UpdateResult(
+                        Success: false, FilesChanged: 0, NewCommits: 0,
+                        Output: $"Error: {ex.Message}");
+                }
+                finally
+                {
+                    _updatingPlugins.Remove(plugin.Name);
+                    _syncProgress++;
+                    StateHasChanged();
+                }
+            }
+        }
+        finally
+        {
+            _syncingAll = false;
             StateHasChanged();
         }
     }

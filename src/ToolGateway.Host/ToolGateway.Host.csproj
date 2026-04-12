@@ -12,6 +12,9 @@
     <ProjectReference Include="..\ToolGateway.Plugins.LinkedInMcp\ToolGateway.Plugins.LinkedInMcp.csproj" />
     <ProjectReference Include="..\ToolGateway.Plugins.LinkedInEasyApply\ToolGateway.Plugins.LinkedInEasyApply.csproj" />
     <ProjectReference Include="..\ToolGateway.Plugins.JobFunnel\ToolGateway.Plugins.JobFunnel.csproj" />
+    <ProjectReference Include="..\ToolGateway.Plugins.SelfImprover\ToolGateway.Plugins.SelfImprover.csproj" />
+    <ProjectReference Include="..\ToolGateway.Plugins.JobOps\ToolGateway.Plugins.JobOps.csproj" />
+    <ProjectReference Include="..\ToolGateway.Plugins.RxResume\ToolGateway.Plugins.RxResume.csproj" />
   </ItemGroup>
 
   <ItemGroup>

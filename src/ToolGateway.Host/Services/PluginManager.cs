@@ -152,11 +152,9 @@ public sealed class PluginManager : IPluginManager
     internal IEnumerable<IPlugin> GetAllPluginInstances() =>
         _plugins.Values.Select(r => r.Plugin);
 
-    /// <summary>
-    /// Returns the config object for a given plugin name.
-    /// </summary>
-    internal object? GetPluginConfig(string name) =>
-        _plugins.TryGetValue(name, out var reg) ? reg.Config : null;
+    /// <inheritdoc />
+    public IPluginConfig? GetPluginConfig(string name) =>
+        _plugins.TryGetValue(name, out var reg) ? reg.Config as IPluginConfig : null;
 
     private sealed record PluginRegistration(
         IPlugin Plugin,
