@@ -6,14 +6,13 @@
 
 <PageTitle>ToolGateway - Self-Improver Plans</PageTitle>
 
-<div class="page-header">
-    <h1>Improvement Plans</h1>
-    <div style="display: flex; align-items: center; gap: 0.75rem;">
-        <a href="/self-improver" style="font-size: 0.85rem; color: var(--tg-success); text-decoration: none;">
-            Back to Chat
-        </a>
-        <button class="tg-btn success" @onclick="ShowNewPlanForm">New Plan</button>
-    </div>
+<SelfImproverNav />
+
+<div style="padding: 20px;">
+
+<div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 1rem;">
+    <h1 style="font-size: 1.2rem; margin: 0;">Improvement Plans</h1>
+    <button class="tg-btn success" @onclick="ShowNewPlanForm">New Plan</button>
 </div>
 
 @if (_error is not null)
@@ -34,7 +33,7 @@
             <div class="stat-label">Total Plans</div>
         </div>
         <div class="tg-stat">
-            <div class="stat-value" style="color: var(--tg-success);">@_plans.Count(p => p.Status is "active" or "in_progress")</div>
+            <div class="stat-value" style="color: var(--tg-success);">@_plans.Count(p => p.Status is "active" or "in-progress")</div>
             <div class="stat-label">Active</div>
         </div>
         <div class="tg-stat">
@@ -113,7 +112,7 @@
         <option value="pending">Pending</option>
         <option value="approved">Approved</option>
         <option value="active">Active</option>
-        <option value="in_progress">In Progress</option>
+        <option value="in-progress">In Progress</option>
         <option value="completed">Completed</option>
         <option value="rejected">Rejected</option>
     </select>
@@ -214,7 +213,7 @@ else
 
                     <!-- Status change actions -->
                     <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-                        @if (plan.Status is "proposed")
+                        @if (plan.Status is "proposed" or "pending")
                         {
                             <button class="tg-btn sm success" @onclick="@(() => UpdateStatusAsync(plan.Id, @"approved"))" @onclick:stopPropagation>Approve</button>
                             <button class="tg-btn sm danger" @onclick="@(() => UpdateStatusAsync(plan.Id, @"rejected"))" @onclick:stopPropagation>Reject</button>
@@ -238,6 +237,8 @@ else
         </div>
     }
 }
+
+</div>
 
 @code {
     private List<PlanEntry> _plans = new();

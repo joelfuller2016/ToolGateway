@@ -308,6 +308,25 @@ public sealed class SelfImproverPlugin : PluginBase<SelfImproverConfig>
         .WithName("CreateSkill")
         .WithDescription("Create a reusable skill with prompt template and examples");
 
+        // ── DELETE /skills/{id} ───────────────────────────────────────
+        group.MapDelete("/skills/{id:int}", async Task<IResult> (
+            int id,
+            SelfImproverService svc,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                var deleted = await svc.DeleteSkillAsync(id, ct);
+                return deleted ? Results.NoContent() : Results.NotFound();
+            }
+            catch (Exception ex)
+            {
+                return Results.Problem(ex.Message);
+            }
+        })
+        .WithName("DeleteSkill")
+        .WithDescription("Delete a skill by ID");
+
         // ── GET /prompts ──────────────────────────────────────────────
         group.MapGet("/prompts", async Task<IResult> (
             string? appName,
@@ -423,6 +442,25 @@ public sealed class SelfImproverPlugin : PluginBase<SelfImproverConfig>
         .WithName("UpdatePlan")
         .WithDescription("Update an improvement plan's status, priority, or description");
 
+        // ── DELETE /plans/{id} ────────────────────────────────────────
+        group.MapDelete("/plans/{id:int}", async Task<IResult> (
+            int id,
+            SelfImproverService svc,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                var deleted = await svc.DeletePlanAsync(id, ct);
+                return deleted ? Results.NoContent() : Results.NotFound();
+            }
+            catch (Exception ex)
+            {
+                return Results.Problem(ex.Message);
+            }
+        })
+        .WithName("DeletePlan")
+        .WithDescription("Delete an improvement plan by ID");
+
         // ── GET /logs ─────────────────────────────────────────────────
         group.MapGet("/logs", async Task<IResult> (
             string? operation,
@@ -491,6 +529,25 @@ public sealed class SelfImproverPlugin : PluginBase<SelfImproverConfig>
         })
         .WithName("StoreMemory")
         .WithDescription("Store a memory entry with category, key, value, and confidence");
+
+        // ── DELETE /memory/{id} ───────────────────────────────────────
+        group.MapDelete("/memory/{id:int}", async Task<IResult> (
+            int id,
+            SelfImproverService svc,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                var deleted = await svc.DeleteMemoryAsync(id, ct);
+                return deleted ? Results.NoContent() : Results.NotFound();
+            }
+            catch (Exception ex)
+            {
+                return Results.Problem(ex.Message);
+            }
+        })
+        .WithName("DeleteMemory")
+        .WithDescription("Delete a memory entry by ID");
 
         // ── GET /settings ─────────────────────────────────────────────
         group.MapGet("/settings", async Task<IResult> (

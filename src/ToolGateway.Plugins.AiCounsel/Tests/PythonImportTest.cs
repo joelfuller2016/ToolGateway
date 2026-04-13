@@ -46,6 +46,7 @@ public sealed class PythonImportTest : IPluginTest<AiCounselPlugin>
                 CreateNoWindow = true
             };
             psi.Environment["PYTHONPATH"] = localPath;
+            psi.Environment.Remove("CLAUDECODE");
 
             using var process = Process.Start(psi);
             if (process is null)
@@ -55,9 +56,27 @@ public sealed class PythonImportTest : IPluginTest<AiCounselPlugin>
                     "Failed to start Python process", sw.Elapsed, null);
             }
 
-            var stdout = await process.StandardOutput.ReadToEndAsync(ct);
-            var stderr = await process.StandardError.ReadToEndAsync(ct);
-            await process.WaitForExitAsync(ct);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(30));
+
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(cts.Token);
+            var stderrTask = process.StandardError.ReadToEndAsync(cts.Token);
+
+            try
+            {
+                await Task.WhenAll(stdoutTask, stderrTask);
+                await process.WaitForExitAsync(cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                sw.Stop();
+                return new TestResult(false, TestName, PluginName, Category,
+                    "Python import timed out after 30s", sw.Elapsed, null);
+            }
+
+            var stdout = stdoutTask.Result;
+            var stderr = stderrTask.Result;
             sw.Stop();
 
             var passed = process.ExitCode == 0 && stdout.Trim().Contains("OK");

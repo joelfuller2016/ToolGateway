@@ -1,0 +1,36 @@
+@inject NavigationManager Nav
+
+<nav class="si-nav">
+    <a href="/self-improver" class="si-nav-brand">Self-Improver</a>
+    <div class="si-nav-links">
+        <a href="/self-improver" class="si-nav-link @IsActive("")">Dashboard</a>
+        <a href="/self-improver/chat" class="si-nav-link @IsActive("chat")">Chat</a>
+        <a href="/self-improver/logs" class="si-nav-link @IsActive("logs")">Logs</a>
+        <a href="/self-improver/skills" class="si-nav-link @IsActive("skills")">Skills</a>
+        <a href="/self-improver/plans" class="si-nav-link @IsActive("plans")">Plans</a>
+        <a href="/self-improver/reflections" class="si-nav-link @IsActive("reflections")">Reflections</a>
+        <a href="/self-improver/memory" class="si-nav-link @IsActive("memory")">Memory</a>
+        <a href="/self-improver/prompts" class="si-nav-link @IsActive("prompts")">Prompts</a>
+        <a href="/self-improver/research" class="si-nav-link @IsActive("research")">Research</a>
+        <a href="/self-improver/settings" class="si-nav-link @IsActive("settings")">Settings</a>
+    </div>
+</nav>
+
+<style>
+    .si-nav { display: flex; align-items: center; gap: 0; padding: 0 20px; border-bottom: 1px solid var(--tg-border); background: var(--tg-card); height: 42px; overflow-x: auto; }
+    .si-nav-brand { font-weight: 600; font-size: 0.9rem; color: var(--tg-success); text-decoration: none; margin-right: 16px; white-space: nowrap; }
+    .si-nav-links { display: flex; gap: 0; height: 100%; }
+    .si-nav-link { display: flex; align-items: center; padding: 0 14px; font-size: 0.82rem; color: var(--tg-text-dim); text-decoration: none; border-bottom: 2px solid transparent; transition: color 0.15s, border-color 0.15s; white-space: nowrap; height: 100%; }
+    .si-nav-link:hover { color: var(--tg-text); }
+    .si-nav-link.active { color: var(--tg-success); border-bottom-color: var(--tg-success); }
+</style>
+
+@code {
+    private string IsActive(string segment)
+    {
+        var uri = Nav.ToBaseRelativePath(Nav.Uri).TrimEnd('/');
+        if (segment == "")
+            return uri == "self-improver" || uri == "self-improver/" ? "active" : "";
+        return uri.EndsWith(segment, StringComparison.OrdinalIgnoreCase) ? "active" : "";
+    }
+}

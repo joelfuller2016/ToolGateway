@@ -1,17 +1,20 @@
-@page "/self-improver"
+@page "/self-improver/chat"
 @rendermode InteractiveServer
 @using ToolGateway.Host.Data
 @using ToolGateway.Host.Services
+@using Markdig
 @inject IHttpClientFactory HttpClientFactory
 @inject NavigationManager Nav
 @inject SettingsService SettingsService
+@inject IJSRuntime JS
 
 <PageTitle>ToolGateway - Self-Improver</PageTitle>
 
 <div class="si-chat-container">
+    <SelfImproverNav />
+
     <!-- Header -->
     <div class="si-chat-header">
-        <h1 style="font-size: 1.1rem; margin: 0;">Self-Improver</h1>
         <div style="display: flex; align-items: center; gap: 12px; margin-left: auto;">
             <div style="display: flex; align-items: center; gap: 6px;">
                 <label class="form-label" style="margin: 0; font-size: 0.8rem;">Model</label>
@@ -80,7 +83,14 @@
             {
                 <div class="si-msg-wrapper @(msg.Role == "user" ? "si-msg-wrapper-user" : "si-msg-wrapper-assistant")">
                     <div class="si-msg @(msg.Role == "user" ? "si-msg-user" : msg.IsError ? "si-msg-error" : "si-msg-assistant")">
-                        @msg.Content
+                        @if (msg.Role == "assistant" && !msg.IsError)
+                        {
+                            @((MarkupString)RenderMarkdown(msg.Content))
+                        }
+                        else
+                        {
+                            @msg.Content
+                        }
                     </div>
                     <div class="si-msg-meta">
                         @msg.Timestamp.ToString("HH:mm:ss")
@@ -137,16 +147,30 @@
 </div>
 
 <style>
-    .si-chat-container { display: flex; flex-direction: column; height: calc(100vh - 120px); }
+    .si-chat-container { display: flex; flex-direction: column; height: calc(100vh - 162px); }
     .si-chat-header { padding: 12px 20px; border-bottom: 1px solid var(--tg-border); display: flex; align-items: center; gap: 12px; }
     .si-chat-messages { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
     .si-msg-wrapper { display: flex; flex-direction: column; }
     .si-msg-wrapper-user { align-items: flex-end; }
     .si-msg-wrapper-assistant { align-items: flex-start; }
-    .si-msg { max-width: 75%; padding: 10px 16px; border-radius: 14px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
-    .si-msg-user { background: var(--tg-accent); color: #fff; border-bottom-right-radius: 4px; }
+    .si-msg { max-width: 75%; padding: 10px 16px; border-radius: 14px; font-size: 14px; line-height: 1.5; word-break: break-word; }
+    .si-msg-user { background: var(--tg-accent); color: #fff; border-bottom-right-radius: 4px; white-space: pre-wrap; }
     .si-msg-assistant { background: var(--tg-card); border: 1px solid var(--tg-border); border-bottom-left-radius: 4px; }
-    .si-msg-error { background: rgba(231,76,60,0.1); border: 1px solid var(--tg-error); }
+    .si-msg-assistant p { margin: 0.4em 0; }
+    .si-msg-assistant p:first-child { margin-top: 0; }
+    .si-msg-assistant p:last-child { margin-bottom: 0; }
+    .si-msg-assistant pre { background: var(--tg-bg); border: 1px solid var(--tg-border); border-radius: 6px; padding: 10px; overflow-x: auto; font-size: 0.82rem; margin: 0.5em 0; }
+    .si-msg-assistant code { font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 0.88em; }
+    .si-msg-assistant :not(pre) > code { background: rgba(255,255,255,0.06); padding: 1px 5px; border-radius: 3px; }
+    .si-msg-assistant ul, .si-msg-assistant ol { margin: 0.4em 0; padding-left: 1.5em; }
+    .si-msg-assistant li { margin: 0.2em 0; }
+    .si-msg-assistant h1, .si-msg-assistant h2, .si-msg-assistant h3 { margin: 0.6em 0 0.3em 0; font-size: 1em; }
+    .si-msg-assistant h1 { font-size: 1.15em; }
+    .si-msg-assistant h2 { font-size: 1.05em; }
+    .si-msg-assistant blockquote { border-left: 3px solid var(--tg-accent); margin: 0.4em 0; padding: 0.2em 0.8em; color: var(--tg-text-dim); }
+    .si-msg-assistant table { border-collapse: collapse; margin: 0.4em 0; font-size: 0.88em; }
+    .si-msg-assistant th, .si-msg-assistant td { border: 1px solid var(--tg-border); padding: 4px 8px; }
+    .si-msg-error { background: rgba(231,76,60,0.1); border: 1px solid var(--tg-error); white-space: pre-wrap; }
     .si-msg-meta { font-size: 11px; color: var(--tg-text-dim); margin-top: 4px; }
     .si-chat-input-area { padding: 12px 20px; border-top: 1px solid var(--tg-border); display: flex; gap: 8px; }
     .si-chat-input-area textarea { flex: 1; background: var(--tg-bg); color: var(--tg-text); border: 1px solid var(--tg-border); border-radius: 10px; padding: 10px 14px; font-size: 14px; font-family: inherit; resize: none; min-height: 44px; max-height: 120px; }
@@ -170,10 +194,30 @@
     private bool _modelsLoading;
     private string? _error;
 
+    private static readonly MarkdownPipeline MdPipeline = new MarkdownPipelineBuilder()
+        .UseAdvancedExtensions()
+        .Build();
+
+    private bool _shouldScroll;
+
     protected override async Task OnInitializedAsync()
     {
         await LoadModelsAsync();
         await LoadDefaultModelAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_shouldScroll)
+        {
+            _shouldScroll = false;
+            try
+            {
+                await JS.InvokeVoidAsync("eval",
+                    "document.querySelector('.si-chat-messages')?.scrollTo({top: 999999, behavior: 'smooth'})");
+            }
+            catch { /* JS interop may fail during prerender */ }
+        }
     }
 
     private async Task LoadDefaultModelAsync()
@@ -266,6 +310,7 @@
             Timestamp = DateTime.Now
         });
 
+        _shouldScroll = true;
         StateHasChanged();
 
         try
@@ -328,6 +373,7 @@
         finally
         {
             _sending = false;
+            _shouldScroll = true;
             StateHasChanged();
         }
     }
@@ -365,5 +411,19 @@
         public int Tokens { get; set; }
         public bool IsError { get; set; }
         public DateTime Timestamp { get; set; } = DateTime.Now;
+    }
+
+    private static string RenderMarkdown(string content)
+    {
+        if (string.IsNullOrWhiteSpace(content)) return "";
+        try
+        {
+            return Markdown.ToHtml(content, MdPipeline);
+        }
+        catch
+        {
+            // Fallback to escaped plain text if parsing fails
+            return $"<pre>{System.Net.WebUtility.HtmlEncode(content)}</pre>";
+        }
     }
 }

@@ -28,38 +28,51 @@ public sealed class FlareSolverrDaemon : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!_config.AutoStart || !_config.Enabled)
+        try
         {
-            _logger.LogInformation("FlareSolverr auto-start is disabled");
-            return;
-        }
-
-        BinaryPath = FindBinary();
-        if (BinaryPath is null)
-        {
-            _logger.LogWarning("FlareSolverr binary not found in {Path}. Download from GitHub Releases", _config.LocalPath);
-            StartError = $"Binary not found in {_config.LocalPath}. Download flaresolverr_windows_x64.zip from GitHub.";
-            return;
-        }
-
-        // Check if already running externally
-        if (await IsReachableAsync(stoppingToken))
-        {
-            _logger.LogInformation("FlareSolverr already running at {Url}", _config.BaseUrl);
-            return;
-        }
-
-        await SpawnAsync(stoppingToken);
-
-        // Health monitor loop
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
-        while (await timer.WaitForNextTickAsync(stoppingToken))
-        {
-            if (!IsRunning && !await IsReachableAsync(stoppingToken))
+            if (!_config.AutoStart || !_config.Enabled)
             {
-                _logger.LogWarning("FlareSolverr process exited, restarting...");
-                await SpawnAsync(stoppingToken);
+                _logger.LogInformation("FlareSolverr auto-start is disabled");
+                return;
             }
+
+            BinaryPath = FindBinary();
+            if (BinaryPath is null)
+            {
+                _logger.LogWarning("FlareSolverr binary not found in {Path}. Download from GitHub Releases", _config.LocalPath);
+                StartError = $"Binary not found in {_config.LocalPath}. Download flaresolverr_windows_x64.zip from GitHub.";
+                return;
+            }
+
+            // Check if already running externally
+            if (await IsReachableAsync(stoppingToken))
+            {
+                _logger.LogInformation("FlareSolverr already running at {Url}", _config.BaseUrl);
+                return;
+            }
+
+            await SpawnAsync(stoppingToken);
+
+            // Health monitor loop
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
+            while (await timer.WaitForNextTickAsync(stoppingToken))
+            {
+                if (!IsRunning && !await IsReachableAsync(stoppingToken))
+                {
+                    _logger.LogWarning("FlareSolverr process exited, restarting...");
+                    await SpawnAsync(stoppingToken);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Normal shutdown — don't propagate (prevents host crash)
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "FlareSolverr daemon failed — continuing without FlareSolverr");
+            StartError = ex.Message;
+            // Don't rethrow — FlareSolverr is non-critical, host must survive
         }
     }
 

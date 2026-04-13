@@ -111,18 +111,44 @@ public sealed class AiCounselService : IDisposable
 
         psi.Environment["PYTHONPATH"] = localPath;
 
+        // Prevent "nested session" errors when invoked from within Claude Code
+        psi.Environment.Remove("CLAUDECODE");
+
         using var process = Process.Start(psi)
             ?? throw new InvalidOperationException("Failed to start ai-counsel process");
 
-        var stdout = await process.StandardOutput.ReadToEndAsync(ct);
-        var stderr = await process.StandardError.ReadToEndAsync(ct);
+        // Read stdout and stderr concurrently to prevent deadlock.
+        // If we read them sequentially, a full stderr buffer blocks the process
+        // from writing stdout, causing an indefinite hang.
+        var timeoutSeconds = _config.TimeoutSeconds > 0 ? _config.TimeoutSeconds : 120;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
-        await process.WaitForExitAsync(ct);
+        var stdoutTask = process.StandardOutput.ReadToEndAsync(cts.Token);
+        var stderrTask = process.StandardError.ReadToEndAsync(cts.Token);
+
+        try
+        {
+            await Task.WhenAll(stdoutTask, stderrTask);
+            await process.WaitForExitAsync(cts.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // Our timeout fired, not the caller's cancellation
+            try { process.Kill(entireProcessTree: true); } catch { /* best effort */ }
+            var partialStderr = stderrTask.IsCompletedSuccessfully ? stderrTask.Result : "";
+            throw new TimeoutException(
+                $"ai-counsel deliberation timed out after {timeoutSeconds}s. " +
+                $"Stderr: {Truncate(partialStderr, 500)}");
+        }
+
+        var stdout = stdoutTask.Result;
+        var stderr = stderrTask.Result;
 
         if (process.ExitCode != 0)
         {
-            _logger.LogError("ai-counsel exited with code {Code}: {Stderr}", process.ExitCode, stderr);
-            throw new InvalidOperationException($"ai-counsel failed (exit {process.ExitCode}): {stderr}");
+            _logger.LogError("ai-counsel exited with code {Code}: {Stderr}", process.ExitCode, Truncate(stderr, 1000));
+            throw new InvalidOperationException($"ai-counsel failed (exit {process.ExitCode}): {Truncate(stderr, 2000)}");
         }
 
         _logger.LogInformation("Deliberation completed successfully ({Bytes} bytes output)", stdout.Length);
@@ -130,4 +156,10 @@ public sealed class AiCounselService : IDisposable
     }
 
     public void Dispose() => _httpClient.Dispose();
+
+    private static string Truncate(string? text, int maxLength)
+    {
+        if (text is null) return "";
+        return text.Length <= maxLength ? text : text[..maxLength] + "...";
+    }
 }

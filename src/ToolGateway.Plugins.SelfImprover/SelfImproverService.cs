@@ -175,7 +175,7 @@ public sealed class SelfImproverService : IDisposable
     public async Task<ReflectResponse> ReflectAsync(ReflectRequest request, CancellationToken ct = default)
     {
         var sw = Stopwatch.StartNew();
-        var model = _config.DefaultModel;
+        var model = await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
 
         try
         {
@@ -231,7 +231,7 @@ public sealed class SelfImproverService : IDisposable
     public async Task<EvaluateResponse> EvaluateAsync(EvaluateRequest request, CancellationToken ct = default)
     {
         var sw = Stopwatch.StartNew();
-        var model = request.Model ?? _config.DefaultModel;
+        var model = request.Model ?? await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
 
         try
         {
@@ -276,7 +276,7 @@ public sealed class SelfImproverService : IDisposable
     public async Task<LearnResponse> LearnAsync(LearnRequest request, CancellationToken ct = default)
     {
         var sw = Stopwatch.StartNew();
-        var model = _config.DefaultModel;
+        var model = await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
         int? skillId = null;
         int? reflectionId = null;
 
@@ -441,7 +441,7 @@ public sealed class SelfImproverService : IDisposable
     public async Task<ResearchResponse> ResearchAsync(ResearchRequest request, CancellationToken ct = default)
     {
         var sw = Stopwatch.StartNew();
-        var model = _config.DefaultModel;
+        var model = await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
 
         if (!_config.EnableResearch)
         {
@@ -519,7 +519,7 @@ public sealed class SelfImproverService : IDisposable
     public async Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
     {
         var sw = Stopwatch.StartNew();
-        var model = request.Model ?? _config.DefaultModel;
+        var model = request.Model ?? await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
 
         try
         {
@@ -611,7 +611,7 @@ public sealed class SelfImproverService : IDisposable
     public async Task<EvolvePromptResponse> EvolvePromptAsync(EvolvePromptRequest request, CancellationToken ct = default)
     {
         var sw = Stopwatch.StartNew();
-        var model = _config.DefaultModel;
+        var model = await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
         const int candidateCount = 3;
 
         try
@@ -1014,6 +1014,15 @@ public sealed class SelfImproverService : IDisposable
 
     public Task SaveSettingsAsync(Dictionary<string, string> settings, CancellationToken ct)
         => _data.SaveSettingsAsync(settings, ct);
+
+    public Task<bool> DeleteSkillAsync(int id, CancellationToken ct)
+        => _data.DeleteSkillAsync(id, ct);
+
+    public Task<bool> DeletePlanAsync(int id, CancellationToken ct)
+        => _data.DeletePlanAsync(id, ct);
+
+    public Task<bool> DeleteMemoryAsync(int id, CancellationToken ct)
+        => _data.DeleteMemoryAsync(id, ct);
 
     public Task<SelfImproverStatsDto> GetStatsAsync(CancellationToken ct)
         => _data.GetStatsAsync(ct);

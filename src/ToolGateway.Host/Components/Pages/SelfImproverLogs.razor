@@ -6,12 +6,9 @@
 
 <PageTitle>ToolGateway - Self-Improver Logs</PageTitle>
 
-<div class="page-header">
-    <h1>Self-Improver Logs</h1>
-    <a href="/self-improver" style="font-size: 0.85rem; color: var(--tg-success); text-decoration: none;">
-        Back to Chat
-    </a>
-</div>
+<SelfImproverNav />
+
+<div style="padding: 20px;">
 
 @if (_error is not null)
 {
@@ -186,6 +183,8 @@ else
     </div>
 }
 
+</div>
+
 @code {
     private List<LogEntry> _logs = new();
     private bool _loading = true;
@@ -234,6 +233,10 @@ else
                 queryParams.Add($"operation={Uri.EscapeDataString(_filterOperation)}");
             if (!string.IsNullOrWhiteSpace(_filterAppName))
                 queryParams.Add($"appName={Uri.EscapeDataString(_filterAppName)}");
+            if (_filterDateFrom.HasValue)
+                queryParams.Add($"dateFrom={_filterDateFrom.Value:yyyy-MM-dd}");
+            if (_filterDateTo.HasValue)
+                queryParams.Add($"dateTo={_filterDateTo.Value:yyyy-MM-dd}");
 
             var url = $"{baseUri}/api/self-improver/logs?{string.Join("&", queryParams)}";
             var response = await client.GetAsync(url);
@@ -242,6 +245,11 @@ else
             {
                 var items = await response.Content.ReadFromJsonAsync<List<LogEntry>>();
                 _logs = items ?? new();
+                // Client-side date filtering (API may not support date params yet)
+                if (_filterDateFrom.HasValue)
+                    _logs = _logs.Where(l => l.Timestamp.Date >= _filterDateFrom.Value.Date).ToList();
+                if (_filterDateTo.HasValue)
+                    _logs = _logs.Where(l => l.Timestamp.Date <= _filterDateTo.Value.Date).ToList();
                 // Estimate: if we got a full page, there are probably more
                 _totalCount = offset + _logs.Count + (_logs.Count == _pageSize ? _pageSize : 0);
             }

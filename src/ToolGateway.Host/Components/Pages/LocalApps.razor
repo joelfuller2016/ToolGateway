@@ -74,11 +74,10 @@ else
             var syncResult = _syncResults.GetValueOrDefault(app.Id);
 
             <div class="tg-card la-card">
-                <!-- Header -->
-                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.5rem;">
+                <!-- Header row: badge + status + toggle + delete -->
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.25rem;">
                     <div style="display: flex; align-items: center; gap: 0.75rem;">
                         <span class="la-type-badge @app.AppType">@(app.AppType ?? "?")</span>
-                        <h3 style="font-size: 1.05rem; margin: 0;">@app.Name</h3>
                         @if (isRunning)
                         {
                             <span class="status-badge ready"><span class="status-dot ready"></span>Running</span>
@@ -98,6 +97,8 @@ else
                                 @onclick="() => DeleteAppAsync(app.Id)" title="Remove">X</button>
                     </div>
                 </div>
+                <!-- App name on its own line -->
+                <h3 style="font-size: 1.05rem; margin: 0 0 0.5rem 0;">@app.Name</h3>
 
                 <!-- Description -->
                 @if (!string.IsNullOrWhiteSpace(app.Description))

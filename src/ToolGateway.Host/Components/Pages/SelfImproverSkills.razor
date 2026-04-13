@@ -6,14 +6,13 @@
 
 <PageTitle>ToolGateway - Self-Improver Skills</PageTitle>
 
-<div class="page-header">
-    <h1>Skills Library</h1>
-    <div style="display: flex; align-items: center; gap: 0.75rem;">
-        <a href="/self-improver" style="font-size: 0.85rem; color: var(--tg-success); text-decoration: none;">
-            Back to Chat
-        </a>
-        <button class="tg-btn success" @onclick="ShowNewSkillForm">New Skill</button>
-    </div>
+<SelfImproverNav />
+
+<div style="padding: 20px;">
+
+<div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 1rem;">
+    <h1 style="font-size: 1.2rem; margin: 0;">Skills Library</h1>
+    <button class="tg-btn success" @onclick="ShowNewSkillForm">New Skill</button>
 </div>
 
 @if (_error is not null)
@@ -208,6 +207,8 @@ else
         }
     </div>
 }
+
+</div>
 
 @code {
     private List<SkillEntry> _skills = new();

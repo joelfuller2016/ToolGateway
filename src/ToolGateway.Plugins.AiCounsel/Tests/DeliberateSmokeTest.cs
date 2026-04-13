@@ -41,13 +41,16 @@ public sealed class DeliberateSmokeTest : IPluginTest<AiCounselPlugin>
                     sw.Elapsed, null);
             }
 
-            // Run a minimal deliberation with two valid adapters
+            // Run a minimal deliberation with ZeroRouter defaults
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(120));
+
             var result = await _service.DeliberateAsync(
                 question: "Should log levels default to INFO or DEBUG in production? Answer in one sentence.",
                 mode: "quick",
                 rounds: 1,
-                participants: null,  // Use defaults (claude + gemini)
-                ct: ct);
+                participants: null,  // Uses ZeroRouter auto defaults
+                ct: cts.Token);
 
             sw.Stop();
 
