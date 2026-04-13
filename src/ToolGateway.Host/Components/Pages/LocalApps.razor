@@ -3,6 +3,7 @@
 @inject LocalAppService AppService
 @inject AppScannerService Scanner
 @inject AppProcessManager ProcessManager
+@using Microsoft.JSInterop
 @using ToolGateway.Host.Data
 @using ToolGateway.Host.Services
 
@@ -966,11 +967,23 @@ else
 
     private async Task DeleteAppAsync(int id)
     {
+        var app = _apps.FirstOrDefault(a => a.Id == id);
+        var name = app?.Name ?? $"App #{id}";
+        if (!await ConfirmAsync($"Delete '{name}'? This cannot be undone."))
+            return;
+
         ProcessManager.Stop(id);
         await AppService.DeleteComponentsForAppAsync(id);
         await AppService.DeleteAsync(id);
         _appComponents.Remove(id);
         await LoadAppsAsync();
+    }
+
+    [Inject] private IJSRuntime JS { get; set; } = default!;
+
+    private async Task<bool> ConfirmAsync(string message)
+    {
+        return await JS.InvokeAsync<bool>("confirm", message);
     }
 
     private void ResetEditFields()
