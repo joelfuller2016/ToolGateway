@@ -705,11 +705,24 @@ api.MapPost("/local-apps", async (LocalAppEntity app, LocalAppService svc, Cance
     return Results.Ok(created);
 });
 
-api.MapPut("/local-apps/{id:int}", async (int id, LocalAppEntity app, LocalAppService svc, CancellationToken ct) =>
+api.MapPut("/local-apps/{id:int}", async (int id, LocalAppEntity input, LocalAppService svc, CancellationToken ct) =>
 {
-    app.Id = id;
-    await svc.UpdateAsync(app, ct);
-    return Results.Ok(app);
+    var existing = await svc.GetByIdAsync(id, ct);
+    if (existing is null) return Results.NotFound();
+
+    // Patch only user-editable fields, preserve tracking timestamps
+    existing.Name = input.Name;
+    existing.LocalPath = input.LocalPath;
+    existing.Description = input.Description;
+    existing.GitRemoteUrl = input.GitRemoteUrl;
+    existing.GitBranch = input.GitBranch;
+    existing.LaunchCommand = input.LaunchCommand;
+    existing.AppType = input.AppType;
+    existing.Port = input.Port;
+    existing.IsEnabled = input.IsEnabled;
+
+    await svc.UpdateAsync(existing, ct);
+    return Results.Ok(existing);
 });
 
 api.MapDelete("/local-apps/{id:int}", async (int id, LocalAppService svc, AppProcessManager pm, CancellationToken ct) =>
