@@ -1,5 +1,6 @@
 @page "/local-apps"
 @rendermode InteractiveServer
+@implements IDisposable
 @inject LocalAppService AppService
 @inject AppScannerService Scanner
 @inject AppProcessManager ProcessManager
@@ -617,6 +618,7 @@ else
     private bool _loading = true;
     private string? _error;
     private string? _successMessage;
+    private CancellationTokenSource _cts = new();
 
     // Add/Edit modal
     private bool _showAddModal;
@@ -687,13 +689,7 @@ else
         try
         {
             _apps = await AppService.GetAllAsync();
-            _appComponents.Clear();
-            foreach (var app in _apps)
-            {
-                var comps = await AppService.GetComponentsAsync(app.Id);
-                if (comps.Count > 0)
-                    _appComponents[app.Id] = comps;
-            }
+            _appComponents = await AppService.GetAllComponentsGroupedAsync();
         }
         catch (Exception ex)
         {
@@ -812,12 +808,12 @@ else
         _showDocsModal = true;
     }
 
-    private void LoadDocFile(string filePath)
+    private async Task LoadDocFile(string filePath)
     {
         _selectedDocFile = filePath;
         try
         {
-            _docsContent = File.ReadAllText(filePath);
+            _docsContent = await File.ReadAllTextAsync(filePath);
             // Truncate very large files to prevent UI freeze
             if (_docsContent.Length > 100_000)
             {
@@ -1245,10 +1241,16 @@ else
     {
         try
         {
-            await Task.Delay(4000);
+            await Task.Delay(4000, _cts.Token);
             _successMessage = null;
             StateHasChanged();
         }
-        catch (ObjectDisposedException) { }
+        catch { /* cancelled or disposed - safe to ignore */ }
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _cts.Dispose();
     }
 }

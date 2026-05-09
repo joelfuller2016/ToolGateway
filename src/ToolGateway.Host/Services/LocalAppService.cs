@@ -90,6 +90,13 @@ public sealed class LocalAppService
 
     // --- Components ---
 
+    public async Task<Dictionary<int, List<AppComponentEntity>>> GetAllComponentsGroupedAsync(CancellationToken ct = default)
+    {
+        await using var db = _dbFactory.CreateDbContext();
+        var all = await db.AppComponents.OrderBy(c => c.Order).ToListAsync(ct);
+        return all.GroupBy(c => c.LocalAppId).ToDictionary(g => g.Key, g => g.ToList());
+    }
+
     public async Task<List<AppComponentEntity>> GetComponentsAsync(int appId, CancellationToken ct = default)
     {
         await using var db = _dbFactory.CreateDbContext();
