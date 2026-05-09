@@ -712,8 +712,9 @@ api.MapPut("/local-apps/{id:int}", async (int id, LocalAppEntity app, LocalAppSe
     return Results.Ok(app);
 });
 
-api.MapDelete("/local-apps/{id:int}", async (int id, LocalAppService svc, CancellationToken ct) =>
+api.MapDelete("/local-apps/{id:int}", async (int id, LocalAppService svc, AppProcessManager pm, CancellationToken ct) =>
 {
+    pm.Stop(id);  // Stop any running processes before deleting
     await svc.DeleteAsync(id, ct);
     return Results.Ok();
 });
