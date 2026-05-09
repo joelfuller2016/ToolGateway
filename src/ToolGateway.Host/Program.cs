@@ -913,4 +913,38 @@ app.MapStaticAssets();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
+// ---------------------------------------------------------------------------
+// Graceful shutdown: clean up plugins and managed processes (#53)
+// ---------------------------------------------------------------------------
+app.Lifetime.ApplicationStopping.Register(() =>
+{
+    var shutdownLogger = app.Services.GetRequiredService<ILogger<Program>>();
+
+    // Shutdown all plugins (Docker containers, child processes, etc.)
+    try
+    {
+        shutdownLogger.LogInformation("Shutting down all plugins...");
+        var pluginMgr = app.Services.GetRequiredService<PluginManager>();
+        pluginMgr.ShutdownAllAsync(CancellationToken.None).GetAwaiter().GetResult();
+        shutdownLogger.LogInformation("All plugins shut down successfully.");
+    }
+    catch (Exception ex)
+    {
+        shutdownLogger.LogError(ex, "Error shutting down plugins");
+    }
+
+    // Dispose managed app processes
+    try
+    {
+        shutdownLogger.LogInformation("Disposing managed app processes...");
+        var pm = app.Services.GetRequiredService<AppProcessManager>();
+        pm.Dispose();
+        shutdownLogger.LogInformation("Managed app processes disposed.");
+    }
+    catch (Exception ex)
+    {
+        shutdownLogger.LogError(ex, "Error disposing app processes");
+    }
+});
+
 app.Run();
