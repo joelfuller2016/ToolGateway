@@ -11,6 +11,7 @@ namespace ToolGateway.Host.Services;
 public sealed class AppProcessManager : IDisposable
 {
     private readonly ConcurrentDictionary<string, ManagedProcess> _processes = new();
+    private readonly object _launchLock = new();
     private readonly ILogger<AppProcessManager> _logger;
 
     public AppProcessManager(ILogger<AppProcessManager> logger) => _logger = logger;
@@ -124,10 +125,13 @@ public sealed class AppProcessManager : IDisposable
 
     private bool LaunchProcess(string key, string name, string launchCommand, string workingDirectory)
     {
-        if (_processes.TryGetValue(key, out var existing) && !existing.Process.HasExited)
-            return true;
+        lock (_launchLock)
+        {
+            if (_processes.TryGetValue(key, out var existing) && !existing.Process.HasExited)
+                return true;
 
-        _processes.TryRemove(key, out _);
+            _processes.TryRemove(key, out _);
+        }
 
         try
         {
