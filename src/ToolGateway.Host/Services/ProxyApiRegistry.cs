@@ -26,10 +26,10 @@ public sealed class ProxyApiRegistry
     /// <summary>
     /// Loads proxy API configurations from the SQLite database into the in-memory cache.
     /// </summary>
-    public void LoadFromDatabase()
+    public async Task LoadFromDatabaseAsync()
     {
-        using var db = _dbFactory.CreateDbContext();
-        var entities = db.ProxyApiSettings.ToList();
+        await using var db = _dbFactory.CreateDbContext();
+        var entities = await db.ProxyApiSettings.ToListAsync();
 
         _apis.Clear();
 
@@ -51,7 +51,7 @@ public sealed class ProxyApiRegistry
     public IReadOnlyList<ProxyApiConfig> GetAll() =>
         _apis.Values.OrderBy(a => a.Name).ToList();
 
-    public void AddOrUpdate(ProxyApiConfig config)
+    public async Task AddOrUpdateAsync(ProxyApiConfig config)
     {
         // Store a defensive copy in cache
         var cached = new ProxyApiConfig
@@ -67,8 +67,8 @@ public sealed class ProxyApiRegistry
         };
 
         // Persist to SQLite
-        using var db = _dbFactory.CreateDbContext();
-        var existing = db.ProxyApiSettings.FirstOrDefault(x => x.Name == config.Name);
+        await using var db = _dbFactory.CreateDbContext();
+        var existing = await db.ProxyApiSettings.FirstOrDefaultAsync(x => x.Name == config.Name);
         if (existing is not null)
         {
             existing.BaseUrl = cached.BaseUrl;
@@ -83,7 +83,7 @@ public sealed class ProxyApiRegistry
         {
             db.ProxyApiSettings.Add(MapToEntity(cached));
         }
-        db.SaveChanges();
+        await db.SaveChangesAsync();
 
         // Update cache
         _apis[cached.Name] = cached;
@@ -92,10 +92,10 @@ public sealed class ProxyApiRegistry
         OnConfigChanged?.Invoke();
     }
 
-    public bool Remove(string name)
+    public async Task<bool> RemoveAsync(string name)
     {
-        using var db = _dbFactory.CreateDbContext();
-        var entity = db.ProxyApiSettings.FirstOrDefault(x => x.Name == name);
+        await using var db = _dbFactory.CreateDbContext();
+        var entity = await db.ProxyApiSettings.FirstOrDefaultAsync(x => x.Name == name);
         if (entity is null)
         {
             _apis.TryRemove(name, out _);
@@ -103,7 +103,7 @@ public sealed class ProxyApiRegistry
         }
 
         db.ProxyApiSettings.Remove(entity);
-        db.SaveChanges();
+        await db.SaveChangesAsync();
 
         var removed = _apis.TryRemove(name, out _);
         _logger.LogInformation("Removed proxy API configuration '{Name}' from database", name);

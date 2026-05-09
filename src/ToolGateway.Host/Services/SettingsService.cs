@@ -23,7 +23,7 @@ public sealed class SettingsService
     /// </summary>
     public async Task<AppSettingEntity?> GetAsync(string key, CancellationToken ct = default)
     {
-        using var db = _dbFactory.CreateDbContext();
+        await using var db = _dbFactory.CreateDbContext();
         return await db.AppSettings.FindAsync([key], ct);
     }
 
@@ -32,7 +32,7 @@ public sealed class SettingsService
     /// </summary>
     public async Task<IReadOnlyList<AppSettingEntity>> GetAllAsync(string? category = null, CancellationToken ct = default)
     {
-        using var db = _dbFactory.CreateDbContext();
+        await using var db = _dbFactory.CreateDbContext();
         var query = db.AppSettings.AsQueryable();
 
         if (!string.IsNullOrWhiteSpace(category))
@@ -46,7 +46,7 @@ public sealed class SettingsService
     /// </summary>
     public async Task<IReadOnlyList<string>> GetCategoriesAsync(CancellationToken ct = default)
     {
-        using var db = _dbFactory.CreateDbContext();
+        await using var db = _dbFactory.CreateDbContext();
         return await db.AppSettings
             .Select(s => s.Category)
             .Distinct()
@@ -59,7 +59,7 @@ public sealed class SettingsService
     /// </summary>
     public async Task SetAsync(string key, string value, string? description = null, string category = "General", CancellationToken ct = default)
     {
-        using var db = _dbFactory.CreateDbContext();
+        await using var db = _dbFactory.CreateDbContext();
         var existing = await db.AppSettings.FindAsync([key], ct);
 
         if (existing is not null)
@@ -90,7 +90,7 @@ public sealed class SettingsService
     /// </summary>
     public async Task<bool> DeleteAsync(string key, CancellationToken ct = default)
     {
-        using var db = _dbFactory.CreateDbContext();
+        await using var db = _dbFactory.CreateDbContext();
         var existing = await db.AppSettings.FindAsync([key], ct);
         if (existing is null)
             return false;
@@ -106,7 +106,7 @@ public sealed class SettingsService
     /// </summary>
     public async Task<Dictionary<string, string>> GetCategoryAsDictAsync(string category, CancellationToken ct = default)
     {
-        using var db = _dbFactory.CreateDbContext();
+        await using var db = _dbFactory.CreateDbContext();
         return await db.AppSettings
             .Where(s => s.Category == category)
             .ToDictionaryAsync(s => s.Key, s => s.Value, ct);

@@ -293,7 +293,7 @@ else
         ClearMessages();
     }
 
-    private void SaveProxy()
+    private async Task SaveProxy()
     {
         ClearMessages();
 
@@ -312,7 +312,7 @@ else
 
         try
         {
-            ProxyRegistry.AddOrUpdate(_proxyForm);
+            await ProxyRegistry.AddOrUpdateAsync(_proxyForm);
             _showProxyForm = false;
             _success = $"API '{_proxyForm.Name}' saved successfully.";
             LoadProxyApis();
@@ -323,13 +323,13 @@ else
         }
     }
 
-    private void DeleteProxy(string name)
+    private async Task DeleteProxy(string name)
     {
         ClearMessages();
 
         try
         {
-            if (ProxyRegistry.Remove(name))
+            if (await ProxyRegistry.RemoveAsync(name))
             {
                 _success = $"API '{name}' deleted.";
                 LoadProxyApis();
