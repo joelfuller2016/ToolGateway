@@ -602,6 +602,38 @@ public sealed class SelfImproverDataService : ISelfImproverDataService
             successRate);
     }
 
+    // ── Deletes ─────────────────────────────────────────────────────────
+
+    public async Task<bool> DeleteSkillAsync(int id, CancellationToken ct = default)
+    {
+        await using var db = _dbFactory.CreateDbContext();
+        var entity = await db.Skills.FindAsync(new object[] { id }, ct);
+        if (entity is null) return false;
+        db.Skills.Remove(entity);
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    public async Task<bool> DeletePlanAsync(int id, CancellationToken ct = default)
+    {
+        await using var db = _dbFactory.CreateDbContext();
+        var entity = await db.ImprovementPlans.FindAsync(new object[] { id }, ct);
+        if (entity is null) return false;
+        db.ImprovementPlans.Remove(entity);
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    public async Task<bool> DeleteMemoryAsync(int id, CancellationToken ct = default)
+    {
+        await using var db = _dbFactory.CreateDbContext();
+        var entity = await db.MemoryEntries.FindAsync(new object[] { id }, ct);
+        if (entity is null) return false;
+        db.MemoryEntries.Remove(entity);
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────
 
     private static string? Truncate(string? value, int maxLength) =>

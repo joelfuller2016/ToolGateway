@@ -1,0 +1,298 @@
+@page "/self-improver"
+@rendermode InteractiveServer
+@using ToolGateway.Host.Services
+@inject IHttpClientFactory HttpClientFactory
+@inject NavigationManager Nav
+@inject SettingsService SettingsService
+
+<PageTitle>ToolGateway - Self-Improver Dashboard</PageTitle>
+
+<SelfImproverNav />
+
+<div style="padding: 20px;">
+    <!-- Connection Status -->
+    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 1.5rem;">
+        <h1 style="font-size: 1.2rem; margin: 0;">Self-Improver Dashboard</h1>
+        @if (_healthChecking)
+        {
+            <span class="tg-spinner"></span>
+        }
+        else
+        {
+            <span class="status-badge @(_zeroRouterOk ? "ready" : "error")">
+                <span class="status-dot @(_zeroRouterOk ? "ready" : "error")"></span>
+                ZeroRouter @(_zeroRouterOk ? "Connected" : "Unreachable")
+            </span>
+        }
+        <span style="font-size: 0.78rem; color: var(--tg-text-dim);">@_healthInfo</span>
+        <button class="tg-btn sm" style="margin-left: auto;" @onclick="LoadAllAsync">Refresh</button>
+    </div>
+
+    <!-- Stats Grid -->
+    @if (_stats is not null)
+    {
+        <div class="tg-stat-grid" style="margin-bottom: 1.5rem;">
+            <div class="tg-stat">
+                <div class="stat-value">@_stats.TotalLogs</div>
+                <div class="stat-label">Total Operations</div>
+            </div>
+            <div class="tg-stat">
+                <div class="stat-value" style="color: var(--tg-success);">@_stats.SuccessRate%</div>
+                <div class="stat-label">Success Rate</div>
+            </div>
+            <div class="tg-stat">
+                <div class="stat-value" style="color: @(_stats.AvgScore >= 70 ? "var(--tg-success)" : _stats.AvgScore >= 40 ? "var(--tg-warning)" : "var(--tg-error)");">@_stats.AvgScore.ToString("F0")</div>
+                <div class="stat-label">Avg Score</div>
+            </div>
+            <div class="tg-stat">
+                <div class="stat-value">@_stats.TotalSkills</div>
+                <div class="stat-label">Skills</div>
+            </div>
+            <div class="tg-stat">
+                <div class="stat-value">@_stats.TotalReflections</div>
+                <div class="stat-label">Reflections</div>
+            </div>
+            <div class="tg-stat">
+                <div class="stat-value">@_stats.TotalPrompts</div>
+                <div class="stat-label">Prompts</div>
+            </div>
+            <div class="tg-stat">
+                <div class="stat-value">@_stats.TotalPlans</div>
+                <div class="stat-label">Plans</div>
+            </div>
+            <div class="tg-stat">
+                <div class="stat-value">@_stats.TotalMemory</div>
+                <div class="stat-label">Memory</div>
+            </div>
+        </div>
+    }
+
+    <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 1.5rem;">
+        <!-- Recent Activity -->
+        <div class="tg-card">
+            <h3 style="font-size: 1rem; margin: 0 0 0.75rem 0;">Recent Activity</h3>
+            @if (_recentLogs.Count == 0)
+            {
+                <div class="text-dim" style="font-size: 0.85rem;">No activity recorded yet.</div>
+            }
+            else
+            {
+                <table style="width: 100%; border-collapse: collapse;">
+                    <thead>
+                        <tr style="border-bottom: 1px solid var(--tg-border); font-size: 0.78rem; color: var(--tg-text-dim);">
+                            <th style="padding: 4px 8px; text-align: left;">Time</th>
+                            <th style="padding: 4px 8px; text-align: left;">Operation</th>
+                            <th style="padding: 4px 8px; text-align: left;">Model</th>
+                            <th style="padding: 4px 8px; text-align: right;">Duration</th>
+                            <th style="padding: 4px 8px; text-align: right;">Score</th>
+                            <th style="padding: 4px 8px; text-align: center;">Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var log in _recentLogs)
+                        {
+                            <tr style="border-bottom: 1px solid var(--tg-border); font-size: 0.82rem;">
+                                <td style="padding: 4px 8px; white-space: nowrap; color: var(--tg-text-dim);">@log.Timestamp.ToString("MM-dd HH:mm")</td>
+                                <td style="padding: 4px 8px;"><span class="tg-tag">@log.Operation</span></td>
+                                <td style="padding: 4px 8px; color: var(--tg-text-dim); font-size: 0.78rem;">@(log.ModelUsed ?? "--")</td>
+                                <td style="padding: 4px 8px; text-align: right;">@(log.DurationMs > 0 ? $"{log.DurationMs}ms" : "--")</td>
+                                <td style="padding: 4px 8px; text-align: right;">
+                                    @if (log.Score.HasValue)
+                                    {
+                                        <span style="color: @(log.Score >= 70 ? "var(--tg-success)" : log.Score >= 40 ? "var(--tg-warning)" : "var(--tg-error)");">@log.Score.Value.ToString("F0")</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="text-dim">--</span>
+                                    }
+                                </td>
+                                <td style="padding: 4px 8px; text-align: center;">
+                                    <span class="status-dot @(log.Success ? "ready" : "error")" style="display: inline-block;"></span>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                <div style="margin-top: 0.5rem; text-align: right;">
+                    <a href="/self-improver/logs" style="font-size: 0.82rem; color: var(--tg-success); text-decoration: none;">View all logs &rarr;</a>
+                </div>
+            }
+        </div>
+
+        <!-- Active Plans -->
+        <div class="tg-card">
+            <h3 style="font-size: 1rem; margin: 0 0 0.75rem 0;">Active Plans</h3>
+            @if (_activePlans.Count == 0)
+            {
+                <div class="text-dim" style="font-size: 0.85rem;">No active improvement plans.</div>
+            }
+            else
+            {
+                @foreach (var plan in _activePlans)
+                {
+                    <div style="padding: 8px 0; border-bottom: 1px solid var(--tg-border);">
+                        <div style="font-size: 0.85rem; font-weight: 500;">@plan.Title</div>
+                        <div style="display: flex; gap: 6px; margin-top: 4px;">
+                            <span class="tg-tag" style="font-size: 0.72rem;">@(plan.Priority ?? "medium")</span>
+                            <span class="tg-tag" style="font-size: 0.72rem;">@(plan.Status ?? "pending")</span>
+                        </div>
+                    </div>
+                }
+            }
+            <div style="margin-top: 0.5rem; text-align: right;">
+                <a href="/self-improver/plans" style="font-size: 0.82rem; color: var(--tg-success); text-decoration: none;">View all plans &rarr;</a>
+            </div>
+        </div>
+    </div>
+
+    @if (_error is not null)
+    {
+        <div class="tg-alert error" style="margin-top: 1rem;">@_error</div>
+    }
+</div>
+
+@code {
+    private bool _healthChecking;
+    private bool _zeroRouterOk;
+    private string? _healthInfo;
+    private string? _error;
+    private StatsDto? _stats;
+    private List<LogEntry> _recentLogs = new();
+    private List<PlanEntry> _activePlans = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAllAsync();
+    }
+
+    private async Task LoadAllAsync()
+    {
+        _error = null;
+        _healthChecking = true;
+        StateHasChanged();
+
+        var baseUri = Nav.BaseUri.TrimEnd('/');
+
+        // Load all data in parallel
+        var healthTask = CheckHealthAsync(baseUri);
+        var statusTask = LoadStatusAsync(baseUri);
+        var logsTask = LoadRecentLogsAsync(baseUri);
+        var plansTask = LoadActivePlansAsync(baseUri);
+
+        await Task.WhenAll(healthTask, statusTask, logsTask, plansTask);
+
+        _healthChecking = false;
+        StateHasChanged();
+    }
+
+    private async Task CheckHealthAsync(string baseUri)
+    {
+        try
+        {
+            var zeroRouterUrl = "http://localhost:5256";
+            var setting = await SettingsService.GetAsync("SelfImprover:ZeroRouterUrl");
+            if (setting is not null && !string.IsNullOrWhiteSpace(setting.Value))
+                zeroRouterUrl = setting.Value.TrimEnd('/');
+
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(5);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var response = await client.GetAsync($"{zeroRouterUrl}/health");
+            sw.Stop();
+            _zeroRouterOk = response.IsSuccessStatusCode;
+            _healthInfo = _zeroRouterOk ? $"{zeroRouterUrl} ({sw.ElapsedMilliseconds}ms)" : $"HTTP {(int)response.StatusCode}";
+        }
+        catch (Exception ex)
+        {
+            _zeroRouterOk = false;
+            _healthInfo = ex.Message.Length > 60 ? ex.Message[..60] + "..." : ex.Message;
+        }
+    }
+
+    private async Task LoadStatusAsync(string baseUri)
+    {
+        try
+        {
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(10);
+            var response = await client.GetAsync($"{baseUri}/api/self-improver/status");
+            if (response.IsSuccessStatusCode)
+            {
+                var json = await response.Content.ReadFromJsonAsync<StatusResponse>();
+                _stats = json?.Stats;
+            }
+        }
+        catch { /* non-critical */ }
+    }
+
+    private async Task LoadRecentLogsAsync(string baseUri)
+    {
+        try
+        {
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(10);
+            var response = await client.GetAsync($"{baseUri}/api/self-improver/logs?limit=10");
+            if (response.IsSuccessStatusCode)
+            {
+                _recentLogs = await response.Content.ReadFromJsonAsync<List<LogEntry>>() ?? new();
+            }
+        }
+        catch { /* non-critical */ }
+    }
+
+    private async Task LoadActivePlansAsync(string baseUri)
+    {
+        try
+        {
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(10);
+            var response = await client.GetAsync($"{baseUri}/api/self-improver/plans");
+            if (response.IsSuccessStatusCode)
+            {
+                var all = await response.Content.ReadFromJsonAsync<List<PlanEntry>>() ?? new();
+                _activePlans = all.Where(p => p.Status is "proposed" or "pending" or "approved" or "in-progress").Take(5).ToList();
+            }
+        }
+        catch { /* non-critical */ }
+    }
+
+    private sealed class StatusResponse
+    {
+        public bool ZeroRouterAvailable { get; set; }
+        public string? ZeroRouterUrl { get; set; }
+        public string? DefaultModel { get; set; }
+        public StatsDto? Stats { get; set; }
+    }
+
+    private sealed class StatsDto
+    {
+        public int TotalLogs { get; set; }
+        public int TotalReflections { get; set; }
+        public int TotalSkills { get; set; }
+        public int TotalPrompts { get; set; }
+        public int TotalPlans { get; set; }
+        public int TotalResearch { get; set; }
+        public int TotalMemory { get; set; }
+        public double AvgScore { get; set; }
+        public int SuccessRate { get; set; }
+    }
+
+    private sealed class LogEntry
+    {
+        public long Id { get; set; }
+        public DateTime Timestamp { get; set; }
+        public string Operation { get; set; } = "";
+        public string? ModelUsed { get; set; }
+        public int DurationMs { get; set; }
+        public double? Score { get; set; }
+        public bool Success { get; set; }
+    }
+
+    private sealed class PlanEntry
+    {
+        public int Id { get; set; }
+        public string Title { get; set; } = "";
+        public string? Priority { get; set; }
+        public string? Status { get; set; }
+    }
+}

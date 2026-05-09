@@ -3,6 +3,7 @@
 @inject LocalAppService AppService
 @inject AppScannerService Scanner
 @inject AppProcessManager ProcessManager
+@using Microsoft.JSInterop
 @using ToolGateway.Host.Data
 @using ToolGateway.Host.Services
 
@@ -74,11 +75,10 @@ else
             var syncResult = _syncResults.GetValueOrDefault(app.Id);
 
             <div class="tg-card la-card">
-                <!-- Header -->
-                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.5rem;">
+                <!-- Header row: badge + status + toggle + delete -->
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.25rem;">
                     <div style="display: flex; align-items: center; gap: 0.75rem;">
                         <span class="la-type-badge @app.AppType">@(app.AppType ?? "?")</span>
-                        <h3 style="font-size: 1.05rem; margin: 0;">@app.Name</h3>
                         @if (isRunning)
                         {
                             <span class="status-badge ready"><span class="status-dot ready"></span>Running</span>
@@ -98,6 +98,8 @@ else
                                 @onclick="() => DeleteAppAsync(app.Id)" title="Remove">X</button>
                     </div>
                 </div>
+                <!-- App name on its own line -->
+                <h3 style="font-size: 1.05rem; margin: 0 0 0.5rem 0;">@app.Name</h3>
 
                 <!-- Description -->
                 @if (!string.IsNullOrWhiteSpace(app.Description))
@@ -965,11 +967,23 @@ else
 
     private async Task DeleteAppAsync(int id)
     {
+        var app = _apps.FirstOrDefault(a => a.Id == id);
+        var name = app?.Name ?? $"App #{id}";
+        if (!await ConfirmAsync($"Delete '{name}'? This cannot be undone."))
+            return;
+
         ProcessManager.Stop(id);
         await AppService.DeleteComponentsForAppAsync(id);
         await AppService.DeleteAsync(id);
         _appComponents.Remove(id);
         await LoadAppsAsync();
+    }
+
+    [Inject] private IJSRuntime JS { get; set; } = default!;
+
+    private async Task<bool> ConfirmAsync(string message)
+    {
+        return await JS.InvokeAsync<bool>("confirm", message);
     }
 
     private void ResetEditFields()

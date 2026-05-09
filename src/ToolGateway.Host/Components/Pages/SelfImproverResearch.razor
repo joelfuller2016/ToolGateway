@@ -1,0 +1,313 @@
+@page "/self-improver/research"
+@rendermode InteractiveServer
+@using ToolGateway.Host.Services
+@inject IHttpClientFactory HttpClientFactory
+@inject NavigationManager Nav
+
+<PageTitle>ToolGateway - Self-Improver Research</PageTitle>
+<SelfImproverNav />
+
+<div class="page-header">
+    <h1>Research</h1>
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error" style="margin-bottom: 1rem;">@_error</div>
+}
+
+<!-- Search Bar -->
+<div class="tg-card" style="margin-bottom: 1.5rem;">
+    <label class="form-label">Research Query</label>
+    <div style="display: flex; gap: 0.75rem; align-items: flex-start;">
+        <textarea class="form-input" rows="2" style="flex: 1; font-size: 0.85rem;" @bind="_query"
+                  placeholder="Enter a research query... e.g. 'best practices for prompt engineering'"></textarea>
+        <button class="tg-btn success" style="white-space: nowrap; align-self: flex-end;"
+                @onclick="ExecuteResearchAsync" disabled="@(_researching || string.IsNullOrWhiteSpace(_query))">
+            @if (_researching) { <span class="tg-spinner"></span> }
+            Research
+        </button>
+    </div>
+</div>
+
+<!-- Research Results -->
+@if (_researching)
+{
+    <div class="tg-card" style="margin-bottom: 1.5rem;">
+        <span class="tg-spinner"></span> Researching... this may take a moment.
+    </div>
+}
+else if (_researchResponse is not null)
+{
+    <div class="tg-card" style="margin-bottom: 1.5rem; border-color: var(--tg-success);">
+        <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 0.75rem;">
+            <h3 style="font-size: 1rem; margin: 0;">Results</h3>
+            @if (_researchResponse.FromCache)
+            {
+                <span class="tg-tag" style="background: rgba(255,193,7,0.15); color: var(--tg-warning); border-color: var(--tg-warning);">Cached</span>
+            }
+            else
+            {
+                <span class="tg-tag" style="background: rgba(78,204,163,0.15); color: var(--tg-success); border-color: var(--tg-success);">Fresh</span>
+            }
+        </div>
+
+        <div style="margin-bottom: 0.75rem;">
+            <label class="form-label">Query</label>
+            <div style="font-size: 0.85rem; color: var(--tg-text-dim);">@_researchResponse.Query</div>
+        </div>
+
+        @if (!string.IsNullOrEmpty(_researchResponse.Summary))
+        {
+            <div style="margin-bottom: 0.75rem;">
+                <label class="form-label">Summary</label>
+                <div style="background: var(--tg-bg); border: 1px solid var(--tg-border); border-radius: 6px; padding: 12px; font-size: 0.85rem; white-space: pre-wrap; line-height: 1.5;">@_researchResponse.Summary</div>
+            </div>
+        }
+
+        @if (_researchResponse.Results.Count > 0)
+        {
+            <div>
+                <label class="form-label">Sources (@_researchResponse.Results.Count)</label>
+                @foreach (var result in _researchResponse.Results)
+                {
+                    var isExpanded = _expandedResultId == result.Id;
+
+                    <div style="background: var(--tg-bg); border: 1px solid var(--tg-border); border-radius: 6px; padding: 10px; margin-bottom: 0.5rem;">
+                        <div style="display: flex; align-items: center; justify-content: space-between; cursor: pointer;"
+                             @onclick="() => ToggleResult(result.Id)">
+                            <div style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;">
+                                <span class="tg-tag">@result.Source</span>
+                                <span style="font-size: 0.82rem; color: var(--tg-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                                    @(result.ResultSummary ?? result.Query)
+                                </span>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+                                <span style="font-size: 0.78rem; color: @RelevanceColor(result.Relevance);">
+                                    @((result.Relevance * 100).ToString("F0"))% relevant
+                                </span>
+                                <span style="color: var(--tg-text-dim); font-size: 0.85rem; transform: @(isExpanded ? "rotate(180deg)" : "rotate(0)"); transition: transform 0.2s;">
+                                    V
+                                </span>
+                            </div>
+                        </div>
+
+                        @if (isExpanded && !string.IsNullOrEmpty(result.ResultSummary))
+                        {
+                            <div style="border-top: 1px solid var(--tg-border); padding-top: 0.5rem; margin-top: 0.5rem; font-size: 0.82rem; white-space: pre-wrap;">
+                                @result.ResultSummary
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    </div>
+}
+
+<!-- Recent Research from Logs -->
+<div style="margin-top: 1rem;">
+    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75rem;">
+        <h2 style="font-size: 1rem; margin: 0;">Recent Research</h2>
+        <button class="tg-btn sm" @onclick="LoadRecentResearchAsync" disabled="@_loadingLogs">
+            @if (_loadingLogs) { <span class="tg-spinner"></span> } Refresh
+        </button>
+    </div>
+
+    @if (_loadingLogs)
+    {
+        <div class="tg-card">
+            <span class="tg-spinner"></span> Loading recent research...
+        </div>
+    }
+    else if (_recentLogs.Count == 0)
+    {
+        <div class="tg-card text-dim">
+            No recent research activity found.
+        </div>
+    }
+    else
+    {
+        @foreach (var log in _recentLogs)
+        {
+            <div class="tg-card" style="margin-bottom: 0.5rem;">
+                <div style="display: flex; align-items: flex-start; justify-content: space-between;">
+                    <div style="flex: 1; min-width: 0;">
+                        <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
+                            <span class="status-badge @(log.Success ? "ready" : "error")">
+                                <span class="status-dot @(log.Success ? "ready" : "error")"></span>
+                                @(log.Success ? "OK" : "Fail")
+                            </span>
+                            @if (!string.IsNullOrEmpty(log.AppName))
+                            {
+                                <span class="tg-tag">@log.AppName</span>
+                            }
+                            @if (log.DurationMs > 0)
+                            {
+                                <span class="text-dim" style="font-size: 0.78rem;">@(log.DurationMs)ms</span>
+                            }
+                        </div>
+                        <p style="font-size: 0.85rem; color: var(--tg-text-dim); margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                            @(log.InputSummary ?? "(no query recorded)")
+                        </p>
+                        @if (!string.IsNullOrEmpty(log.OutputSummary))
+                        {
+                            <p style="font-size: 0.82rem; color: var(--tg-text-dim); margin: 4px 0 0 0; opacity: 0.7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                                @Truncate(log.OutputSummary, 120)
+                            </p>
+                        }
+                    </div>
+                    <span class="text-dim" style="font-size: 0.78rem; white-space: nowrap; margin-left: 12px;">
+                        @log.Timestamp.ToString("yyyy-MM-dd HH:mm")
+                    </span>
+                </div>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    // Research query
+    private string _query = "";
+    private bool _researching;
+    private ResearchResponse? _researchResponse;
+    private string? _error;
+
+    // Recent logs
+    private List<LogEntry> _recentLogs = new();
+    private bool _loadingLogs = true;
+
+    // Expand
+    private int? _expandedResultId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadRecentResearchAsync();
+    }
+
+    private async Task ExecuteResearchAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_query)) return;
+
+        _researching = true;
+        _error = null;
+        _researchResponse = null;
+        _expandedResultId = null;
+        StateHasChanged();
+
+        try
+        {
+            var baseUri = Nav.BaseUri.TrimEnd('/');
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(60);
+
+            var payload = new { query = _query.Trim() };
+            var response = await client.PostAsJsonAsync($"{baseUri}/api/self-improver/research", payload);
+
+            if (response.IsSuccessStatusCode)
+            {
+                _researchResponse = await response.Content.ReadFromJsonAsync<ResearchResponse>();
+                // Reload recent logs to include the new research
+                await LoadRecentResearchAsync();
+            }
+            else
+            {
+                var body = await response.Content.ReadAsStringAsync();
+                _error = $"Research failed: HTTP {(int)response.StatusCode} - {body}";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Research failed: {ex.Message}";
+        }
+        finally
+        {
+            _researching = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadRecentResearchAsync()
+    {
+        _loadingLogs = true;
+        StateHasChanged();
+
+        try
+        {
+            var baseUri = Nav.BaseUri.TrimEnd('/');
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(30);
+
+            var url = $"{baseUri}/api/self-improver/logs?operation=research&limit=20";
+            var response = await client.GetAsync(url);
+
+            if (response.IsSuccessStatusCode)
+            {
+                _recentLogs = await response.Content.ReadFromJsonAsync<List<LogEntry>>() ?? new();
+                _recentLogs = _recentLogs.OrderByDescending(l => l.Timestamp).ToList();
+            }
+            else
+            {
+                _recentLogs = new();
+            }
+        }
+        catch
+        {
+            _recentLogs = new();
+        }
+        finally
+        {
+            _loadingLogs = false;
+            StateHasChanged();
+        }
+    }
+
+    private void ToggleResult(int id)
+    {
+        _expandedResultId = _expandedResultId == id ? null : id;
+    }
+
+    private static string Truncate(string text, int maxLength)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxLength) return text;
+        return text[..maxLength] + "...";
+    }
+
+    private static string RelevanceColor(double relevance) => relevance switch
+    {
+        >= 0.8 => "var(--tg-success)",
+        >= 0.5 => "var(--tg-warning)",
+        _ => "var(--tg-text-dim)"
+    };
+
+    // DTOs
+    private sealed class ResearchResponse
+    {
+        public string Query { get; set; } = "";
+        public string Summary { get; set; } = "";
+        public bool FromCache { get; set; }
+        public List<ResearchResult> Results { get; set; } = new();
+    }
+
+    private sealed class ResearchResult
+    {
+        public int Id { get; set; }
+        public string Query { get; set; } = "";
+        public string Source { get; set; } = "";
+        public string? ResultSummary { get; set; }
+        public double Relevance { get; set; }
+        public DateTime CreatedAt { get; set; }
+    }
+
+    private sealed class LogEntry
+    {
+        public long Id { get; set; }
+        public DateTime Timestamp { get; set; }
+        public string Operation { get; set; } = "";
+        public string? AppName { get; set; }
+        public bool Success { get; set; }
+        public int DurationMs { get; set; }
+        public string? InputSummary { get; set; }
+        public string? OutputSummary { get; set; }
+    }
+}

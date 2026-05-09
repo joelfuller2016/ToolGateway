@@ -31,12 +31,15 @@ public sealed class ResponseTimeBenchmarkTest : IPluginTest<AiCounselPlugin>
                     "Prerequisites not met (install or ZeroRouter)", sw.Elapsed, null);
             }
 
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(120));
+
             var result = await _service.DeliberateAsync(
                 question: "Is Python or JavaScript better for scripting? One sentence answer.",
                 mode: "quick",
                 rounds: 1,
-                participants: [("zerorouter", "auto")],
-                ct: ct);
+                participants: null,  // Use ZeroRouter defaults (2 participants)
+                ct: cts.Token);
 
             sw.Stop();
 

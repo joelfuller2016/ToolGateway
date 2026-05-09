@@ -1,0 +1,242 @@
+@page "/self-improver/prompts"
+@rendermode InteractiveServer
+@using ToolGateway.Host.Services
+@inject IHttpClientFactory HttpClientFactory
+@inject NavigationManager Nav
+
+<PageTitle>ToolGateway - Self-Improver Prompts</PageTitle>
+<SelfImproverNav />
+
+<div class="page-header">
+    <h1>Prompt Evolution</h1>
+    <button class="tg-btn sm" @onclick="LoadPromptsAsync" disabled="@_loading">
+        @if (_loading) { <span class="tg-spinner"></span> } Refresh
+    </button>
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error" style="margin-bottom: 1rem;">@_error</div>
+}
+
+<!-- Filter Bar -->
+<div class="tg-card" style="margin-bottom: 1rem;">
+    <div style="display: flex; gap: 0.75rem; align-items: flex-end; flex-wrap: wrap;">
+        <div>
+            <label class="form-label">App Name</label>
+            <input type="text" class="form-input" style="min-width: 160px;" @bind="_filterAppName"
+                   placeholder="Filter by app..." />
+        </div>
+        <div>
+            <label class="form-label">Task Type</label>
+            <input type="text" class="form-input" style="min-width: 160px;" @bind="_filterTaskType"
+                   placeholder="Filter by task type..." />
+        </div>
+        <button class="tg-btn sm" @onclick="LoadPromptsAsync">
+            Apply
+        </button>
+        <button class="tg-btn sm" @onclick="ClearFilters">
+            Clear
+        </button>
+        <span class="text-dim" style="font-size: 0.78rem; margin-left: auto;">
+            @_prompts.Count prompt(s)
+        </span>
+    </div>
+</div>
+
+<!-- Prompts List -->
+@if (_loading)
+{
+    <div class="tg-card">
+        <span class="tg-spinner"></span> Loading prompts...
+    </div>
+}
+else if (_prompts.Count == 0)
+{
+    <div class="tg-card text-dim">
+        No prompt versions found. Prompts evolve as the Self-Improver refines its approach over time.
+    </div>
+}
+else
+{
+    @foreach (var prompt in _prompts)
+    {
+        var isExpanded = _expandedId == prompt.Id;
+
+        <div class="tg-card" style="margin-bottom: 0.75rem; @(prompt.IsActive ? "border-left: 3px solid var(--tg-success);" : "")">
+            <!-- Card Header -->
+            <div style="display: flex; align-items: flex-start; justify-content: space-between; cursor: pointer;"
+                 @onclick="() => ToggleExpand(prompt.Id)">
+                <div style="flex: 1; min-width: 0;">
+                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap;">
+                        <span style="font-weight: 600; font-size: 0.9rem;">Gen @prompt.Generation</span>
+
+                        <!-- Score -->
+                        <span style="font-size: 0.85rem; font-weight: 500; color: @ScoreColor(prompt.Score);">
+                            @prompt.Score.ToString("F1")
+                        </span>
+
+                        @if (prompt.IsActive)
+                        {
+                            <span class="status-badge ready">
+                                <span class="status-dot ready"></span>
+                                Active
+                            </span>
+                        }
+
+                        <span class="text-dim" style="font-size: 0.78rem;">
+                            @prompt.EvaluationCount eval(s)
+                        </span>
+                    </div>
+
+                    <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                        @if (!string.IsNullOrEmpty(prompt.AppName))
+                        {
+                            <span class="tg-tag">@prompt.AppName</span>
+                        }
+                        @if (!string.IsNullOrEmpty(prompt.TaskType))
+                        {
+                            <span class="tg-tag">@prompt.TaskType</span>
+                        }
+                        @if (prompt.ParentId.HasValue)
+                        {
+                            <span class="text-dim" style="font-size: 0.78rem;">
+                                Evolved from #@prompt.ParentId
+                            </span>
+                        }
+                        <span class="text-dim" style="font-size: 0.78rem; margin-left: auto;">
+                            @prompt.CreatedAt.ToString("yyyy-MM-dd HH:mm")
+                        </span>
+                    </div>
+                </div>
+                <span style="color: var(--tg-text-dim); font-size: 0.85rem; margin-left: 12px; transform: @(isExpanded ? "rotate(180deg)" : "rotate(0)"); transition: transform 0.2s; flex-shrink: 0;">
+                    V
+                </span>
+            </div>
+
+            <!-- Expanded Content -->
+            @if (isExpanded)
+            {
+                <div style="border-top: 1px solid var(--tg-border); padding-top: 0.75rem; margin-top: 0.75rem;">
+                    <div style="margin-bottom: 0.75rem;">
+                        <label class="form-label">Prompt Text</label>
+                        <div style="background: var(--tg-bg); border: 1px solid var(--tg-border); border-radius: 6px; padding: 10px; font-size: 0.82rem; font-family: 'Cascadia Code', monospace; white-space: pre-wrap; max-height: 400px; overflow-y: auto;">@prompt.PromptText</div>
+                    </div>
+
+                    <div style="display: flex; gap: 1.5rem; font-size: 0.78rem; color: var(--tg-text-dim);">
+                        <span>ID: @prompt.Id</span>
+                        <span>Generation: @prompt.Generation</span>
+                        <span>Score: @prompt.Score.ToString("F2")</span>
+                        <span>Evaluations: @prompt.EvaluationCount</span>
+                        @if (prompt.ParentId.HasValue)
+                        {
+                            <span>Parent: #@prompt.ParentId</span>
+                        }
+                        <span>Created: @prompt.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss")</span>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+}
+
+@code {
+    private List<PromptEntry> _prompts = new();
+    private bool _loading = true;
+    private string? _error;
+
+    // Filters
+    private string _filterAppName = "";
+    private string _filterTaskType = "";
+
+    // Expand
+    private int? _expandedId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadPromptsAsync();
+    }
+
+    private async Task LoadPromptsAsync()
+    {
+        _loading = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            var baseUri = Nav.BaseUri.TrimEnd('/');
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(30);
+
+            var queryParams = new List<string> { "limit=50" };
+            if (!string.IsNullOrWhiteSpace(_filterAppName))
+                queryParams.Add($"appName={Uri.EscapeDataString(_filterAppName)}");
+            if (!string.IsNullOrWhiteSpace(_filterTaskType))
+                queryParams.Add($"taskType={Uri.EscapeDataString(_filterTaskType)}");
+
+            var url = $"{baseUri}/api/self-improver/prompts?{string.Join("&", queryParams)}";
+            var response = await client.GetAsync(url);
+
+            if (response.IsSuccessStatusCode)
+            {
+                _prompts = await response.Content.ReadFromJsonAsync<List<PromptEntry>>() ?? new();
+                // Active first, then by generation descending
+                _prompts = _prompts
+                    .OrderByDescending(p => p.IsActive)
+                    .ThenByDescending(p => p.Generation)
+                    .ThenByDescending(p => p.CreatedAt)
+                    .ToList();
+            }
+            else
+            {
+                _error = $"Failed to load prompts: HTTP {(int)response.StatusCode}";
+                _prompts = new();
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load prompts: {ex.Message}";
+            _prompts = new();
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+
+    private void ClearFilters()
+    {
+        _filterAppName = "";
+        _filterTaskType = "";
+        _ = LoadPromptsAsync();
+    }
+
+    private void ToggleExpand(int id)
+    {
+        _expandedId = _expandedId == id ? null : id;
+    }
+
+    private static string ScoreColor(double score) => score switch
+    {
+        >= 80 => "var(--tg-success)",
+        >= 50 => "var(--tg-warning)",
+        _ => "var(--tg-error)"
+    };
+
+    // DTO matching API response
+    private sealed class PromptEntry
+    {
+        public int Id { get; set; }
+        public string? AppName { get; set; }
+        public string? TaskType { get; set; }
+        public string PromptText { get; set; } = "";
+        public double Score { get; set; }
+        public int EvaluationCount { get; set; }
+        public int? ParentId { get; set; }
+        public int Generation { get; set; }
+        public bool IsActive { get; set; }
+        public DateTime CreatedAt { get; set; }
+    }
+}

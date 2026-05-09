@@ -69,6 +69,10 @@ public sealed class AiCounselPlugin : PluginBase<AiCounselConfig>
 
                 return Results.Content(result, "application/json");
             }
+            catch (TimeoutException ex)
+            {
+                return Results.Json(new { Error = ex.Message, ErrorType = "timeout" }, statusCode: 504);
+            }
             catch (HttpRequestException)
             {
                 return Results.StatusCode(503);

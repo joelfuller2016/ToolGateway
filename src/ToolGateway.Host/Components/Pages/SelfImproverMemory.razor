@@ -1,0 +1,318 @@
+@page "/self-improver/memory"
+@rendermode InteractiveServer
+@using ToolGateway.Host.Services
+@inject IHttpClientFactory HttpClientFactory
+@inject NavigationManager Nav
+
+<PageTitle>ToolGateway - Self-Improver Memory</PageTitle>
+<SelfImproverNav />
+
+<div class="page-header">
+    <h1>Memory Store</h1>
+    <button class="tg-btn sm" @onclick="LoadMemoryAsync" disabled="@_loading">
+        @if (_loading) { <span class="tg-spinner"></span> } Refresh
+    </button>
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error" style="margin-bottom: 1rem;">@_error</div>
+}
+@if (_success is not null)
+{
+    <div class="tg-alert success" style="margin-bottom: 1rem;">@_success</div>
+}
+
+<!-- Stats -->
+@if (!_loading)
+{
+    <div class="tg-stat-grid" style="margin-bottom: 1.5rem;">
+        <div class="tg-stat">
+            <div class="stat-value" style="color: var(--tg-text);">@_entries.Count</div>
+            <div class="stat-label">Total Entries</div>
+        </div>
+        <div class="tg-stat">
+            <div class="stat-value" style="color: var(--tg-success);">@_entries.Select(e => e.Category).Distinct().Count()</div>
+            <div class="stat-label">Categories</div>
+        </div>
+        <div class="tg-stat">
+            <div class="stat-value" style="color: var(--tg-accent);">@(_entries.Count > 0 ? _entries.Average(e => e.Confidence).ToString("P0") : "N/A")</div>
+            <div class="stat-label">Avg Confidence</div>
+        </div>
+        <div class="tg-stat">
+            <div class="stat-value" style="color: var(--tg-text-dim);">@_entries.Sum(e => e.AccessCount)</div>
+            <div class="stat-label">Total Accesses</div>
+        </div>
+    </div>
+}
+
+<!-- Filter Bar -->
+<div class="tg-card" style="margin-bottom: 1rem;">
+    <div style="display: flex; gap: 0.75rem; align-items: flex-end; flex-wrap: wrap;">
+        <div>
+            <label class="form-label">Category</label>
+            <select class="form-input" style="min-width: 160px;" @bind="_filterCategory" @bind:after="LoadMemoryAsync">
+                <option value="">All Categories</option>
+                @foreach (var cat in _categories)
+                {
+                    <option value="@cat">@cat</option>
+                }
+            </select>
+        </div>
+        <div>
+            <label class="form-label">Key</label>
+            <input type="text" class="form-input" style="min-width: 180px;" @bind="_filterKey"
+                   placeholder="Filter by key..." />
+        </div>
+        <button class="tg-btn sm" @onclick="LoadMemoryAsync">
+            Apply
+        </button>
+        <button class="tg-btn sm" @onclick="ClearFilters">
+            Clear
+        </button>
+        <span class="text-dim" style="font-size: 0.78rem; margin-left: auto;">
+            @_filteredEntries.Count entry(ies)
+        </span>
+    </div>
+</div>
+
+<!-- Memory Table -->
+@if (_loading)
+{
+    <div class="tg-card">
+        <span class="tg-spinner"></span> Loading memory entries...
+    </div>
+}
+else if (_filteredEntries.Count == 0)
+{
+    <div class="tg-card text-dim">
+        No memory entries found. Memory is populated as the Self-Improver learns from tasks.
+    </div>
+}
+else
+{
+    <div style="overflow-x: auto;">
+        <table style="width: 100%; border-collapse: collapse;">
+            <thead>
+                <tr style="border-bottom: 2px solid var(--tg-border); text-align: left; font-size: 0.82rem;">
+                    <th style="padding: 0.5rem;">Category</th>
+                    <th style="padding: 0.5rem;">Key</th>
+                    <th style="padding: 0.5rem;">Value</th>
+                    <th style="padding: 0.5rem; min-width: 120px;">Confidence</th>
+                    <th style="padding: 0.5rem;">Source</th>
+                    <th style="padding: 0.5rem; text-align: right;">Accesses</th>
+                    <th style="padding: 0.5rem;">Created</th>
+                    <th style="padding: 0.5rem; text-align: center;">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var entry in _filteredEntries)
+                {
+                    var isExpanded = _expandedId == entry.Id;
+
+                    <tr style="border-bottom: 1px solid var(--tg-border); cursor: pointer; @(isExpanded ? "background: rgba(15,52,96,0.15);" : "")"
+                        @onclick="() => ToggleExpand(entry.Id)">
+                        <td style="padding: 0.5rem;">
+                            <span class="tg-tag">@entry.Category</span>
+                        </td>
+                        <td style="padding: 0.5rem; font-size: 0.85rem; font-weight: 500;">@entry.Key</td>
+                        <td style="padding: 0.5rem; font-size: 0.82rem; color: var(--tg-text-dim); max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                            @Truncate(entry.Value, 80)
+                        </td>
+                        <td style="padding: 0.5rem;">
+                            <div style="display: flex; align-items: center; gap: 6px;">
+                                <div style="flex: 1; height: 6px; background: var(--tg-border); border-radius: 3px; overflow: hidden;">
+                                    <div style="height: 100%; width: @((entry.Confidence * 100).ToString("F0"))%; background: @ConfidenceColor(entry.Confidence); border-radius: 3px;"></div>
+                                </div>
+                                <span style="font-size: 0.78rem; color: var(--tg-text-dim); min-width: 36px; text-align: right;">@((entry.Confidence * 100).ToString("F0"))%</span>
+                            </div>
+                        </td>
+                        <td style="padding: 0.5rem; font-size: 0.82rem; color: var(--tg-text-dim);">@(entry.Source ?? "--")</td>
+                        <td style="padding: 0.5rem; font-size: 0.82rem; text-align: right;">@entry.AccessCount</td>
+                        <td style="padding: 0.5rem; font-size: 0.82rem; white-space: nowrap;">@entry.CreatedAt.ToString("yyyy-MM-dd HH:mm")</td>
+                        <td style="padding: 0.5rem; text-align: center;">
+                            <button class="tg-btn sm danger" style="font-size: 0.75rem; padding: 2px 8px;"
+                                    @onclick="() => DeleteEntryAsync(entry.Id)" @onclick:stopPropagation>
+                                Delete
+                            </button>
+                        </td>
+                    </tr>
+
+                    @if (isExpanded)
+                    {
+                        <tr style="border-bottom: 1px solid var(--tg-border);">
+                            <td colspan="8" style="padding: 1rem; background: rgba(15,52,96,0.08);">
+                                <label class="form-label">Full Value</label>
+                                <div style="background: var(--tg-bg); border: 1px solid var(--tg-border); border-radius: 6px; padding: 10px; font-size: 0.82rem; font-family: 'Cascadia Code', monospace; white-space: pre-wrap; max-height: 300px; overflow-y: auto;">@entry.Value</div>
+                                <div style="font-size: 0.78rem; color: var(--tg-text-dim); margin-top: 0.5rem;">
+                                    ID: @entry.Id | Source: @(entry.Source ?? "unknown") | Accesses: @entry.AccessCount | Created: @entry.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss")
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@code {
+    private List<MemoryEntry> _entries = new();
+    private List<MemoryEntry> _filteredEntries = new();
+    private List<string> _categories = new();
+    private bool _loading = true;
+    private string? _error;
+    private string? _success;
+
+    // Filters
+    private string _filterCategory = "";
+    private string _filterKey = "";
+
+    // Expand
+    private int? _expandedId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadMemoryAsync();
+    }
+
+    private async Task LoadMemoryAsync()
+    {
+        _loading = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            var baseUri = Nav.BaseUri.TrimEnd('/');
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(30);
+
+            var queryParams = new List<string> { "limit=100" };
+            if (!string.IsNullOrWhiteSpace(_filterCategory))
+                queryParams.Add($"category={Uri.EscapeDataString(_filterCategory)}");
+            if (!string.IsNullOrWhiteSpace(_filterKey))
+                queryParams.Add($"key={Uri.EscapeDataString(_filterKey)}");
+
+            var url = $"{baseUri}/api/self-improver/memory?{string.Join("&", queryParams)}";
+            var response = await client.GetAsync(url);
+
+            if (response.IsSuccessStatusCode)
+            {
+                _entries = await response.Content.ReadFromJsonAsync<List<MemoryEntry>>() ?? new();
+                _entries = _entries.OrderByDescending(e => e.CreatedAt).ToList();
+
+                // Build category list from all entries (fetch unfiltered for dropdown)
+                if (string.IsNullOrEmpty(_filterCategory) && string.IsNullOrEmpty(_filterKey))
+                {
+                    _categories = _entries.Select(e => e.Category).Distinct().OrderBy(c => c).ToList();
+                }
+            }
+            else
+            {
+                _error = $"Failed to load memory: HTTP {(int)response.StatusCode}";
+                _entries = new();
+            }
+
+            ApplyLocalFilter();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load memory: {ex.Message}";
+            _entries = new();
+            _filteredEntries = new();
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+
+    private void ApplyLocalFilter()
+    {
+        _filteredEntries = _entries;
+
+        if (!string.IsNullOrWhiteSpace(_filterKey))
+        {
+            _filteredEntries = _filteredEntries
+                .Where(e => e.Key.Contains(_filterKey, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+    }
+
+    private void ClearFilters()
+    {
+        _filterCategory = "";
+        _filterKey = "";
+        _ = LoadMemoryAsync();
+    }
+
+    private async Task DeleteEntryAsync(int id)
+    {
+        ClearMessages();
+
+        try
+        {
+            var baseUri = Nav.BaseUri.TrimEnd('/');
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(15);
+
+            var response = await client.DeleteAsync($"{baseUri}/api/self-improver/memory/{id}");
+
+            if (response.IsSuccessStatusCode)
+            {
+                _success = "Memory entry deleted.";
+                _expandedId = null;
+                await LoadMemoryAsync();
+            }
+            else
+            {
+                _error = $"Failed to delete entry: HTTP {(int)response.StatusCode}";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to delete entry: {ex.Message}";
+        }
+
+        StateHasChanged();
+    }
+
+    private void ToggleExpand(int id)
+    {
+        _expandedId = _expandedId == id ? null : id;
+    }
+
+    private void ClearMessages()
+    {
+        _error = null;
+        _success = null;
+    }
+
+    private static string Truncate(string text, int maxLength)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxLength) return text;
+        return text[..maxLength] + "...";
+    }
+
+    private static string ConfidenceColor(double confidence) => confidence switch
+    {
+        >= 0.8 => "var(--tg-success)",
+        >= 0.5 => "var(--tg-warning)",
+        _ => "var(--tg-error)"
+    };
+
+    // DTO matching API response
+    private sealed class MemoryEntry
+    {
+        public int Id { get; set; }
+        public string Category { get; set; } = "";
+        public string Key { get; set; } = "";
+        public string Value { get; set; } = "";
+        public double Confidence { get; set; }
+        public string? Source { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public int AccessCount { get; set; }
+    }
+}

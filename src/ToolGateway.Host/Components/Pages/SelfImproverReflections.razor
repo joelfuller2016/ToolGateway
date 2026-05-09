@@ -1,0 +1,226 @@
+@page "/self-improver/reflections"
+@rendermode InteractiveServer
+@using ToolGateway.Host.Services
+@inject IHttpClientFactory HttpClientFactory
+@inject NavigationManager Nav
+
+<PageTitle>ToolGateway - Self-Improver Reflections</PageTitle>
+<SelfImproverNav />
+
+<div class="page-header">
+    <h1>Reflections</h1>
+    <button class="tg-btn sm" @onclick="LoadReflectionsAsync" disabled="@_loading">
+        @if (_loading) { <span class="tg-spinner"></span> } Refresh
+    </button>
+</div>
+
+@if (_error is not null)
+{
+    <div class="tg-alert error" style="margin-bottom: 1rem;">@_error</div>
+}
+
+<!-- Filter Bar -->
+<div class="tg-card" style="margin-bottom: 1rem;">
+    <div style="display: flex; gap: 0.75rem; align-items: flex-end; flex-wrap: wrap;">
+        <div>
+            <label class="form-label">App Name</label>
+            <input type="text" class="form-input" style="min-width: 160px;" @bind="_filterAppName"
+                   placeholder="Filter by app..." />
+        </div>
+        <div>
+            <label class="form-label">Task Type</label>
+            <input type="text" class="form-input" style="min-width: 160px;" @bind="_filterTaskType"
+                   placeholder="Filter by task type..." />
+        </div>
+        <button class="tg-btn sm" @onclick="LoadReflectionsAsync">
+            Apply
+        </button>
+        <button class="tg-btn sm" @onclick="ClearFilters">
+            Clear
+        </button>
+        <span class="text-dim" style="font-size: 0.78rem; margin-left: auto;">
+            @_reflections.Count reflection(s)
+        </span>
+    </div>
+</div>
+
+<!-- Reflections List -->
+@if (_loading)
+{
+    <div class="tg-card">
+        <span class="tg-spinner"></span> Loading reflections...
+    </div>
+}
+else if (_reflections.Count == 0)
+{
+    <div class="tg-card text-dim">
+        No reflections found. Reflections are created automatically when the Self-Improver processes tasks.
+    </div>
+}
+else
+{
+    @foreach (var reflection in _reflections)
+    {
+        var isExpanded = _expandedId == reflection.Id;
+
+        <div class="tg-card" style="margin-bottom: 0.75rem;">
+            <!-- Card Header -->
+            <div style="display: flex; align-items: flex-start; justify-content: space-between; cursor: pointer;"
+                 @onclick="() => ToggleExpand(reflection.Id)">
+                <div style="flex: 1; min-width: 0;">
+                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap;">
+                        <span class="status-badge @OutcomeClass(reflection.Outcome)">
+                            <span class="status-dot @OutcomeClass(reflection.Outcome)"></span>
+                            @FormatOutcome(reflection.Outcome)
+                        </span>
+                        @if (!string.IsNullOrEmpty(reflection.AppName))
+                        {
+                            <span class="tg-tag">@reflection.AppName</span>
+                        }
+                        @if (!string.IsNullOrEmpty(reflection.TaskType))
+                        {
+                            <span class="tg-tag">@reflection.TaskType</span>
+                        }
+                        <span class="text-dim" style="font-size: 0.78rem;">
+                            @reflection.CreatedAt.ToString("yyyy-MM-dd HH:mm")
+                        </span>
+                    </div>
+                    <p style="font-size: 0.85rem; margin: 0; color: var(--tg-text); @(isExpanded ? "" : "overflow: hidden; text-overflow: ellipsis; white-space: nowrap;")">
+                        @(isExpanded ? reflection.ReflectionText : Truncate(reflection.ReflectionText, 150))
+                    </p>
+                </div>
+                <span style="color: var(--tg-text-dim); font-size: 0.85rem; margin-left: 12px; transform: @(isExpanded ? "rotate(180deg)" : "rotate(0)"); transition: transform 0.2s; flex-shrink: 0;">
+                    V
+                </span>
+            </div>
+
+            <!-- Expanded Content -->
+            @if (isExpanded)
+            {
+                <div style="border-top: 1px solid var(--tg-border); padding-top: 0.75rem; margin-top: 0.75rem;">
+                    <div style="margin-bottom: 0.75rem;">
+                        <label class="form-label">Full Reflection</label>
+                        <div style="background: var(--tg-bg); border: 1px solid var(--tg-border); border-radius: 6px; padding: 10px; font-size: 0.82rem; white-space: pre-wrap; max-height: 300px; overflow-y: auto;">@reflection.ReflectionText</div>
+                    </div>
+
+                    @if (!string.IsNullOrEmpty(reflection.ContextSummary))
+                    {
+                        <div style="margin-bottom: 0.75rem;">
+                            <label class="form-label">Context Summary</label>
+                            <div style="background: var(--tg-bg); border: 1px solid var(--tg-border); border-radius: 6px; padding: 10px; font-size: 0.82rem; white-space: pre-wrap; max-height: 200px; overflow-y: auto;">@reflection.ContextSummary</div>
+                        </div>
+                    }
+
+                    <div style="font-size: 0.78rem; color: var(--tg-text-dim);">
+                        ID: @reflection.Id | Created: @reflection.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss")
+                    </div>
+                </div>
+            }
+        </div>
+    }
+}
+
+@code {
+    private List<ReflectionEntry> _reflections = new();
+    private bool _loading = true;
+    private string? _error;
+
+    // Filters
+    private string _filterAppName = "";
+    private string _filterTaskType = "";
+
+    // Expand
+    private int? _expandedId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadReflectionsAsync();
+    }
+
+    private async Task LoadReflectionsAsync()
+    {
+        _loading = true;
+        _error = null;
+        StateHasChanged();
+
+        try
+        {
+            var baseUri = Nav.BaseUri.TrimEnd('/');
+            using var client = HttpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(30);
+
+            var queryParams = new List<string> { "limit=50" };
+            if (!string.IsNullOrWhiteSpace(_filterAppName))
+                queryParams.Add($"appName={Uri.EscapeDataString(_filterAppName)}");
+            if (!string.IsNullOrWhiteSpace(_filterTaskType))
+                queryParams.Add($"taskType={Uri.EscapeDataString(_filterTaskType)}");
+
+            var url = $"{baseUri}/api/self-improver/reflections?{string.Join("&", queryParams)}";
+            var response = await client.GetAsync(url);
+
+            if (response.IsSuccessStatusCode)
+            {
+                _reflections = await response.Content.ReadFromJsonAsync<List<ReflectionEntry>>() ?? new();
+                _reflections = _reflections.OrderByDescending(r => r.CreatedAt).ToList();
+            }
+            else
+            {
+                _error = $"Failed to load reflections: HTTP {(int)response.StatusCode}";
+                _reflections = new();
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load reflections: {ex.Message}";
+            _reflections = new();
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+
+    private void ClearFilters()
+    {
+        _filterAppName = "";
+        _filterTaskType = "";
+        _ = LoadReflectionsAsync();
+    }
+
+    private void ToggleExpand(int id)
+    {
+        _expandedId = _expandedId == id ? null : id;
+    }
+
+    private static string Truncate(string text, int maxLength)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxLength) return text;
+        return text[..maxLength] + "...";
+    }
+
+    private static string OutcomeClass(string? outcome) => outcome?.ToLowerInvariant() switch
+    {
+        "success" => "ready",
+        "failure" or "failed" or "error" => "error",
+        _ => "initializing"
+    };
+
+    private static string FormatOutcome(string? outcome)
+    {
+        if (string.IsNullOrEmpty(outcome)) return "Unknown";
+        return System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(outcome.ToLowerInvariant());
+    }
+
+    // DTO matching API response
+    private sealed class ReflectionEntry
+    {
+        public int Id { get; set; }
+        public string? AppName { get; set; }
+        public string? TaskType { get; set; }
+        public string ReflectionText { get; set; } = "";
+        public string? ContextSummary { get; set; }
+        public string Outcome { get; set; } = "";
+        public DateTime CreatedAt { get; set; }
+    }
+}

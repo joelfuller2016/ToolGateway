@@ -68,6 +68,11 @@ public interface ISelfImproverDataService
     /// </summary>
     Task IncrementSkillUsageAsync(int skillId, bool success, CancellationToken ct = default);
 
+    /// <summary>
+    /// Deletes a skill by ID. Returns true if found and deleted.
+    /// </summary>
+    Task<bool> DeleteSkillAsync(int id, CancellationToken ct = default);
+
     // ── Prompt Versions ───────────────────────────────────────────────────
 
     /// <summary>
@@ -123,6 +128,11 @@ public interface ISelfImproverDataService
         int id, string? status, string? priority, string? description,
         CancellationToken ct = default);
 
+    /// <summary>
+    /// Deletes an improvement plan by ID. Returns true if found and deleted.
+    /// </summary>
+    Task<bool> DeletePlanAsync(int id, CancellationToken ct = default);
+
     // ── Research ──────────────────────────────────────────────────────────
 
     /// <summary>
@@ -156,6 +166,11 @@ public interface ISelfImproverDataService
     Task<List<MemoryEntryDto>> GetMemoryAsync(
         string? category, string? key, int limit,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Deletes a memory entry by ID. Returns true if found and deleted.
+    /// </summary>
+    Task<bool> DeleteMemoryAsync(int id, CancellationToken ct = default);
 
     // ── Settings ──────────────────────────────────────────────────────────
 
