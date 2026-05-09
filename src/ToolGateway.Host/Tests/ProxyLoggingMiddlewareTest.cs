@@ -50,7 +50,7 @@ public sealed class ProxyLoggingMiddlewareTest : IPluginTest<ProxyGatewayMarker>
         {
             // Create a temporary API that points back to the gateway's own health endpoint
             tempApiName = $"__logtest-{Guid.NewGuid():N}__";
-            _registry.AddOrUpdate(new ProxyApiConfig
+            await _registry.AddOrUpdateAsync(new ProxyApiConfig
             {
                 Name = tempApiName,
                 BaseUrl = baseUrl,
@@ -130,7 +130,7 @@ public sealed class ProxyLoggingMiddlewareTest : IPluginTest<ProxyGatewayMarker>
             // Cleanup: remove temporary API if we created one
             if (tempApiName is not null)
             {
-                try { _registry.Remove(tempApiName); } catch { /* best effort */ }
+                try { await _registry.RemoveAsync(tempApiName); } catch { /* best effort */ }
             }
         }
 

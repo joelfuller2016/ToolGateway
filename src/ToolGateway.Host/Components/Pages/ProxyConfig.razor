@@ -231,7 +231,7 @@ else
         _headerValues.RemoveAt(index);
     }
 
-    private void SaveApi()
+    private async Task SaveApi()
     {
         _error = null;
         _success = null;
@@ -265,18 +265,18 @@ else
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        Registry.AddOrUpdate(_form);
+        await Registry.AddOrUpdateAsync(_form);
         _showForm = false;
         _success = $"API '{_form.Name}' saved successfully.";
         LoadApis();
     }
 
-    private void DeleteApi(string name)
+    private async Task DeleteApi(string name)
     {
         _error = null;
         _success = null;
 
-        if (Registry.Remove(name))
+        if (await Registry.RemoveAsync(name))
         {
             _success = $"API '{name}' deleted.";
             LoadApis();

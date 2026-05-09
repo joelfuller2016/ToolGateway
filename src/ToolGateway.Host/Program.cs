@@ -442,7 +442,7 @@ app.MapOpenApi();
 // Initialize proxy registry
 // ---------------------------------------------------------------------------
 var proxyRegistry = app.Services.GetRequiredService<ProxyApiRegistry>();
-proxyRegistry.LoadFromDatabase();
+await proxyRegistry.LoadFromDatabaseAsync();
 
 // Apply proxy log settings from configuration
 var proxyLogService = app.Services.GetRequiredService<ProxyLogService>();
@@ -585,19 +585,19 @@ api.MapGet("/proxy/apis/{name}", (string name, ProxyApiRegistry reg) =>
     return config is null ? Results.NotFound() : Results.Ok(config);
 });
 
-api.MapPost("/proxy/apis", (ProxyApiConfig config, ProxyApiRegistry reg) =>
+api.MapPost("/proxy/apis", async (ProxyApiConfig config, ProxyApiRegistry reg) =>
 {
     if (string.IsNullOrWhiteSpace(config.Name) || string.IsNullOrWhiteSpace(config.BaseUrl))
         return Results.BadRequest(new { Error = "Name and BaseUrl are required." });
     if (!Uri.TryCreate(config.BaseUrl, UriKind.Absolute, out var uri) ||
         (uri.Scheme != "http" && uri.Scheme != "https"))
         return Results.BadRequest(new { Error = "BaseUrl must be a valid http or https URL." });
-    reg.AddOrUpdate(config);
+    await reg.AddOrUpdateAsync(config);
     return Results.Ok(config);
 });
 
-api.MapDelete("/proxy/apis/{name}", (string name, ProxyApiRegistry reg) =>
-    reg.Remove(name) ? Results.Ok() : Results.NotFound());
+api.MapDelete("/proxy/apis/{name}", async (string name, ProxyApiRegistry reg) =>
+    await reg.RemoveAsync(name) ? Results.Ok() : Results.NotFound());
 
 api.MapGet("/proxy/logs", (ProxyLogService logs, string? apiName) =>
     Results.Ok(apiName is not null ? logs.GetByApi(apiName) : logs.GetAll()));
