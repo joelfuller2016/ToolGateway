@@ -365,46 +365,13 @@ var rxResumeConfig = app.Services.GetRequiredService<IOptions<RxResumeConfig>>()
 await pluginManager.RegisterPlugin(rxResumePlugin, rxResumeConfig);
 
 // ---------------------------------------------------------------------------
-// Auto-update all plugin repos on startup (clone if missing, pull if exists)
+// Plugin repo sync is on-demand via the "Pull All" / per-plugin Pull buttons in
+// the Local Apps UI (POST /local-apps/pull-all and /local-apps/{id}/pull).
+// Startup does NOT auto-pull — that behavior was removed 2026-04-17 to keep
+// boot time predictable and avoid destructive `git reset --hard` running
+// without user intent. GitUpdateService stays registered for the on-demand
+// endpoints.
 // ---------------------------------------------------------------------------
-{
-    var gitService = app.Services.GetRequiredService<GitUpdateService>();
-    var startupLogger = app.Services.GetRequiredService<ILogger<Program>>();
-
-    var pluginsToUpdate = new List<(string Name, string RepoUrl, string LocalPath, string? PostInstallCommand)>();
-
-    foreach (var (name, config) in new (string, IPluginConfig)[]
-    {
-        ("opencli", openCliConfig),
-        ("flaresolverr", flareSolverrConfig),
-        ("jobspy", jobSpyConfig),
-        ("resume-matcher-ai", resumeMatcherConfig),
-        ("linkedin-mcp", linkedInMcpConfig),
-        ("linkedin-easy-apply", linkedInEasyApplyConfig),
-        ("jobfunnel", jobFunnelConfig),
-        ("jobsync", jobSyncConfig),
-        ("linkedin-jobs-scraper", linkedInJobsScraperConfig)
-    })
-    {
-        if (config.Enabled &&
-            !string.IsNullOrWhiteSpace(config.RepositoryUrl) &&
-            !string.IsNullOrWhiteSpace(config.LocalPath))
-        {
-            pluginsToUpdate.Add((name, config.RepositoryUrl, config.LocalPath, config.PostInstallCommand));
-        }
-    }
-
-    if (pluginsToUpdate.Count > 0)
-    {
-        startupLogger.LogInformation("Auto-updating {Count} plugin repo(s) on startup...", pluginsToUpdate.Count);
-        var results = await gitService.UpdateAllPluginsAsync(pluginsToUpdate, CancellationToken.None);
-        foreach (var (name, result) in results)
-        {
-            startupLogger.LogInformation("  {Plugin}: {Status} ({Files} files, {Commits} commits)",
-                name, result.Success ? "OK" : "FAILED", result.FilesChanged, result.NewCommits);
-        }
-    }
-}
 
 await pluginManager.InitializeAllAsync(CancellationToken.None);
 
@@ -746,10 +713,28 @@ api.MapPost("/local-apps/{id:int}/launch", async (int id, LocalAppService svc, A
 {
     var app = await svc.GetByIdAsync(id, ct);
     if (app is null) return Results.NotFound();
+
+    // Multi-component: launch each enabled component in Order. Mirrors LocalApps.razor LaunchApp().
+    var components = await svc.GetComponentsAsync(app.Id, ct);
+    if (components.Count > 0)
+    {
+        var launched = new List<object>();
+        foreach (var comp in components.Where(c => c.IsEnabled).OrderBy(c => c.Order))
+        {
+            var workDir = !string.IsNullOrWhiteSpace(comp.WorkingDirectory)
+                ? Path.Combine(app.LocalPath, comp.WorkingDirectory)
+                : app.LocalPath;
+            var okComp = pm.LaunchComponent(app.Id, comp.Id, $"{app.Name}/{comp.Name}", comp.LaunchCommand, workDir);
+            launched.Add(new { id = comp.Id, name = comp.Name, launched = okComp, pid = pm.GetComponentPid(app.Id, comp.Id), port = comp.Port });
+        }
+        return Results.Ok(new { mode = "components", components = launched });
+    }
+
+    // Legacy single-command launch
     if (string.IsNullOrWhiteSpace(app.LaunchCommand))
-        return Results.BadRequest(new { Error = "No launch command configured." });
+        return Results.BadRequest(new { Error = "No launch command or components configured." });
     var ok = pm.Launch(app.Id, app.Name, app.LaunchCommand, app.LocalPath);
-    return ok ? Results.Ok(new { Pid = pm.GetPid(app.Id) }) : Results.StatusCode(500);
+    return ok ? Results.Ok(new { mode = "single", pid = pm.GetPid(app.Id) }) : Results.StatusCode(500);
 });
 
 api.MapPost("/local-apps/{id:int}/stop", (int id, AppProcessManager pm) =>

@@ -134,7 +134,13 @@ public sealed class LocalAppService
     }
 
     /// <summary>
-    /// Git pull (fetch + ff) for a local app.
+    /// Fetch origin and fast-forward the app's default branch (master/main) to origin.
+    /// Works regardless of which branch is currently checked out:
+    ///  - If you are ON the default branch, merges origin/&lt;default&gt; with --ff-only.
+    ///  - If you are on a feature branch, fast-forwards the local default branch without checking it out
+    ///    (via `git fetch origin &lt;branch&gt;:&lt;branch&gt;`). Your working tree stays on the feature branch.
+    /// If the local default branch has diverged from origin (non-ff), this is reported as a soft note
+    /// rather than a hard failure — the user can resolve manually.
     /// </summary>
     public async Task<GitSyncResult> PullAsync(LocalAppEntity app, CancellationToken ct)
     {
@@ -144,32 +150,102 @@ public sealed class LocalAppService
         var output = new StringBuilder();
         try
         {
-            var pullResult = await Cli.Wrap("git")
-                .WithArguments(["-C", app.LocalPath, "pull", "--ff-only"])
+            // Step 1: Detect default branch from origin/HEAD (fallback to main → master).
+            var defaultBranch = await DetectDefaultBranchAsync(app.LocalPath, ct);
+            output.AppendLine($"Default branch: {defaultBranch}");
+
+            // Step 2: Fetch origin (all refs + prune).
+            var fetchResult = await Cli.Wrap("git")
+                .WithArguments(["-C", app.LocalPath, "fetch", "origin", "--prune"])
                 .WithValidation(CommandResultValidation.None)
                 .ExecuteBufferedAsync(ct);
+            if (!string.IsNullOrWhiteSpace(fetchResult.StandardOutput)) output.AppendLine(fetchResult.StandardOutput);
+            if (!string.IsNullOrWhiteSpace(fetchResult.StandardError)) output.AppendLine(fetchResult.StandardError);
+            if (fetchResult.ExitCode != 0)
+                return new GitSyncResult(false, output.ToString().Trim());
 
-            output.AppendLine(pullResult.StandardOutput);
-            if (!string.IsNullOrWhiteSpace(pullResult.StandardError))
-                output.AppendLine(pullResult.StandardError);
+            // Step 3: Figure out which branch is currently checked out.
+            var curBranchResult = await Cli.Wrap("git")
+                .WithArguments(["-C", app.LocalPath, "rev-parse", "--abbrev-ref", "HEAD"])
+                .WithValidation(CommandResultValidation.None)
+                .ExecuteBufferedAsync(ct);
+            var currentBranch = curBranchResult.StandardOutput.Trim();
 
-            if (pullResult.ExitCode == 0)
+            // Step 4: Fast-forward the default branch to origin.
+            if (string.Equals(currentBranch, defaultBranch, StringComparison.Ordinal))
             {
-                await using var db = _dbFactory.CreateDbContext();
-                var entity = await db.LocalApps.FindAsync([app.Id], ct);
-                if (entity is not null)
+                // On the default branch — plain ff-only merge.
+                var mergeResult = await Cli.Wrap("git")
+                    .WithArguments(["-C", app.LocalPath, "merge", "--ff-only", $"origin/{defaultBranch}"])
+                    .WithValidation(CommandResultValidation.None)
+                    .ExecuteBufferedAsync(ct);
+                if (!string.IsNullOrWhiteSpace(mergeResult.StandardOutput)) output.AppendLine(mergeResult.StandardOutput);
+                if (!string.IsNullOrWhiteSpace(mergeResult.StandardError)) output.AppendLine(mergeResult.StandardError);
+                if (mergeResult.ExitCode != 0)
+                    return new GitSyncResult(false, output.ToString().Trim());
+            }
+            else
+            {
+                // On a feature branch — ff-update the default branch without checking it out.
+                // `git fetch origin master:master` only succeeds if it's a fast-forward.
+                var ffResult = await Cli.Wrap("git")
+                    .WithArguments(["-C", app.LocalPath, "fetch", "origin", $"{defaultBranch}:{defaultBranch}"])
+                    .WithValidation(CommandResultValidation.None)
+                    .ExecuteBufferedAsync(ct);
+                if (!string.IsNullOrWhiteSpace(ffResult.StandardOutput)) output.AppendLine(ffResult.StandardOutput);
+                if (!string.IsNullOrWhiteSpace(ffResult.StandardError)) output.AppendLine(ffResult.StandardError);
+                if (ffResult.ExitCode != 0)
                 {
-                    entity.LastSynced = DateTime.UtcNow;
-                    await db.SaveChangesAsync(ct);
+                    output.AppendLine($"[note] Could not fast-forward local '{defaultBranch}' — branch has diverged from origin. Resolve manually (checkout {defaultBranch} and merge/rebase).");
                 }
+                output.AppendLine($"[info] Working tree stays on '{currentBranch}'. Local '{defaultBranch}' is now current with origin (if ff succeeded).");
             }
 
-            return new GitSyncResult(pullResult.ExitCode == 0, output.ToString().Trim());
+            // Step 5: Update LastSynced timestamp.
+            await using var db = _dbFactory.CreateDbContext();
+            var entity = await db.LocalApps.FindAsync([app.Id], ct);
+            if (entity is not null)
+            {
+                entity.LastSynced = DateTime.UtcNow;
+                await db.SaveChangesAsync(ct);
+            }
+
+            return new GitSyncResult(true, output.ToString().Trim());
         }
         catch (Exception ex)
         {
             return new GitSyncResult(false, $"Error: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Detects the default branch of a git repository. Tries origin/HEAD first,
+    /// then probes for "main", then falls back to "master".
+    /// </summary>
+    private static async Task<string> DetectDefaultBranchAsync(string localPath, CancellationToken ct)
+    {
+        // 1. origin/HEAD (set when the repo was cloned)
+        var symRef = await Cli.Wrap("git")
+            .WithArguments(["-C", localPath, "symbolic-ref", "refs/remotes/origin/HEAD"])
+            .WithValidation(CommandResultValidation.None)
+            .ExecuteBufferedAsync(ct);
+        if (symRef.ExitCode == 0)
+        {
+            var branch = symRef.StandardOutput.Trim().Replace("refs/remotes/origin/", "");
+            if (!string.IsNullOrWhiteSpace(branch))
+                return branch;
+        }
+
+        // 2. "main" exists remotely?
+        var mainCheck = await Cli.Wrap("git")
+            .WithArguments(["-C", localPath, "ls-remote", "--heads", "origin", "main"])
+            .WithValidation(CommandResultValidation.None)
+            .ExecuteBufferedAsync(ct);
+        if (mainCheck.ExitCode == 0 && !string.IsNullOrWhiteSpace(mainCheck.StandardOutput))
+            return "main";
+
+        // 3. Fall back to "master".
+        return "master";
     }
 
     /// <summary>
