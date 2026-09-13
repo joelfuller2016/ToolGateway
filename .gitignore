@@ -12,3 +12,6 @@ src/ToolGateway.Host/toolgateway.db-wal
 
 # Local MCP server artifact
 sqlite_mcp_server.db
+
+# Python catalog tooling
+scripts/__pycache__/

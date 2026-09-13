@@ -1,0 +1,105 @@
+"""Convert an existing mcpo server inventory to ToolGateway's canonical catalog.
+
+Input/output may contain credentials. Neither is printed. Output must be a new
+file outside a Git checkout, in an operator-protected configuration directory.
+"""
+import argparse
+import json
+import re
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+def convert(document):
+    servers = document.get("mcpServers")
+    if not isinstance(servers, dict):
+        raise ValueError("Expected an mcpServers object")
+    catalog, names, connections = [], set(), set()
+    for name, source in servers.items():
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,32}", name):
+            raise ValueError("Server names must be 1-32 letters, digits or hyphens")
+        if name.lower() in names:
+            raise ValueError("Duplicate server name (case-insensitive)")
+        names.add(name.lower())
+        if not isinstance(source, dict):
+            raise ValueError("Each server must be an object")
+        if source.get("disabled", False) is True:
+            continue
+        if "command" in source and "url" in source:
+            raise ValueError("Choose command or URL for each server")
+        item = {"Name": name, "Enabled": True}
+        if "command" in source:
+            if not isinstance(source["command"], str) or not source["command"].strip():
+                raise ValueError("Stdio command must be nonempty")
+            arguments = source.get("args", [])
+            if not isinstance(arguments, list) or any(not isinstance(a, str) for a in arguments):
+                raise ValueError("Stdio args must be an array of strings")
+            item.update(Transport="Stdio", Command=source["command"], Arguments=arguments)
+            if "cwd" in source:
+                if not isinstance(source["cwd"], str):
+                    raise ValueError("Stdio cwd must be a string")
+                item["WorkingDirectory"] = source["cwd"]
+            item["Environment"] = string_map(source.get("env", {}))
+        elif "url" in source:
+            url = source["url"]
+            if not isinstance(url, str):
+                raise ValueError("HTTP URL must be a string")
+            parsed = urlsplit(url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError("Use an HTTP(S) URL without embedded credentials")
+            transport = source.get("type", "http")
+            if transport not in ("http", "sse", "streamable_http", "streamable-http"):
+                raise ValueError("Unsupported HTTP transport")
+            item.update(Transport="Http", Url=url, Headers=string_map(source.get("headers", {})))
+        else:
+            raise ValueError("Enabled server needs a command or URL")
+        for incoming, outgoing in [("include_tools", "IncludeTools"), ("exclude_tools", "ExcludeTools")]:
+            values = source.get(incoming, [])
+            if not isinstance(values, list) or any(not isinstance(v, str) or not v for v in values):
+                raise ValueError("Tool filters must be arrays of nonempty tool names")
+            item[outgoing] = sorted(set(values))
+        if item["IncludeTools"] and item["ExcludeTools"]:
+            raise ValueError("Use include_tools or exclude_tools, not both")
+        # Do not register the same source under two aliases. Credentials and tool
+        # filters are part of identity because they can describe distinct permissions.
+        identity = json.dumps({k: v for k, v in item.items() if k != "Name"}, sort_keys=True)
+        if identity in connections:
+            raise ValueError("Duplicate enabled MCP connection; keep one canonical server name")
+        connections.add(identity)
+        catalog.append(item)
+    return {"Plugins": {"ToolAgent": {"McpServers": catalog}}}
+
+
+def string_map(value):
+    if not isinstance(value, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in value.items()):
+        raise ValueError("Environment and headers must map strings to strings")
+    return dict(value)
+
+
+def write_private_output(path, document):
+    path = Path(path).resolve()
+    if any((parent / ".git").exists() for parent in path.parents):
+        raise ValueError("Credential-bearing configuration must be outside a Git checkout")
+    if not path.parent.is_dir():
+        raise ValueError("Create a protected output directory first")
+    with path.open("x", encoding="utf-8") as output:
+        json.dump(document, output, indent=2, ensure_ascii=False)
+        output.write("\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    try:
+        with args.source.open(encoding="utf-8-sig") as source:
+            result = convert(json.load(source))
+        write_private_output(args.output, result)
+    except (ValueError, OSError):
+        parser.exit(2, "Catalog conversion failed. Check input shape, duplicate sources and the protected output path. Input values were not logged.\n")
+    print(f"Converted {len(result['Plugins']['ToolAgent']['McpServers'])} enabled MCP sources. Credentials were not printed.")
+
+
+if __name__ == "__main__":
+    main()
