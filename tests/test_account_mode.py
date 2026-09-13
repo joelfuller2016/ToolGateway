@@ -1,0 +1,158 @@
+"""Exercise two real account workers; no database, HTTP, or gateway mocks.
+
+Publish the host and set TOOLGATEWAY_ASSEMBLY, then run this file with Python 3.10+.
+"""
+
+import concurrent.futures
+from contextlib import closing
+import http.client
+import json
+import os
+from pathlib import Path
+import queue
+import secrets
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import uuid
+
+
+class Worker:
+    def __init__(self, directory: Path, assembly: Path):
+        self.directory = directory
+        self.key = secrets.token_urlsafe(32)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.log = (directory / "test-host.log").open("a", encoding="utf-8")
+        env = {name: value for name, value in os.environ.items()
+               if name.upper() in {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "DOTNET_ROOT"}}
+        env.update({
+            "TOOLGATEWAY_ACCOUNT_ID": directory.name,
+            "TOOLGATEWAY_ACCOUNT_DIRECTORY": str(directory),
+            "TOOLGATEWAY_ACCOUNT_KEY": self.key,
+            "ASPNETCORE_ENVIRONMENT": "Production",
+            "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+            "HOME": str(directory), "USERPROFILE": str(directory),
+            "APPDATA": str(directory), "LOCALAPPDATA": str(directory),
+            # Curated account configuration must override inherited host settings.
+            "Mcp__ApiKey": "inherited-key-must-not-work",
+            "Plugins__OpenCli__Enabled": "true",
+            "Plugins__OpenCli__DaemonAutoStart": "true",
+            "Proxy__Apis__0__Name": "inherited-private-api",
+            "Proxy__Apis__0__BaseUrl": "http://127.0.0.1:1",
+        })
+        self.process = subprocess.Popen(
+            [os.environ.get("DOTNET_EXECUTABLE", "dotnet"), str(assembly), "--contentRoot", str(assembly.parent)],
+            cwd=directory, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        ready = queue.Queue()
+
+        def read_output():
+            for line in self.process.stdout:
+                self.log.write(line)
+                if line.startswith("ACCOUNT_READY "):
+                    ready.put(json.loads(line[len("ACCOUNT_READY "):]))
+            ready.put(None)
+
+        self.reader = threading.Thread(target=read_output, daemon=True)
+        self.reader.start()
+        try:
+            record = ready.get(timeout=90)
+            assert record and record["accountId"] == directory.name, "Host did not report account readiness"
+            self.port = record["port"]
+        except BaseException:
+            self.close()
+            raise
+
+    def request(self, route, body=None, method="GET", expected=200, key=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        headers = {"Authorization": "Bearer " + (self.key if key is None else key),
+                   "Accept": "application/json, text/event-stream"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        try:
+            connection.request(method, route, json.dumps(body) if body is not None else None, headers)
+            response = connection.getresponse()
+            data = response.read().decode("utf-8")
+            assert response.status == expected, f"{method} {route}: expected {expected}, got {response.status}"
+            try:
+                return json.loads(data)
+            except json.JSONDecodeError:
+                return data
+        finally:
+            connection.close()
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=10)
+        self.reader.join(timeout=5)
+        self.process.stdout.close()
+        self.log.close()
+
+
+def main():
+    assembly = Path(os.environ["TOOLGATEWAY_ASSEMBLY"]).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="toolgateway-account-tests-") as temporary:
+        root = Path(temporary).resolve()
+        workers = []
+        try:
+            invalid = subprocess.run([os.environ.get('DOTNET_EXECUTABLE', 'dotnet'), str(assembly)],
+                cwd=root, env={**os.environ, 'TOOLGATEWAY_ACCOUNT_ID': 'invalid'},
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                timeout=20, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+                check=False)
+            assert invalid.returncode != 0, 'Partial account configuration must fail startup'
+            for label in ["ALICE", "BOB"]:
+                worker = Worker(root / str(uuid.uuid4()), assembly)
+                workers.append(worker)
+                assert worker.request("/api/account-context") == {
+                    "accountId": worker.directory.name, "hostExecutionEnabled": False}
+                assert worker.request("/api/proxy/apis") == [], "Host connection seeds must not reach new accounts"
+                worker.request("/api/settings", {"key": "private-note", "value": label, "category": "Personal"}, "POST")
+                worker.request("/api/proxy/apis", {"name": "mine", "baseUrl": "https://example.test", "enabled": True}, "POST")
+                assert worker.request("/api/proxy/apis")[0]["enabled"] is False
+                worker.request("/api/settings", key="", expected=401)
+                worker.request("/api/settings", key="inherited-key-must-not-work", expected=401)
+                for route in ["/", "/_blazor/negotiate", "/api/local-apps", "/api/local-apps/scan",
+                              "/api/tests/run", "/api/admin/update/opencli", "/proxy/mine/anything"]:
+                    worker.request(route, {}, "POST", expected=403)
+                listing = worker.request("/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}, "POST")
+                assert "gateway_status" in json.dumps(listing)
+                status = worker.request("/mcp", {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": {"name": "gateway_plugins", "arguments": {}}}, "POST")
+                assert "Initialized" not in json.dumps(status), "Account mode must not initialize inherited plugins"
+
+            alice, bob = workers
+            alice.request("/api/settings", key=bob.key, expected=401)
+            bob.request("/api/settings", key=alice.key, expected=401)
+
+            def check(index):
+                worker, expected = (alice, "ALICE") if index % 2 else (bob, "BOB")
+                settings = worker.request("/api/settings")
+                assert next(row["value"] for row in settings if row["key"] == "private-note") == expected
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(check, range(12)))
+            for worker, expected in [(alice, "ALICE"), (bob, "BOB")]:
+                with closing(sqlite3.connect(worker.directory / "toolgateway.sqlite")) as db:
+                    assert db.execute("SELECT Value FROM AppSettings WHERE Key = ?", ("private-note",)).fetchone()[0] == expected
+            alice.close()
+            workers.remove(alice)
+            restarted = Worker(alice.directory, assembly)
+            workers.append(restarted)
+            assert next(row["value"] for row in restarted.request("/api/settings") if row["key"] == "private-note") == "ALICE"
+            print("PASS: real account workers, authentication, independent databases and caches, inherited configuration rejection, host route denial, MCP, and persistence")
+        finally:
+            for worker in workers:
+                worker.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
@@ -34,6 +35,7 @@ using ToolGateway.Plugins.RxResume.HealthChecks;
 using Yarp.ReverseProxy.Forwarder;
 
 var builder = WebApplication.CreateBuilder(args);
+var accountMode = AccountMode.Configure(builder);
 
 // MCP is opt-in and authenticated separately from the local administration UI.
 var mcpApiKey = builder.Configuration["Mcp:ApiKey"];
@@ -79,9 +81,9 @@ builder.Services.AddSingleton<AppProcessManager>();
 // ---------------------------------------------------------------------------
 // EF Core SQLite
 // ---------------------------------------------------------------------------
-var dbPath = Path.Combine(builder.Environment.ContentRootPath, "toolgateway.db");
+var dbPath = accountMode?.DatabasePath ?? Path.Combine(builder.Environment.ContentRootPath, "toolgateway.db");
 builder.Services.AddDbContextFactory<ToolGatewayDbContext>(options =>
-    options.UseSqlite($"Data Source={dbPath}"));
+    options.UseSqlite(new SqliteConnectionStringBuilder { DataSource = dbPath }.ToString()));
 
 // ---------------------------------------------------------------------------
 // Proxy gateway services
@@ -217,6 +219,7 @@ builder.Services.AddHealthChecks()
 // Build
 // ---------------------------------------------------------------------------
 var app = builder.Build();
+accountMode?.Use(app);
 
 if (!string.IsNullOrWhiteSpace(mcpApiKey))
 {
@@ -291,7 +294,7 @@ if (!string.IsNullOrWhiteSpace(mcpApiKey))
         """CREATE INDEX IF NOT EXISTS "IX_AppComponents_LocalAppId" ON "AppComponents" ("LocalAppId")""");
 
     // Seed proxy API settings from appsettings.json if DB is empty (first run)
-    if (!await db.ProxyApiSettings.AnyAsync())
+    if (accountMode is null && !await db.ProxyApiSettings.AnyAsync())
     {
         var proxySettings = new ProxySettings();
         app.Configuration.GetSection("Proxy").Bind(proxySettings);
@@ -627,6 +630,7 @@ api.MapPost("/proxy/apis", async (ProxyApiConfig config, ProxyApiRegistry reg) =
     if (!Uri.TryCreate(config.BaseUrl, UriKind.Absolute, out var uri) ||
         (uri.Scheme != "http" && uri.Scheme != "https"))
         return Results.BadRequest(new { Error = "BaseUrl must be a valid http or https URL." });
+    if (accountMode is not null) config.Enabled = false;
     await reg.AddOrUpdateAsync(config);
     return Results.Ok(config);
 });
@@ -958,8 +962,11 @@ app.Map("/proxy/{apiName}/{**catchAll}", async (
 // Blazor
 // ---------------------------------------------------------------------------
 app.MapStaticAssets();
-app.MapRazorComponents<App>()
-    .AddInteractiveServerRenderMode();
+if (accountMode is null)
+{
+    app.MapRazorComponents<App>()
+        .AddInteractiveServerRenderMode();
+}
 
 // ---------------------------------------------------------------------------
 // Graceful shutdown: clean up plugins and managed processes (#53)

@@ -2,6 +2,10 @@
 
 Modular local API gateway wrapping external tools behind a unified REST API with Blazor Server UI.
 
+## Accounts and shared web access
+
+The [account worker mode](docs/account-mode.md) connects to ZeroRouter's new account portal. Users register and manage both applications in one web interface, with a separate SQLite database and worker process per account. Only the designated owner can select other accounts. Use this mode for account-based web access; the legacy Blazor interface described below is for trusted local administration.
+
 ## Quick Start
 
 ```bash

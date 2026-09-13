@@ -1,0 +1,103 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.DataProtection;
+
+namespace ToolGateway.Host.Services;
+
+/// <summary>
+/// One process, database, cache set, and data-protection key ring per account.
+/// Only the authenticated account portal can call this private worker.
+/// Host execution and Blazor circuits are deliberately outside this mode's surface.
+/// </summary>
+public sealed class AccountMode(string id, string directory, string accessKey)
+{
+    public string Id { get; } = id;
+    public string DirectoryPath { get; } = directory;
+    public string DatabasePath => Path.Combine(DirectoryPath, "toolgateway.sqlite");
+    private readonly byte[] _keyHash = SHA256.HashData(Encoding.UTF8.GetBytes("Bearer " + accessKey));
+
+    public static AccountMode? Configure(WebApplicationBuilder builder)
+    {
+        var id = Environment.GetEnvironmentVariable("TOOLGATEWAY_ACCOUNT_ID");
+        var directory = Environment.GetEnvironmentVariable("TOOLGATEWAY_ACCOUNT_DIRECTORY");
+        var key = Environment.GetEnvironmentVariable("TOOLGATEWAY_ACCOUNT_KEY");
+        if (id is null && directory is null && key is null) return null;
+        if (!Guid.TryParseExact(id, "D", out var guid) || guid.ToString() != id ||
+            string.IsNullOrEmpty(directory) || !Path.IsPathFullyQualified(directory) ||
+            Path.GetFileName(Path.TrimEndingDirectorySeparator(directory)) != id ||
+            string.IsNullOrEmpty(key) || key.Length < 32)
+            throw new InvalidOperationException("Invalid account worker configuration.");
+
+        Directory.CreateDirectory(directory);
+        if (File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))
+            throw new InvalidOperationException("Account storage cannot use reparse points.");
+        var mode = new AccountMode(id!, Path.GetFullPath(directory), key);
+        if (File.Exists(mode.DatabasePath) && File.GetAttributes(mode.DatabasePath).HasFlag(FileAttributes.ReparsePoint))
+            throw new InvalidOperationException("Invalid account database.");
+
+        // Never inherit the host's provider credentials, proxy seeds, plugin paths,
+        // or execution settings into a newly created account.
+        builder.Configuration.Sources.Clear();
+        var config = new Dictionary<string, string?>
+        {
+            ["AllowedHosts"] = "127.0.0.1;localhost",
+            ["Mcp:ApiKey"] = key,
+            ["Logging:LogLevel:Default"] = "Warning",
+            ["AccountMode:Id"] = id
+        };
+        foreach (var plugin in new[] { "OpenCli", "FlareSolverr", "JobSpy", "ResumeMatcherAI", "AiCounsel",
+                     "JobSync", "LinkedInJobsScraper", "LinkedInMcp", "LinkedInEasyApply", "JobFunnel",
+                     "SelfImprover", "JobOps", "RxResume" })
+        {
+            foreach (var flag in new[] { "Enabled", "DaemonAutoStart", "ContainerAutoStart", "AutoStart" })
+                config[$"Plugins:{plugin}:{flag}"] = "false";
+            config[$"Plugins:{plugin}:LocalPath"] = Path.Combine(directory, "plugins", plugin);
+        }
+        builder.Configuration.AddInMemoryCollection(config);
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddDataProtection()
+            .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(directory, "protection-keys")))
+            .SetApplicationName("ToolGateway-account-" + id);
+        return mode;
+    }
+
+    public void Use(WebApplication app)
+    {
+        app.Use(async (context, next) =>
+        {
+            var received = SHA256.HashData(Encoding.UTF8.GetBytes(context.Request.Headers.Authorization.ToString()));
+            if (!CryptographicOperations.FixedTimeEquals(received, _keyHash))
+            {
+                context.Response.StatusCode = 401;
+                return;
+            }
+            if (!RouteAllowed(context.Request.Method, context.Request.Path.Value ?? ""))
+            {
+                context.Response.StatusCode = 403;
+                return;
+            }
+            await next(context);
+        });
+        app.MapGet("/api/account-context", () => new { accountId = Id, hostExecutionEnabled = false });
+        app.Lifetime.ApplicationStarted.Register(() =>
+            Console.WriteLine("ACCOUNT_READY " + System.Text.Json.JsonSerializer.Serialize(new
+            {
+                accountId = Id, port = new Uri(app.Urls.Single()).Port
+            })));
+    }
+
+    public static bool RouteAllowed(string method, string path)
+    {
+        // ASP.NET has already unescaped Path. Reject nested encodings and path tricks.
+        if (path.Any(char.IsControl) || path.Contains('\\') || path.Contains('%') ||
+            path.Split('/').Any(part => part is "." or "..")) return false;
+        if (path == "/mcp" && (method is "GET" or "POST" or "DELETE")) return true;
+        if (method == "GET" && new[] { "/health", "/api/account-context", "/api/plugins", "/api/instructions",
+                "/api/settings", "/api/settings/categories", "/api/proxy/apis", "/api/proxy/logs" }.Contains(path)) return true;
+        if (method == "GET" && Regex.IsMatch(path, "^/api/plugins/[a-z0-9_-]+(/instructions)?$")) return true;
+        if (method == "POST" && (path is "/api/settings" or "/api/proxy/apis")) return true;
+        if ((method is "GET" or "DELETE") && Regex.IsMatch(path, "^/api/(settings|proxy/apis)/[^/]+$")) return true;
+        return method == "DELETE" && path == "/api/proxy/logs";
+    }
+}
