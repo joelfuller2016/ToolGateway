@@ -23,6 +23,13 @@ public sealed class ScopeRequirement : IAuthorizationRequirement
 /// </summary>
 public sealed class InternalAccessRequirement : IAuthorizationRequirement;
 
+/// <summary>
+/// Requirement present in every gateway policy: the current <c>Auth</c> configuration must be valid.
+/// A reload that fails validation (including changes to settings applied only at startup) makes every
+/// protected request fail closed until the gateway is restarted or the configuration is restored.
+/// </summary>
+public sealed class AuthConfigurationGuardRequirement : IAuthorizationRequirement;
+
 /// <summary>Succeeds <see cref="ScopeRequirement"/> when the user holds the scope.</summary>
 public sealed class ScopeAuthorizationHandler : AuthorizationHandler<ScopeRequirement>
 {
@@ -62,8 +69,12 @@ public sealed class InternalAccessAuthorizationHandler : AuthorizationHandler<In
             return Task.CompletedTask;
         }
 
-        if (!_options.CurrentValue.TrustLoopbackForInternal)
+        // An invalid reloaded configuration grants nothing; AuthConfigurationGuardHandler reports it.
+        if (!AuthConfigurationGuardHandler.TryGetCurrent(_options, out var options, out _) ||
+            !options.TrustLoopbackForInternal)
+        {
             return Task.CompletedTask;
+        }
 
         var httpContext = context.Resource as HttpContext ?? _httpContextAccessor.HttpContext;
         if (httpContext is null)
@@ -78,5 +89,57 @@ public sealed class InternalAccessAuthorizationHandler : AuthorizationHandler<In
             context.Succeed(requirement);
 
         return Task.CompletedTask;
+    }
+}
+
+/// <summary>
+/// Succeeds <see cref="AuthConfigurationGuardRequirement"/> only while the current <see cref="GatewayAuthOptions"/>
+/// pass validation; otherwise fails the authorization so the request is challenged or forbidden.
+/// </summary>
+public sealed class AuthConfigurationGuardHandler : AuthorizationHandler<AuthConfigurationGuardRequirement>
+{
+    private readonly IOptionsMonitor<GatewayAuthOptions> _options;
+    private readonly ILogger<AuthConfigurationGuardHandler> _logger;
+
+    /// <summary>Creates the handler.</summary>
+    public AuthConfigurationGuardHandler(IOptionsMonitor<GatewayAuthOptions> options, ILogger<AuthConfigurationGuardHandler> logger)
+    {
+        _options = options;
+        _logger = logger;
+    }
+
+    /// <inheritdoc />
+    protected override Task HandleRequirementAsync(
+        AuthorizationHandlerContext context,
+        AuthConfigurationGuardRequirement requirement)
+    {
+        if (TryGetCurrent(_options, out _, out var error))
+        {
+            context.Succeed(requirement);
+        }
+        else
+        {
+            _logger.LogWarning("Denying request: the current Auth configuration is invalid or requires a restart ({Error})", error);
+            context.Fail(new AuthorizationFailureReason(this, "Auth configuration is invalid; restart the gateway or restore the previous settings."));
+        }
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Reads the current options, returning false (with the validation message) when they fail validation.</summary>
+    internal static bool TryGetCurrent(IOptionsMonitor<GatewayAuthOptions> monitor, out GatewayAuthOptions options, out string? error)
+    {
+        try
+        {
+            options = monitor.CurrentValue;
+            error = null;
+            return true;
+        }
+        catch (OptionsValidationException ex)
+        {
+            options = null!;
+            error = ex.Message;
+            return false;
+        }
     }
 }

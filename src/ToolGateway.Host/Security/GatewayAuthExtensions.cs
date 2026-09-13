@@ -34,11 +34,12 @@ public static class GatewayAuthExtensions
                 $"Invalid '{GatewayAuthOptions.SectionName}' configuration: {string.Join("; ", errors)}");
         }
 
-        // Validate on every bind, not just at startup: appsettings.json reloads on change, and an
-        // invalid reload must fail closed (OptionsValidationException) instead of being applied silently.
+        // Validate on every bind, not just at startup: appsettings.json reloads on change. The validator also
+        // rejects reloads that change Auth:Enabled or Auth:Jwt, which are applied only at startup; the guard
+        // requirement added to every policy then denies protected requests until restart.
         services.AddOptions<GatewayAuthOptions>().Bind(section).ValidateOnStart();
-        // The validator also rejects reloads that change Auth:Jwt, which is only applied at startup.
-        services.AddSingleton<IValidateOptions<GatewayAuthOptions>>(new GatewayAuthOptionsValidator(authOptions.Jwt));
+        services.AddSingleton<IValidateOptions<GatewayAuthOptions>>(
+            new GatewayAuthOptionsValidator(authOptions.Enabled, authOptions.Jwt));
         services.AddHttpContextAccessor();
         services.AddHostedService<GatewayAuthStartupReporter>();
 
@@ -61,26 +62,37 @@ public static class GatewayAuthExtensions
 
         services.AddSingleton<IAuthorizationHandler, ScopeAuthorizationHandler>();
         services.AddSingleton<IAuthorizationHandler, InternalAccessAuthorizationHandler>();
+        services.AddSingleton<IAuthorizationHandler, AuthConfigurationGuardHandler>();
 
         services.AddAuthorization(options =>
         {
+            var guard = new AuthConfigurationGuardRequirement();
+
             if (!authOptions.Enabled)
             {
-                options.AddPolicy(GatewayScopes.InternalPolicy, p => p.RequireAssertion(_ => true));
-                options.AddPolicy(GatewayScopes.ToolsPolicy, p => p.RequireAssertion(_ => true));
-                options.AddPolicy(GatewayScopes.ChatPolicy, p => p.RequireAssertion(_ => true));
+                // Open, but still guarded: a rejected reload (for example Enabled=false -> true) must not leave the
+                // gateway silently open, so every endpoint — including those without metadata — passes the guard.
+                var openPolicy = new AuthorizationPolicyBuilder()
+                    .RequireAssertion(_ => true)
+                    .AddRequirements(guard)
+                    .Build();
+
+                options.AddPolicy(GatewayScopes.InternalPolicy, openPolicy);
+                options.AddPolicy(GatewayScopes.ToolsPolicy, openPolicy);
+                options.AddPolicy(GatewayScopes.ChatPolicy, openPolicy);
+                options.FallbackPolicy = openPolicy;
                 return;
             }
 
             var internalPolicy = new AuthorizationPolicyBuilder()
-                .AddRequirements(new InternalAccessRequirement())
+                .AddRequirements(new InternalAccessRequirement(), guard)
                 .Build();
 
             options.AddPolicy(GatewayScopes.InternalPolicy, internalPolicy);
             options.AddPolicy(GatewayScopes.ToolsPolicy, p =>
-                p.RequireAuthenticatedUser().AddRequirements(new ScopeRequirement(GatewayScopes.ToolsInvoke)));
+                p.RequireAuthenticatedUser().AddRequirements(new ScopeRequirement(GatewayScopes.ToolsInvoke), guard));
             options.AddPolicy(GatewayScopes.ChatPolicy, p =>
-                p.RequireAuthenticatedUser().AddRequirements(new ScopeRequirement(GatewayScopes.Chat)));
+                p.RequireAuthenticatedUser().AddRequirements(new ScopeRequirement(GatewayScopes.Chat), guard));
 
             // Every endpoint without explicit metadata (core /api routes, plugin-registered routes,
             // /proxy, the Blazor dashboard) is internal: admin scope or a direct local caller.
