@@ -63,6 +63,24 @@ public sealed class GatewayMcpAuthHttpTest : IPluginTest<ProxyGatewayMarker>
                 using var response = await client.SendAsync(request, ct);
                 if (response.StatusCode != expected) errors.Add($"{path}: expected {(int)expected}, got {(int)response.StatusCode}");
             }
+
+            // The MCP policy must observe the same fail-closed reload guard as the gateway policies.
+            try
+            {
+                ((IConfigurationBuilder)app.Configuration).AddInMemoryCollection(
+                    new Dictionary<string, string?> { ["Auth:Enabled"] = "false" });
+            }
+            catch (Exception ex) when (ex is Microsoft.Extensions.Options.OptionsValidationException ||
+                                       ex is AggregateException aggregate && aggregate.Flatten().InnerExceptions
+                                           .Any(e => e is Microsoft.Extensions.Options.OptionsValidationException))
+            {
+                // Startup-only authentication settings cannot change through a configuration reload.
+            }
+            using var afterReload = new HttpRequestMessage(HttpMethod.Get, "/mcp");
+            afterReload.Headers.Authorization = new("Bearer", mcpKey);
+            using var rejected = await client.SendAsync(afterReload, ct);
+            if (rejected.StatusCode != HttpStatusCode.Forbidden)
+                errors.Add($"MCP after invalid auth reload: expected 403, got {(int)rejected.StatusCode}");
         }
         finally { await app.StopAsync(CancellationToken.None); }
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,

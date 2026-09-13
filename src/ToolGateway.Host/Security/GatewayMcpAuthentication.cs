@@ -62,7 +62,8 @@ public static class GatewayMcpAuthenticationExtensions
         services.AddAuthentication().AddScheme<AuthenticationSchemeOptions, GatewayMcpAuthentication>(
             GatewayMcpAuthentication.SchemeName, _ => { });
         services.AddAuthorization(options => options.AddPolicy(GatewayMcpAuthentication.PolicyName,
-            policy => policy.AddAuthenticationSchemes(GatewayMcpAuthentication.SchemeName).RequireAuthenticatedUser()));
+            policy => policy.AddAuthenticationSchemes(GatewayMcpAuthentication.SchemeName)
+                .RequireAuthenticatedUser().AddRequirements(new AuthConfigurationGuardRequirement())));
         return services;
     }
 }
