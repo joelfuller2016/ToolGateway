@@ -35,7 +35,7 @@ def extract_stream(body):
             done = True
         elif payload:
             chunks.append(json.loads(payload))
-    if not done or not chunks or any("error" in chunk for chunk in chunks):
+    if not done or not chunks or any(not isinstance(chunk, dict) or "error" in chunk for chunk in chunks):
         raise ValueError("Stream ended without a successful completion and DONE")
     content = "".join(choice.get("delta", {}).get("content") or "" for chunk in chunks for choice in chunk.get("choices", []))
     trace = next((chunk["tool_trace"] for chunk in reversed(chunks) if "tool_trace" in chunk), {})
@@ -85,16 +85,21 @@ def verify(base, token, model, timeout, generate=False, expected_tool="gateway__
                         result = json.loads(body)
                         content = result["choices"][0]["message"].get("content") or ""
                         trace = result.get("tool_trace", {})
+                if not isinstance(content, str) or not isinstance(trace, dict) or not isinstance(trace.get("calls", []), list):
+                    raise ValueError("Invalid completion or trace structure")
                 calls = trace.get("calls", [])
+                if any(not isinstance(call, dict) for call in calls):
+                    raise ValueError("Invalid tool trace entry")
                 executed = any(call.get("name") == expected_tool and call.get("is_error") is False for call in calls)
                 passed = bool(content.strip()) and executed and trace.get("inference_calls", 0) >= 2
-            except (ValueError, KeyError, IndexError, TypeError):
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
                 passed = False
+                trace = {}
             checks.append({"check": "agent_sse" if stream else "agent_json", "passed": passed, "status": status,
                            "seconds": elapsed, "inference_calls": trace.get("inference_calls"),
                            "executed_tools": [call.get("name") for call in trace.get("calls", []) if call.get("is_error") is False]})
     return {"base_url": base, "model": model, "generation_requested": generate, "checks": checks,
-            "passed": all(check["passed"] for check in checks), "public": base.startswith("https://")}
+            "passed": all(check["passed"] for check in checks), "uses_https": base.startswith("https://")}
 
 
 def main():
@@ -114,7 +119,7 @@ def main():
         if not token or not 1 <= args.timeout <= 1800:
             raise ValueError("Empty credential or invalid timeout")
         report = verify(args.base_url, token, args.model, args.timeout, args.generate, args.expected_tool)
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         report = {"passed": False, "error": type(error).__name__}
     if args.report:
         with args.report.open("x", encoding="utf-8") as output:
