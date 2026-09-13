@@ -50,3 +50,5 @@ For the Dell deployment, the host runs on `http://127.0.0.1:5234`; ZeroRouter
 forwards authenticated `/mcp` requests and keeps the remaining host routes local.
 
 Reasoning workflow triggers, call budgets and evaluation gates: [Reasoning workflows](docs/REASONING_WORKFLOWS.md).
+
+Job discovery defaults, intentional alternatives and result deduplication: [Job adapters](docs/JOB_ADAPTERS.md).

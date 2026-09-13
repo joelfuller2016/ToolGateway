@@ -8,7 +8,7 @@ namespace ToolGateway.Plugins.JobOps;
 public sealed class JobOpsConfig : IPluginConfig
 {
     /// <inheritdoc />
-    public bool Enabled { get; set; } = true;
+    public bool Enabled { get; set; } = false;
 
     /// <inheritdoc />
     public string? RepositoryUrl { get; set; } = "https://github.com/DaKheera47/job-ops.git";
@@ -45,7 +45,7 @@ public sealed class JobOpsConfig : IPluginConfig
     /// <summary>
     /// Whether to automatically start the Docker container when the plugin initializes.
     /// </summary>
-    public bool ContainerAutoStart { get; set; } = true;
+    public bool ContainerAutoStart { get; set; } = false;
 
     /// <summary>
     /// Whether to pull the latest image on startup.

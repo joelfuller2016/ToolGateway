@@ -65,6 +65,8 @@ def scrape(req: ScrapeRequest):
 
         df = scrape_jobs(**kwargs)
         jobs = df.fillna("").to_dict(orient="records")
+        for job in jobs:
+            job["site_name"] = job.get("site_name") or job.get("site")
         elapsed = time.time() - start
         return {"jobs": jobs, "total_results": len(jobs), "error": None, "elapsed_seconds": round(elapsed, 2)}
     except Exception as exc:

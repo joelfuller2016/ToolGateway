@@ -8,7 +8,7 @@ namespace ToolGateway.Plugins.JobSync;
 public sealed class JobSyncConfig : IPluginConfig
 {
     /// <inheritdoc />
-    public bool Enabled { get; set; } = true;
+    public bool Enabled { get; set; } = false;
 
     /// <inheritdoc />
     public string? RepositoryUrl { get; set; } = "https://github.com/Gsync/jobsync.git";

@@ -26,14 +26,15 @@ public sealed class JobSpyService : IDisposable
     };
 
     public JobSpyService(ILogger<JobSpyService> logger, IOptions<JobSpyConfig> config)
+        : this(logger, config, null) { }
+
+    internal JobSpyService(ILogger<JobSpyService> logger, IOptions<JobSpyConfig> config, HttpMessageHandler? handler)
     {
         _logger = logger;
         _config = config.Value;
-        _httpClient = new HttpClient
-        {
-            BaseAddress = new Uri($"http://localhost:{_config.DaemonPort}"),
-            Timeout = TimeSpan.FromSeconds(_config.TimeoutSeconds)
-        };
+        _httpClient = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
+        _httpClient.BaseAddress = new Uri($"http://localhost:{_config.DaemonPort}");
+        _httpClient.Timeout = TimeSpan.FromSeconds(_config.TimeoutSeconds);
     }
 
     /// <summary>
@@ -41,13 +42,18 @@ public sealed class JobSpyService : IDisposable
     /// </summary>
     public async Task<JobSearchResponse> ScrapeAsync(JobSearchRequest request, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+        if (!_config.Enabled) return new JobSearchResponse { Error = "JobSpy is disabled." };
+        var sites = string.Join(",", (request.SiteName ?? _config.DefaultSites).Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Select(site => site.ToLowerInvariant()).Distinct(StringComparer.Ordinal));
+        if (sites.Length == 0) return new JobSearchResponse { Error = "At least one site must be selected." };
         try
         {
             var payload = new
             {
                 search_term = request.SearchTerm,
                 location = request.Location,
-                site_name = request.SiteName,
+                site_name = sites,
                 results_wanted = request.ResultsWanted,
                 country = request.Country,
                 is_remote = request.IsRemote,
@@ -58,15 +64,17 @@ public sealed class JobSpyService : IDisposable
             };
 
             var json = JsonSerializer.Serialize(payload, JsonOptions);
-            var content = new StringContent(json, Encoding.UTF8, "application/json");
+            using var content = new StringContent(json, Encoding.UTF8, "application/json");
 
-            var response = await _httpClient.PostAsync("/scrape", content, ct);
+            using var response = await _httpClient.PostAsync("/scrape", content, ct);
             response.EnsureSuccessStatusCode();
 
             var body = await response.Content.ReadAsStringAsync(ct);
             var result = JsonSerializer.Deserialize<JobSearchResponse>(body, JsonOptions);
 
-            return result ?? new JobSearchResponse { Error = "Failed to deserialize daemon response" };
+            if (result is null) return new JobSearchResponse { Error = "Failed to deserialize daemon response" };
+            if (result.Error is null) JobDeduplicator.Apply(result);
+            return result;
         }
         catch (TaskCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -78,7 +86,7 @@ public sealed class JobSpyService : IDisposable
             _logger.LogError(ex, "Failed to reach JobSpy daemon for scrape");
             return new JobSearchResponse { Error = $"Daemon not reachable: {ex.Message}" };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "JobSpy scrape failed");
             return new JobSearchResponse { Error = $"Scrape error: {ex.Message}" };

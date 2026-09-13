@@ -8,7 +8,7 @@ namespace ToolGateway.Plugins.JobFunnel;
 public sealed class JobFunnelConfig : IPluginConfig
 {
     /// <inheritdoc />
-    public bool Enabled { get; set; } = true;
+    public bool Enabled { get; set; } = false;
 
     /// <inheritdoc />
     public string? RepositoryUrl { get; set; } = "https://github.com/PaulMcInnis/JobFunnel.git";

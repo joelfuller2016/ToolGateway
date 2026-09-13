@@ -8,7 +8,7 @@ namespace ToolGateway.Plugins.LinkedInMcp;
 public sealed class LinkedInMcpConfig : IPluginConfig
 {
     /// <inheritdoc />
-    public bool Enabled { get; set; } = true;
+    public bool Enabled { get; set; } = false;
 
     /// <inheritdoc />
     public string? RepositoryUrl { get; set; } = "https://github.com/stickerdaniel/linkedin-mcp-server.git";

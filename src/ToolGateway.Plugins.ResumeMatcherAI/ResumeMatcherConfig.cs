@@ -9,7 +9,7 @@ namespace ToolGateway.Plugins.ResumeMatcherAI;
 public sealed class ResumeMatcherConfig : IPluginConfig
 {
     /// <inheritdoc />
-    public bool Enabled { get; set; } = true;
+    public bool Enabled { get; set; } = false;
 
     /// <inheritdoc />
     public string? RepositoryUrl { get; set; }
