@@ -116,6 +116,10 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
 
         routes.MapGet("/api/tool-agent/status", async (ToolRegistry registry, CancellationToken ct) =>
         {
+            // Never contact MCP servers (which may launch processes) unless the plugin is ready.
+            if (Status != PluginStatus.Ready)
+                return Results.Ok(new { Status = Status.ToString(), ToolCount = 0, Sources = Array.Empty<ToolSourceStatus>(), RetrievedAt = (DateTimeOffset?)null });
+
             var catalog = await registry.GetCatalogAsync(false, ct);
             return Results.Ok(new
             {

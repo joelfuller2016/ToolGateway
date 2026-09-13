@@ -98,6 +98,20 @@ public sealed class ToolNamingAndConfigTest : IPluginTest<ToolAgentPlugin>
         Check(invalid.Any(e => e.Contains("absolute http or https", StringComparison.Ordinal)), "Non-http URL not reported");
         Check(invalid.Any(e => e.Contains("not both", StringComparison.Ordinal)), "Include+Exclude conflict not reported");
 
+        var edgeCases = ToolAgentConfigValidator.Validate(new ToolAgentConfig
+        {
+            McpServers =
+            [
+                null!,
+                new McpServerConfig { Name = "bad name!", Enabled = false },
+                new McpServerConfig { Name = "weird", Command = "x", Transport = (McpTransportKind)99 }
+            ]
+        });
+        Check(edgeCases.Any(e => e.Contains("McpServers[0]: entry is empty", StringComparison.Ordinal)), "Null server entry not reported");
+        Check(!edgeCases.Any(e => e.Contains("bad name!", StringComparison.Ordinal)), "A disabled server was validated");
+        Check(edgeCases.Any(e => e.Contains("unsupported transport value 99", StringComparison.Ordinal)), "Undefined transport value not rejected");
+        Check(edgeCases.Count == 2, $"Expected exactly 2 edge-case errors, got {edgeCases.Count}: {string.Join("; ", edgeCases)}");
+
         sw.Stop();
         return Task.FromResult(new TestResult(errors.Count == 0, TestName, PluginName, Category,
             errors.Count == 0 ? "Naming, filtering, rendering, and validation behave correctly" : $"{errors.Count} check(s) failed",

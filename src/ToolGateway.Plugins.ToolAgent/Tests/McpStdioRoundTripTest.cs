@@ -13,7 +13,8 @@ namespace ToolGateway.Plugins.ToolAgent.Tests;
 /// </summary>
 /// <remarks>
 /// Requires <c>mcp-server-time</c> on PATH or in <c>~/.local/bin</c>
-/// (install with <c>uv tool install mcp-server-time</c>). Fails with an explicit message when absent.
+/// (install with <c>uv tool install mcp-server-time</c>). When it is absent the test reports a skip,
+/// because <c>/api/tests/run</c> executes every category and a missing optional dependency is not a defect.
 /// </remarks>
 public sealed class McpStdioRoundTripTest : IPluginTest<ToolAgentPlugin>
 {
@@ -32,8 +33,9 @@ public sealed class McpStdioRoundTripTest : IPluginTest<ToolAgentPlugin>
         var command = FindExecutable("mcp-server-time");
         if (command is null)
         {
-            return new TestResult(false, TestName, PluginName, Category,
-                "mcp-server-time not found on PATH or in ~/.local/bin (install: uv tool install mcp-server-time)",
+            sw.Stop();
+            return new TestResult(true, TestName, PluginName, Category,
+                "Skipped: mcp-server-time not found on PATH or in ~/.local/bin (install: uv tool install mcp-server-time)",
                 sw.Elapsed, null);
         }
 
@@ -67,20 +69,26 @@ public sealed class McpStdioRoundTripTest : IPluginTest<ToolAgentPlugin>
                 if (!tool.InputSchema.TryGetProperty("properties", out var props) || !props.TryGetProperty("timezone", out _))
                     errors.Add("get_current_time schema lacks the 'timezone' property");
 
-                var args = JsonDocument.Parse("""{"timezone":"UTC"}""").RootElement;
-                var result = await registry.InvokeAsync(tool.Name, args, ct);
+                var result = await registry.InvokeAsync(tool.Name, Json("""{"timezone":"UTC"}"""), ct);
                 if (result.IsError)
                     errors.Add($"get_current_time returned an error: {result.Content}");
                 else if (!result.Content.Contains("UTC", StringComparison.Ordinal) ||
                          !result.Content.Contains(DateTime.UtcNow.Year.ToString(), StringComparison.Ordinal))
                     errors.Add($"get_current_time output lacks timezone or current year: {result.Content}");
 
-                var invalid = await registry.InvokeAsync(tool.Name, JsonDocument.Parse("""{"timezone":"Not/AZone"}""").RootElement, ct);
+                var invalid = await registry.InvokeAsync(tool.Name, Json("""{"timezone":"Not/AZone"}"""), ct);
                 if (!invalid.IsError)
                     errors.Add("Invalid timezone was not reported as a tool error");
+
+                // Concurrent calls share one leased MCP client; none may fail or observe a disposed client.
+                var concurrent = await Task.WhenAll(Enumerable.Range(0, 5)
+                    .Select(_ => registry.InvokeAsync(tool.Name, Json("""{"timezone":"UTC"}"""), ct)));
+                var failedConcurrent = concurrent.Where(r => r.IsError).Select(r => r.Content).ToList();
+                if (failedConcurrent.Count > 0)
+                    errors.Add($"{failedConcurrent.Count} of 5 concurrent calls failed: {string.Join(" | ", failedConcurrent)}");
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             errors.Add($"Round trip failed: {ex.GetType().Name}: {ex.Message}");
         }
@@ -89,6 +97,12 @@ public sealed class McpStdioRoundTripTest : IPluginTest<ToolAgentPlugin>
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
             errors.Count == 0 ? "Listed and called get_current_time over stdio" : $"{errors.Count} check(s) failed",
             sw.Elapsed, errors.Count == 0 ? null : string.Join("\n", errors));
+    }
+
+    private static JsonElement Json(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
     }
 
     private static string? FindExecutable(string name)

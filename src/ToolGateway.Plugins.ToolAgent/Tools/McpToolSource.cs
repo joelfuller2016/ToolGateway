@@ -6,17 +6,27 @@ using ModelContextProtocol.Protocol;
 namespace ToolGateway.Plugins.ToolAgent.Tools;
 
 /// <summary>
-/// Tool source backed by an MCP server over stdio or HTTP. The client connects lazily, and a
-/// failed connection is discarded so the next call reconnects.
+/// Tool source backed by an MCP server over stdio or HTTP.
 /// </summary>
+/// <remarks>
+/// The client connects lazily. Every operation holds a lease on the client it uses, so a client that is
+/// retired (after a transport failure) or released at shutdown is disposed only when its last in-flight
+/// operation completes — concurrent callers never see a client disposed underneath them. Protocol-level
+/// errors (<c>McpException</c>) keep the session; only transport failures force a reconnect.
+/// </remarks>
 public sealed class McpToolSource : IToolSource
 {
     private readonly McpServerConfig _config;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger _logger;
+    private readonly object _gate = new();
+
+    // Serializes connection attempts. Intentionally never disposed: callers may still be waiting on it when the
+    // source is disposed, and SemaphoreSlim only needs disposal when its AvailableWaitHandle has been used.
     private readonly SemaphoreSlim _connectLock = new(1, 1);
-    private McpClient? _client;
-    private bool _disposed;
+
+    private ClientLease? _current; // guarded by _gate
+    private bool _disposed;        // guarded by _gate
 
     /// <summary>Creates a source for <paramref name="config"/>.</summary>
     public McpToolSource(McpServerConfig config, ILoggerFactory loggerFactory)
@@ -34,20 +44,24 @@ public sealed class McpToolSource : IToolSource
     /// <inheritdoc />
     public async Task<IReadOnlyList<SourceTool>> ListToolsAsync(CancellationToken ct)
     {
-        var client = await GetClientAsync(ct).ConfigureAwait(false);
+        var lease = await AcquireAsync(ct).ConfigureAwait(false);
         try
         {
-            var tools = await client.ListToolsAsync(cancellationToken: ct).ConfigureAwait(false);
+            var tools = await lease.Client.ListToolsAsync(cancellationToken: ct).ConfigureAwait(false);
             var names = FilterToolNames(tools.Select(t => t.Name), _config.IncludeTools, _config.ExcludeTools);
             return tools
                 .Where(t => names.Contains(t.Name))
                 .Select(t => new SourceTool(t.Name, t.Description, t.ProtocolTool.InputSchema))
                 .ToList();
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        catch (Exception ex) when (IsTransportFailure(ex))
         {
-            await ResetClientAsync(client).ConfigureAwait(false);
+            Retire(lease, ex);
             throw;
+        }
+        finally
+        {
+            await ReleaseAsync(lease).ConfigureAwait(false);
         }
     }
 
@@ -60,18 +74,21 @@ public sealed class McpToolSource : IToolSource
         ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
         ArgumentNullException.ThrowIfNull(arguments);
 
-        var client = await GetClientAsync(ct).ConfigureAwait(false);
+        var lease = await AcquireAsync(ct).ConfigureAwait(false);
         try
         {
             var args = arguments.ToDictionary(kv => kv.Key, kv => (object?)kv.Value, StringComparer.Ordinal);
-            var result = await client.CallToolAsync(toolName, args, cancellationToken: ct).ConfigureAwait(false);
+            var result = await lease.Client.CallToolAsync(toolName, args, cancellationToken: ct).ConfigureAwait(false);
             return new SourceToolResult(result.IsError == true, RenderContent(result));
         }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
+        catch (Exception ex) when (IsTransportFailure(ex))
         {
-            // Transport-level failure: drop the client so the next call reconnects.
-            await ResetClientAsync(client).ConfigureAwait(false);
+            Retire(lease, ex);
             throw;
+        }
+        finally
+        {
+            await ReleaseAsync(lease).ConfigureAwait(false);
         }
     }
 
@@ -108,45 +125,74 @@ public sealed class McpToolSource : IToolSource
         return string.Join("\n", parts);
     }
 
+    /// <summary>
+    /// True for failures of the underlying transport (process exited, pipe or socket closed, HTTP failure),
+    /// which require a new connection. MCP protocol and server errors leave the session usable.
+    /// </summary>
+    internal static bool IsTransportFailure(Exception ex) =>
+        ex is IOException or ObjectDisposedException or InvalidOperationException or HttpRequestException;
+
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
-            return;
-        _disposed = true;
-
-        await _connectLock.WaitAsync().ConfigureAwait(false);
-        try
+        McpClient? toDispose = null;
+        lock (_gate)
         {
-            if (_client is not null)
+            if (_disposed)
+                return;
+            _disposed = true;
+
+            if (_current is { } current)
             {
-                await _client.DisposeAsync().ConfigureAwait(false);
-                _client = null;
+                current.Retired = true;
+                _current = null;
+                if (current.Active == 0 && !current.Disposed)
+                {
+                    current.Disposed = true;
+                    toDispose = current.Client;
+                }
             }
         }
-        finally
-        {
-            _connectLock.Release();
-            _connectLock.Dispose();
-        }
+
+        // Operations still in flight keep their lease; the last one to finish disposes the client.
+        if (toDispose is not null)
+            await DisposeClientAsync(toDispose).ConfigureAwait(false);
     }
 
-    private async Task<McpClient> GetClientAsync(CancellationToken ct)
+    private async Task<ClientLease> AcquireAsync(CancellationToken ct)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_client is { } existing)
-            return existing;
+        if (TryLeaseCurrent(out var lease))
+            return lease;
 
         await _connectLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_client is not null)
-                return _client;
+            if (TryLeaseCurrent(out lease))
+                return lease;
 
             _logger.LogInformation("Connecting to MCP server {Server} over {Transport}", _config.Name, _config.Transport);
-            _client = await McpClient.CreateAsync(CreateTransport(), loggerFactory: _loggerFactory, cancellationToken: ct)
+            var client = await McpClient.CreateAsync(CreateTransport(), loggerFactory: _loggerFactory, cancellationToken: ct)
                 .ConfigureAwait(false);
-            return _client;
+
+            var created = new ClientLease(client);
+            bool disposedMeanwhile;
+            lock (_gate)
+            {
+                disposedMeanwhile = _disposed;
+                if (!disposedMeanwhile)
+                {
+                    created.Active = 1;
+                    _current = created;
+                }
+            }
+
+            if (disposedMeanwhile)
+            {
+                await DisposeClientAsync(client).ConfigureAwait(false);
+                throw new ObjectDisposedException(nameof(McpToolSource));
+            }
+
+            return created;
         }
         finally
         {
@@ -154,30 +200,64 @@ public sealed class McpToolSource : IToolSource
         }
     }
 
-    private async Task ResetClientAsync(McpClient failed)
+    private bool TryLeaseCurrent(out ClientLease lease)
     {
-        await _connectLock.WaitAsync().ConfigureAwait(false);
-        try
+        lock (_gate)
         {
-            if (!ReferenceEquals(_client, failed))
-                return;
-            _client = null;
-        }
-        finally
-        {
-            _connectLock.Release();
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_current is { Retired: false } current)
+            {
+                current.Active++;
+                lease = current;
+                return true;
+            }
         }
 
+        lease = null!;
+        return false;
+    }
+
+    private void Retire(ClientLease lease, Exception reason)
+    {
+        lock (_gate)
+        {
+            if (lease.Retired)
+                return;
+            lease.Retired = true;
+            if (ReferenceEquals(_current, lease))
+                _current = null;
+        }
+
+        _logger.LogWarning(reason, "MCP server {Server} connection failed; it will reconnect on next use", _config.Name);
+    }
+
+    private async ValueTask ReleaseAsync(ClientLease lease)
+    {
+        McpClient? toDispose = null;
+        lock (_gate)
+        {
+            lease.Active--;
+            if (lease.Retired && lease.Active == 0 && !lease.Disposed)
+            {
+                lease.Disposed = true;
+                toDispose = lease.Client;
+            }
+        }
+
+        if (toDispose is not null)
+            await DisposeClientAsync(toDispose).ConfigureAwait(false);
+    }
+
+    private async ValueTask DisposeClientAsync(McpClient client)
+    {
         try
         {
-            await failed.DisposeAsync().ConfigureAwait(false);
+            await client.DisposeAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Error disposing failed MCP client for {Server}", _config.Name);
+            _logger.LogDebug(ex, "Error disposing MCP client for {Server}", _config.Name);
         }
-
-        _logger.LogWarning("MCP server {Server} connection reset; it will reconnect on next use", _config.Name);
     }
 
     private IClientTransport CreateTransport() => _config.Transport switch
@@ -199,4 +279,13 @@ public sealed class McpToolSource : IToolSource
         }, _loggerFactory),
         _ => throw new InvalidOperationException($"Unsupported MCP transport '{_config.Transport}'.")
     };
+
+    /// <summary>A connected client plus the operations currently using it. Fields are guarded by the source's gate.</summary>
+    private sealed class ClientLease(McpClient client)
+    {
+        public McpClient Client { get; } = client;
+        public int Active;
+        public bool Retired;
+        public bool Disposed;
+    }
 }

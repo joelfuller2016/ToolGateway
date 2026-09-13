@@ -9,12 +9,13 @@ namespace ToolGateway.Plugins.ToolAgent.Tests;
 
 /// <summary>
 /// Exercises <see cref="ToolRegistry"/> catalog building, naming, caching, argument checks,
-/// timeouts, error isolation, and truncation against in-memory tool sources.
+/// timeouts, error isolation, truncation, unknown-name refresh throttling, and disposal against
+/// in-memory tool sources.
 /// </summary>
 public sealed class ToolRegistryTest : IPluginTest<ToolAgentPlugin>
 {
     public string TestName => "tool-registry";
-    public string Description => "Builds catalogs from multiple sources and invokes tools with validation, timeouts, and truncation";
+    public string Description => "Builds catalogs from multiple sources and invokes tools with validation, timeouts, truncation, and refresh throttling";
     public TestCategory Category => TestCategory.Unit;
     public string PluginName => ToolAgentPlugin.PluginName;
 
@@ -52,10 +53,10 @@ public sealed class ToolRegistryTest : IPluginTest<ToolAgentPlugin>
             };
         });
 
-        var broken = new FakeToolSource("broken", [], listFailure: new InvalidOperationException("server exited"));
+        var broken = new FakeToolSource("broken", [], listFailure: new InvalidOperationException(@"server exited: C:\secret\path\server.exe"));
         var throwing = new FakeToolSource("boom",
             [new SourceTool("explode", "Throws", default)],
-            call: (_, _, _) => throw new InvalidOperationException("kaboom"));
+            call: (_, _, _) => throw new InvalidOperationException(@"kaboom at C:\secret\path"));
 
         var config = new ToolAgentConfig { ToolCallTimeoutSeconds = 1, MaxResultChars = 500, ToolListCacheSeconds = 300 };
         var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
@@ -72,7 +73,10 @@ public sealed class ToolRegistryTest : IPluginTest<ToolAgentPlugin>
         Check(names.Contains("boom__explode"), "Tool from a healthy second source missing");
 
         var brokenStatus = catalog.Sources.Single(s => s.Name == "broken");
-        Check(!brokenStatus.Healthy && brokenStatus.Error == "server exited", "Failing source not reported unhealthy with its error");
+        Check(!brokenStatus.Healthy && brokenStatus.Error == ToolRegistry.ToolListingFailedMessage,
+            $"Failing source not reported with the stable listing error (got '{brokenStatus.Error}')");
+        Check(catalog.Sources.All(s => s.Error?.Contains("secret", StringComparison.Ordinal) != true),
+            "Source exception text leaked into the catalog");
         Check(catalog.Sources.Single(s => s.Name == "weather").ToolCount == 3, "Weather source tool count wrong");
 
         var dotted = catalog.Tools.Single(t => t.OriginalName == "get.weather");
@@ -81,6 +85,8 @@ public sealed class ToolRegistryTest : IPluginTest<ToolAgentPlugin>
         var slow = catalog.Tools.Single(t => t.OriginalName == "slow");
         Check(slow.InputSchema.ValueKind == JsonValueKind.Object && slow.InputSchema.GetProperty("type").GetString() == "object",
             "Undefined schema was not replaced with an empty object schema");
+        Check(catalog.Tools.Single(t => t.OriginalName == "get_weather").Name == "weather__get_weather",
+            "The already-valid name get_weather did not keep its exact qualified name");
 
         // --- Caching ----------------------------------------------------------
         var listsBefore = weather.ListCount;
@@ -101,8 +107,6 @@ public sealed class ToolRegistryTest : IPluginTest<ToolAgentPlugin>
             "Missing required argument", errors);
         await ExpectThrows<ToolArgumentException>(() => registry.InvokeAsync("weather__get_weather", Json("[1,2]"), ct),
             "Non-object arguments", errors);
-        await ExpectThrows<UnknownToolException>(() => registry.InvokeAsync("weather__nope", Json("{}"), ct),
-            "Unknown tool", errors);
 
         var truncated = await registry.InvokeAsync(dotted.Name, default, ct);
         Check(truncated.IsError, "Tool-reported error flag was lost");
@@ -115,24 +119,46 @@ public sealed class ToolRegistryTest : IPluginTest<ToolAgentPlugin>
             $"Slow tool did not time out cleanly: '{timedOut.Content}'");
 
         var thrown = await registry.InvokeAsync("boom__explode", Json("{}"), ct);
-        Check(thrown.IsError && thrown.Content == "Tool call failed: kaboom", $"Source exception not returned as error result: '{thrown.Content}'");
+        Check(thrown.IsError && thrown.Content == ToolRegistry.ToolCallFailedMessage,
+            $"Source exception not returned as the stable error result: '{thrown.Content}'");
 
-        // A tool that appears after the last listing is found via a one-time refresh.
+        // --- Unknown names: throttled forced refresh --------------------------
+        var listsBeforeUnknown = weather.ListCount;
+        await ExpectThrows<UnknownToolException>(() => registry.InvokeAsync("weather__nope", Json("{}"), ct),
+            "Unknown tool (fresh catalog)", errors);
+        await ExpectThrows<UnknownToolException>(() => registry.InvokeAsync("weather__nope_again", Json("{}"), ct),
+            "Second unknown tool (fresh catalog)", errors);
+        Check(weather.ListCount == listsBeforeUnknown,
+            $"Unknown tool names re-listed sources within {ToolRegistry.UnknownToolRefreshInterval.TotalSeconds:0}s of the last refresh");
+
+        // A tool that appears after the last listing is found by one refresh once the catalog is old enough.
         weather.Tools = [.. weather.Tools, new SourceTool("new_tool", "Added later", default)];
+        clock.Advance(ToolRegistry.UnknownToolRefreshInterval + TimeSpan.FromSeconds(1));
         var added = await registry.InvokeAsync("weather__new_tool", Json("{}"), ct);
         Check(!added.IsError, "Newly added tool was not resolved by refreshing the catalog");
+        Check(weather.ListCount == listsBeforeUnknown + 1, $"Resolving the new tool re-listed {weather.ListCount - listsBeforeUnknown} time(s), expected 1");
 
-        // --- Helpers ----------------------------------------------------------
+        // --- Helpers and disposal --------------------------------------------
         var (small, smallTruncated) = ToolRegistry.Truncate("abc", 500);
         Check(small == "abc" && !smallTruncated, "Short text was altered by Truncate");
 
+        var disposed = new ToolRegistry([new FakeToolSource("x", [])], new ToolAgentConfig(), NullLogger<ToolRegistry>.Instance, TimeProvider.System);
+        await disposed.DisposeAsync();
+        await disposed.DisposeAsync(); // idempotent
+        await ExpectThrows<ObjectDisposedException>(() => disposed.GetCatalogAsync(false, ct), "Catalog after disposal", errors);
+        await ExpectThrows<ObjectDisposedException>(() => disposed.InvokeAsync("x__y", Json("{}"), ct), "Invoke after disposal", errors);
+
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
-            errors.Count == 0 ? "Registry catalog, caching, and invocation behave correctly" : $"{errors.Count} check(s) failed",
+            errors.Count == 0 ? "Registry catalog, caching, invocation, throttling, and disposal behave correctly" : $"{errors.Count} check(s) failed",
             sw.Elapsed, errors.Count == 0 ? null : string.Join("\n", errors));
     }
 
-    private static JsonElement Json(string json) => JsonDocument.Parse(json).RootElement.Clone();
+    private static JsonElement Json(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
 
     private static async Task ExpectThrows<TException>(Func<Task> action, string label, List<string> errors)
         where TException : Exception

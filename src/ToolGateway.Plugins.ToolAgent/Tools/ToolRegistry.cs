@@ -11,24 +11,40 @@ namespace ToolGateway.Plugins.ToolAgent.Tools;
 /// </summary>
 public sealed class ToolRegistry : IAsyncDisposable
 {
+    /// <summary>Stable message returned to callers when a tool call throws; details are logged only.</summary>
+    internal const string ToolCallFailedMessage = "Tool call failed.";
+
+    /// <summary>Stable message reported for a source that failed to list tools; details are logged only.</summary>
+    internal const string ToolListingFailedMessage = "Tool listing failed.";
+
+    /// <summary>Minimum catalog age before an unknown tool name may trigger a forced refresh.</summary>
+    internal static readonly TimeSpan UnknownToolRefreshInterval = TimeSpan.FromSeconds(10);
+
     /// <summary>Retry interval for the catalog when at least one source failed to list its tools.</summary>
     private static readonly TimeSpan FailedSourceRetry = TimeSpan.FromSeconds(30);
 
-    private static readonly JsonElement EmptyObjectSchema =
-        JsonDocument.Parse("""{"type":"object","properties":{}}""").RootElement.Clone();
+    private static readonly JsonElement EmptyObjectSchema = ParseElement("""{"type":"object","properties":{}}""");
+    private static readonly JsonElement EmptyArguments = ParseElement("{}");
 
     private readonly IReadOnlyList<IToolSource> _sources;
     private readonly ToolAgentConfig _config;
     private readonly ILogger<ToolRegistry> _logger;
     private readonly TimeProvider _timeProvider;
+
+    // Serializes catalog refreshes. Intentionally never disposed: a refresh may still hold or await it while the
+    // registry is being disposed, and SemaphoreSlim only needs disposal when its AvailableWaitHandle has been used.
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
 
     private CatalogSnapshot? _snapshot;
+    private int _disposed;
 
     /// <summary>Creates a registry with one <see cref="McpToolSource"/> per enabled server in configuration.</summary>
     public ToolRegistry(IOptions<ToolAgentConfig> config, ILoggerFactory loggerFactory)
         : this(
-            config.Value.McpServers.Where(s => s.Enabled).Select(s => (IToolSource)new McpToolSource(s, loggerFactory)).ToList(),
+            config.Value.McpServers
+                .Where(s => s is { Enabled: true })
+                .Select(s => (IToolSource)new McpToolSource(s, loggerFactory))
+                .ToList(),
             config.Value,
             loggerFactory.CreateLogger<ToolRegistry>(),
             TimeProvider.System)
@@ -51,28 +67,9 @@ public sealed class ToolRegistry : IAsyncDisposable
     }
 
     /// <summary>Returns the tool catalog, refreshing it when expired or when <paramref name="forceRefresh"/> is set.</summary>
-    public async Task<ToolCatalog> GetCatalogAsync(bool forceRefresh, CancellationToken ct)
-    {
-        var snapshot = _snapshot;
-        if (!forceRefresh && snapshot is not null && snapshot.ExpiresAt > _timeProvider.GetUtcNow())
-            return snapshot.Catalog;
-
-        await _refreshLock.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            snapshot = _snapshot;
-            if (!forceRefresh && snapshot is not null && snapshot.ExpiresAt > _timeProvider.GetUtcNow())
-                return snapshot.Catalog;
-
-            snapshot = await BuildSnapshotAsync(ct).ConfigureAwait(false);
-            _snapshot = snapshot;
-            return snapshot.Catalog;
-        }
-        finally
-        {
-            _refreshLock.Release();
-        }
-    }
+    /// <exception cref="ObjectDisposedException">The registry has been disposed.</exception>
+    public async Task<ToolCatalog> GetCatalogAsync(bool forceRefresh, CancellationToken ct) =>
+        (await GetSnapshotAsync(forceRefresh, ct).ConfigureAwait(false)).Catalog;
 
     /// <summary>
     /// Invokes a gateway tool. Tool-level failures (errors, timeouts, exceptions from the source) are
@@ -80,9 +77,11 @@ public sealed class ToolRegistry : IAsyncDisposable
     /// </summary>
     /// <exception cref="UnknownToolException">The tool is not in the catalog.</exception>
     /// <exception cref="ToolArgumentException">The arguments are not an object or miss required properties.</exception>
+    /// <exception cref="ObjectDisposedException">The registry has been disposed.</exception>
     public async Task<ToolInvocationResult> InvokeAsync(string name, JsonElement arguments, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ThrowIfDisposed();
 
         var entry = await ResolveAsync(name, ct).ConfigureAwait(false);
         var args = ParseArguments(entry.Descriptor, arguments);
@@ -105,9 +104,11 @@ public sealed class ToolRegistry : IAsyncDisposable
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            // Exception text can contain executable paths, working directories, or remote endpoints;
+            // it stays in the log and callers get a stable message.
             sw.Stop();
             _logger.LogWarning(ex, "Tool {Tool} failed", name);
-            return new ToolInvocationResult(name, true, $"Tool call failed: {ex.Message}", false, sw.Elapsed);
+            return new ToolInvocationResult(name, true, ToolCallFailedMessage, false, sw.Elapsed);
         }
 
         sw.Stop();
@@ -118,6 +119,11 @@ public sealed class ToolRegistry : IAsyncDisposable
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        // Sources coordinate their own in-flight operations (see McpToolSource), so disposing them here does
+        // not break a listing or call that is already running.
         foreach (var source in _sources)
         {
             try
@@ -129,8 +135,6 @@ public sealed class ToolRegistry : IAsyncDisposable
                 _logger.LogWarning(ex, "Error disposing tool source {Source}", source.Name);
             }
         }
-
-        _refreshLock.Dispose();
     }
 
     /// <summary>Truncates <paramref name="text"/> to <paramref name="maxChars"/>, appending a marker.</summary>
@@ -144,25 +148,78 @@ public sealed class ToolRegistry : IAsyncDisposable
         return ($"{text[..maxChars]}\n…[truncated {omitted} characters]", true);
     }
 
+    /// <summary>Ensures the schema is a JSON object with <c>"type":"object"</c>, as function-calling APIs require.</summary>
+    internal static JsonElement NormalizeSchema(JsonElement schema)
+    {
+        if (schema.ValueKind != JsonValueKind.Object)
+            return EmptyObjectSchema;
+
+        if (schema.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String &&
+            type.GetString() == "object")
+        {
+            return schema.Clone();
+        }
+
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", "object");
+            foreach (var property in schema.EnumerateObject().Where(p => p.Name != "type"))
+                property.WriteTo(writer);
+            writer.WriteEndObject();
+        }
+
+        using var document = JsonDocument.Parse(buffer.ToArray());
+        return document.RootElement.Clone();
+    }
+
+    private async Task<CatalogSnapshot> GetSnapshotAsync(bool forceRefresh, CancellationToken ct)
+    {
+        ThrowIfDisposed();
+
+        var snapshot = _snapshot;
+        if (!forceRefresh && snapshot is not null && snapshot.ExpiresAt > _timeProvider.GetUtcNow())
+            return snapshot;
+
+        await _refreshLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ThrowIfDisposed();
+
+            snapshot = _snapshot;
+            if (!forceRefresh && snapshot is not null && snapshot.ExpiresAt > _timeProvider.GetUtcNow())
+                return snapshot;
+
+            snapshot = await BuildSnapshotAsync(ct).ConfigureAwait(false);
+            _snapshot = snapshot;
+            return snapshot;
+        }
+        finally
+        {
+            _refreshLock.Release();
+        }
+    }
+
     private async Task<CatalogEntry> ResolveAsync(string name, CancellationToken ct)
     {
-        var catalog = await GetCatalogAsync(false, ct).ConfigureAwait(false);
-        if (_snapshot?.Entries.TryGetValue(name, out var entry) == true)
+        var snapshot = await GetSnapshotAsync(false, ct).ConfigureAwait(false);
+        if (snapshot.Entries.TryGetValue(name, out var entry))
             return entry;
 
-        // The tool may have appeared since the last listing; refresh once before failing.
-        await GetCatalogAsync(true, ct).ConfigureAwait(false);
-        if (_snapshot?.Entries.TryGetValue(name, out entry) == true)
-            return entry;
+        // The tool may have appeared since the last listing. Refresh once before failing, but never let a stream of
+        // unknown names (from callers or hallucinating models) re-list every source on each request.
+        if (_timeProvider.GetUtcNow() - snapshot.Catalog.RetrievedAt < UnknownToolRefreshInterval)
+            throw new UnknownToolException(name);
 
-        _ = catalog;
-        throw new UnknownToolException(name);
+        snapshot = await GetSnapshotAsync(true, ct).ConfigureAwait(false);
+        return snapshot.Entries.TryGetValue(name, out entry) ? entry : throw new UnknownToolException(name);
     }
 
     private static Dictionary<string, JsonElement> ParseArguments(ToolDescriptor descriptor, JsonElement arguments)
     {
         if (arguments.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
-            arguments = EmptyObjectSchema.GetProperty("properties");
+            arguments = EmptyArguments;
 
         if (arguments.ValueKind != JsonValueKind.Object)
             throw new ToolArgumentException($"Arguments for '{descriptor.Name}' must be a JSON object.");
@@ -206,8 +263,9 @@ public sealed class ToolRegistry : IAsyncDisposable
             }
             catch (Exception ex)
             {
+                // Details (paths, endpoints) stay in the log; the catalog exposes a stable message.
                 _logger.LogWarning(ex, "Tool source {Source} failed to list tools", source.Name);
-                return (Source: source, Tools: (IReadOnlyList<SourceTool>)[], Error: ex.Message);
+                return (Source: source, Tools: (IReadOnlyList<SourceTool>)[], Error: ToolListingFailedMessage);
             }
         })).ConfigureAwait(false);
 
@@ -265,29 +323,12 @@ public sealed class ToolRegistry : IAsyncDisposable
         return new CatalogSnapshot(catalog, entries, now + ttl);
     }
 
-    /// <summary>Ensures the schema is a JSON object with <c>"type":"object"</c>, as function-calling APIs require.</summary>
-    internal static JsonElement NormalizeSchema(JsonElement schema)
+    private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+    private static JsonElement ParseElement(string json)
     {
-        if (schema.ValueKind != JsonValueKind.Object)
-            return EmptyObjectSchema;
-
-        if (schema.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String &&
-            type.GetString() == "object")
-        {
-            return schema.Clone();
-        }
-
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer))
-        {
-            writer.WriteStartObject();
-            writer.WriteString("type", "object");
-            foreach (var property in schema.EnumerateObject().Where(p => p.Name != "type"))
-                property.WriteTo(writer);
-            writer.WriteEndObject();
-        }
-
-        return JsonDocument.Parse(buffer.ToArray()).RootElement.Clone();
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
     }
 
     private sealed record CatalogEntry(ToolDescriptor Descriptor, IToolSource Source);

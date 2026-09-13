@@ -107,6 +107,17 @@ public static partial class ToolAgentConfigValidator
         for (var i = 0; i < config.McpServers.Count; i++)
         {
             var server = config.McpServers[i];
+            if (server is null)
+            {
+                // Configuration binding can produce null entries (e.g. an empty array element).
+                errors.Add($"McpServers[{i}]: entry is empty");
+                continue;
+            }
+
+            // Disabled servers are ignored entirely, so a malformed disabled entry must not fail the plugin.
+            if (!server.Enabled)
+                continue;
+
             var name = server.Name ?? string.Empty; // configuration binding can leave this null
             var label = string.IsNullOrWhiteSpace(name) ? $"McpServers[{i}]" : $"McpServers['{name}']";
 
@@ -117,6 +128,9 @@ public static partial class ToolAgentConfigValidator
 
             switch (server.Transport)
             {
+                case var transport when !Enum.IsDefined(transport):
+                    errors.Add($"{label}: unsupported transport value {(int)transport}");
+                    break;
                 case McpTransportKind.Stdio when string.IsNullOrWhiteSpace(server.Command):
                     errors.Add($"{label}: Command is required for stdio transport");
                     break;

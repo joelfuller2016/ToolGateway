@@ -46,5 +46,9 @@ internal sealed class FakeToolSource : IToolSource
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
-    public static JsonElement Schema(string json) => JsonDocument.Parse(json).RootElement.Clone();
+    public static JsonElement Schema(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
 }
