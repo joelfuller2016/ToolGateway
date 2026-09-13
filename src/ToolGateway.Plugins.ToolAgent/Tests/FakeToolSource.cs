@@ -28,14 +28,21 @@ internal sealed class FakeToolSource : IToolSource
 
     public Exception? ListFailure { get; set; }
 
-    public int ListCount { get; private set; }
+    private int _listCount;
+
+    public int ListCount => Volatile.Read(ref _listCount);
+
+    /// <summary>When set, listings wait for this task before returning, so tests can hold a refresh open.</summary>
+    public Task? ListGate { get; set; }
 
     public List<(string Tool, IReadOnlyDictionary<string, JsonElement> Arguments)> Calls { get; } = [];
 
-    public Task<IReadOnlyList<SourceTool>> ListToolsAsync(CancellationToken ct)
+    public async Task<IReadOnlyList<SourceTool>> ListToolsAsync(CancellationToken ct)
     {
-        ListCount++;
-        return ListFailure is null ? Task.FromResult(Tools) : Task.FromException<IReadOnlyList<SourceTool>>(ListFailure);
+        Interlocked.Increment(ref _listCount);
+        if (ListGate is { } gate)
+            await gate.WaitAsync(ct);
+        return ListFailure is null ? Tools : throw ListFailure;
     }
 
     public Task<SourceToolResult> CallToolAsync(string toolName, IReadOnlyDictionary<string, JsonElement> arguments, CancellationToken ct)

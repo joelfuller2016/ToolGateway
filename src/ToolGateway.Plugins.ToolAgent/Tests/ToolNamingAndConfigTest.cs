@@ -64,13 +64,26 @@ public sealed class ToolNamingAndConfigTest : IPluginTest<ToolAgentPlugin>
               !rendered.Contains("iVBOR", StringComparison.Ordinal),
             $"Content blocks rendered incorrectly: '{rendered}'");
 
+        var structuredOnly = new CallToolResult
+        {
+            Content = [],
+            StructuredContent = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>("""{"temperature":21}""")
+        };
+        Check(McpToolSource.RenderContent(structuredOnly) == """{"temperature":21}""",
+            $"StructuredContent fallback was not rendered: '{McpToolSource.RenderContent(structuredOnly)}'");
+        Check(McpToolSource.RenderContent(new CallToolResult { Content = [] }) == string.Empty,
+            "Empty result did not render an empty string");
+
         // --- Config validation ------------------------------------------------
         var valid = new ToolAgentConfig
         {
             McpServers =
             [
                 new McpServerConfig { Name = "time", Command = "mcp-server-time" },
-                new McpServerConfig { Name = "remote-gh", Transport = McpTransportKind.Http, Url = "https://api.githubcopilot.com/mcp/" }
+                new McpServerConfig { Name = "remote-gh", Transport = McpTransportKind.Http, Url = "https://api.githubcopilot.com/mcp/" },
+                new McpServerConfig { Name = "local-v4", Transport = McpTransportKind.Http, Url = "http://127.0.0.1:8000/mcp" },
+                new McpServerConfig { Name = "local-name", Transport = McpTransportKind.Http, Url = "http://localhost:8000/mcp" },
+                new McpServerConfig { Name = "local-v6", Transport = McpTransportKind.Http, Url = "http://[::1]:8000/mcp" }
             ]
         };
         Check(ToolAgentConfigValidator.Validate(valid).Count == 0,
@@ -95,7 +108,19 @@ public sealed class ToolNamingAndConfigTest : IPluginTest<ToolAgentPlugin>
         Check(invalid.Any(e => e.Contains("duplicate server name", StringComparison.Ordinal)), "Duplicate server name not reported");
         Check(invalid.Any(e => e.Contains("'bad name!'", StringComparison.Ordinal)), "Invalid server name not reported");
         Check(invalid.Any(e => e.Contains("Command is required", StringComparison.Ordinal)), "Missing stdio command not reported");
-        Check(invalid.Any(e => e.Contains("absolute http or https", StringComparison.Ordinal)), "Non-http URL not reported");
+        Check(invalid.Any(e => e.Contains("'badurl'", StringComparison.Ordinal) && e.Contains("https", StringComparison.Ordinal)),
+            "Non-http URL not reported");
+
+        var remoteHttp = ToolAgentConfigValidator.Validate(new ToolAgentConfig
+        {
+            McpServers =
+            [
+                new McpServerConfig { Name = "lan", Transport = McpTransportKind.Http, Url = "http://192.168.1.20:8000/mcp" },
+                new McpServerConfig { Name = "public", Transport = McpTransportKind.Http, Url = "http://mcp.example.com/mcp" }
+            ]
+        });
+        Check(remoteHttp.Count == 2 && remoteHttp.All(e => e.Contains("loopback", StringComparison.Ordinal)),
+            $"Non-loopback http URLs were not rejected: {string.Join("; ", remoteHttp)}");
         Check(invalid.Any(e => e.Contains("not both", StringComparison.Ordinal)), "Include+Exclude conflict not reported");
 
         var edgeCases = ToolAgentConfigValidator.Validate(new ToolAgentConfig
