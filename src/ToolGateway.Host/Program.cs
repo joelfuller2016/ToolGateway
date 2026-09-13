@@ -29,6 +29,9 @@ using ToolGateway.Plugins.JobOps;
 using ToolGateway.Plugins.JobOps.HealthChecks;
 using ToolGateway.Plugins.RxResume;
 using ToolGateway.Plugins.RxResume.HealthChecks;
+using ToolGateway.Plugins.ToolAgent;
+using ToolGateway.Plugins.ToolAgent.HealthChecks;
+using ToolGateway.Plugins.ToolAgent.Tools;
 using ToolGateway.Host.Security;
 using Yarp.ReverseProxy.Forwarder;
 
@@ -203,6 +206,14 @@ builder.Services.AddSingleton<RxResumeComposeDaemon>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RxResumeComposeDaemon>());
 
 // ---------------------------------------------------------------------------
+// Tool Agent plugin services (MCP tool registry)
+// ---------------------------------------------------------------------------
+builder.Services.AddSingleton<ToolAgentPlugin>();
+builder.Services.AddSingleton<ToolRegistry>();
+builder.Services.Configure<ToolAgentConfig>(
+    builder.Configuration.GetSection("Plugins:ToolAgent"));
+
+// ---------------------------------------------------------------------------
 // Health checks
 // ---------------------------------------------------------------------------
 builder.Services.AddHealthChecks()
@@ -216,7 +227,8 @@ builder.Services.AddHealthChecks()
     .AddCheck<JobOpsContainerHealthCheck>("jobops-container", tags: ["plugin", "jobops"])
     .AddCheck<JobOpsDockerHealthCheck>("jobops-docker", tags: ["plugin", "jobops"])
     .AddCheck<RxResumeAppHealthCheck>("rxresume-app", tags: ["plugin", "rxresume"])
-    .AddCheck<RxResumeDockerHealthCheck>("rxresume-docker", tags: ["plugin", "rxresume"]);
+    .AddCheck<RxResumeDockerHealthCheck>("rxresume-docker", tags: ["plugin", "rxresume"])
+    .AddCheck<McpServersHealthCheck>("tool-agent-mcp-servers", tags: ["plugin", ToolAgentPlugin.PluginName]);
 
 // ---------------------------------------------------------------------------
 // Build
@@ -381,6 +393,10 @@ var rxResumePlugin = app.Services.GetRequiredService<RxResumePlugin>();
 var rxResumeConfig = app.Services.GetRequiredService<IOptions<RxResumeConfig>>().Value;
 await pluginManager.RegisterPlugin(rxResumePlugin, rxResumeConfig);
 
+var toolAgentPlugin = app.Services.GetRequiredService<ToolAgentPlugin>();
+var toolAgentConfig = app.Services.GetRequiredService<IOptions<ToolAgentConfig>>().Value;
+await pluginManager.RegisterPlugin(toolAgentPlugin, toolAgentConfig);
+
 // ---------------------------------------------------------------------------
 // Auto-update all plugin repos on startup (clone if missing, pull if exists)
 // ---------------------------------------------------------------------------
@@ -437,6 +453,7 @@ jobFunnelPlugin.RegisterRoutes(app);
 jobSyncPlugin.RegisterRoutes(app);
 linkedInJobsScraperPlugin.RegisterRoutes(app);
 selfImproverPlugin.RegisterRoutes(app);
+toolAgentPlugin.RegisterRoutes(app);
 
 // ---------------------------------------------------------------------------
 // Middleware pipeline (order matters)

@@ -1,0 +1,106 @@
+using System.Diagnostics;
+using ModelContextProtocol.Protocol;
+using ToolGateway.Contracts;
+using ToolGateway.Contracts.Models;
+using ToolGateway.Plugins.ToolAgent.Tools;
+
+namespace ToolGateway.Plugins.ToolAgent.Tests;
+
+/// <summary>
+/// Verifies tool name qualification, MCP filtering and content rendering, and configuration validation.
+/// </summary>
+public sealed class ToolNamingAndConfigTest : IPluginTest<ToolAgentPlugin>
+{
+    public string TestName => "tool-naming-and-config";
+    public string Description => "Checks OpenAI-safe tool names, include/exclude filters, MCP content rendering, and config validation";
+    public TestCategory Category => TestCategory.Unit;
+    public string PluginName => ToolAgentPlugin.PluginName;
+
+    public Task<TestResult> RunAsync(CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        var errors = new List<string>();
+
+        void Check(bool condition, string failure)
+        {
+            if (!condition) errors.Add(failure);
+        }
+
+        // --- Naming -----------------------------------------------------------
+        Check(ToolNaming.Qualify("github", "search_code") == "github__search_code", "Simple name not qualified as source__tool");
+        Check(ToolNaming.Qualify("fs", "read file.v2") == "fs__read_file_v2", "Disallowed characters not replaced with underscores");
+
+        var longName = ToolNaming.Qualify("server", new string('a', 100));
+        Check(longName.Length == ToolNaming.MaxLength && ToolNaming.IsValid(longName), $"Long name not shortened to 64 valid chars ({longName.Length})");
+        Check(longName == ToolNaming.Qualify("server", new string('a', 100)), "Long name shortening is not stable");
+        Check(longName != ToolNaming.Qualify("server", new string('a', 99) + "b"), "Different long names collided after shortening");
+
+        var disambiguated = ToolNaming.Disambiguate("fs__read_file", "fs/read.file");
+        Check(disambiguated != "fs__read_file" && ToolNaming.IsValid(disambiguated), "Disambiguated name is not distinct and valid");
+
+        Check(!ToolNaming.IsValid(""), "Empty name reported valid");
+        Check(!ToolNaming.IsValid(new string('a', 65)), "65-char name reported valid");
+        Check(!ToolNaming.IsValid("has space"), "Name with a space reported valid");
+
+        // --- MCP filtering ----------------------------------------------------
+        var all = new[] { "read", "write", "delete" };
+        Check(McpToolSource.FilterToolNames(all, [], []).SetEquals(all), "Empty filters removed tools");
+        Check(McpToolSource.FilterToolNames(all, ["read", "missing"], []).SetEquals(["read"]), "IncludeTools not applied");
+        Check(McpToolSource.FilterToolNames(all, [], ["delete"]).SetEquals(["read", "write"]), "ExcludeTools not applied");
+        Check(McpToolSource.FilterToolNames(all, ["Read"], []).Count == 0, "Filtering is not case-sensitive");
+
+        // --- MCP content rendering -------------------------------------------
+        var mixed = new CallToolResult
+        {
+            Content =
+            [
+                new TextContentBlock { Text = "line one" },
+                new ImageContentBlock { Data = "iVBORw0KGgo="u8.ToArray(), MimeType = "image/png" },
+                new TextContentBlock { Text = "line two" }
+            ]
+        };
+        var rendered = McpToolSource.RenderContent(mixed);
+        Check(rendered.StartsWith("line one\n[", StringComparison.Ordinal) && rendered.EndsWith("]\nline two", StringComparison.Ordinal) &&
+              !rendered.Contains("iVBOR", StringComparison.Ordinal),
+            $"Content blocks rendered incorrectly: '{rendered}'");
+
+        // --- Config validation ------------------------------------------------
+        var valid = new ToolAgentConfig
+        {
+            McpServers =
+            [
+                new McpServerConfig { Name = "time", Command = "mcp-server-time" },
+                new McpServerConfig { Name = "remote-gh", Transport = McpTransportKind.Http, Url = "https://api.githubcopilot.com/mcp/" }
+            ]
+        };
+        Check(ToolAgentConfigValidator.Validate(valid).Count == 0,
+            $"Valid config reported errors: {string.Join("; ", ToolAgentConfigValidator.Validate(valid))}");
+
+        var invalid = ToolAgentConfigValidator.Validate(new ToolAgentConfig
+        {
+            ToolCallTimeoutSeconds = 0,
+            MaxResultChars = 10,
+            McpServers =
+            [
+                new McpServerConfig { Name = "dup", Command = "a" },
+                new McpServerConfig { Name = "DUP", Command = "b" },
+                new McpServerConfig { Name = "bad name!", Command = "c" },
+                new McpServerConfig { Name = "nocmd" },
+                new McpServerConfig { Name = "badurl", Transport = McpTransportKind.Http, Url = "file:///etc/passwd" },
+                new McpServerConfig { Name = "both", Command = "d", IncludeTools = ["x"], ExcludeTools = ["y"] }
+            ]
+        });
+        Check(invalid.Any(e => e.Contains("ToolCallTimeoutSeconds", StringComparison.Ordinal)), "Timeout range not validated");
+        Check(invalid.Any(e => e.Contains("MaxResultChars", StringComparison.Ordinal)), "MaxResultChars range not validated");
+        Check(invalid.Any(e => e.Contains("duplicate server name", StringComparison.Ordinal)), "Duplicate server name not reported");
+        Check(invalid.Any(e => e.Contains("'bad name!'", StringComparison.Ordinal)), "Invalid server name not reported");
+        Check(invalid.Any(e => e.Contains("Command is required", StringComparison.Ordinal)), "Missing stdio command not reported");
+        Check(invalid.Any(e => e.Contains("absolute http or https", StringComparison.Ordinal)), "Non-http URL not reported");
+        Check(invalid.Any(e => e.Contains("not both", StringComparison.Ordinal)), "Include+Exclude conflict not reported");
+
+        sw.Stop();
+        return Task.FromResult(new TestResult(errors.Count == 0, TestName, PluginName, Category,
+            errors.Count == 0 ? "Naming, filtering, rendering, and validation behave correctly" : $"{errors.Count} check(s) failed",
+            sw.Elapsed, errors.Count == 0 ? null : string.Join("\n", errors)));
+    }
+}

@@ -1,0 +1,50 @@
+using System.Text.Json;
+using ToolGateway.Plugins.ToolAgent.Tools;
+
+namespace ToolGateway.Plugins.ToolAgent.Tests;
+
+/// <summary>
+/// In-memory <see cref="IToolSource"/> standing in for an MCP server at the true external boundary.
+/// </summary>
+internal sealed class FakeToolSource : IToolSource
+{
+    private readonly Func<string, IReadOnlyDictionary<string, JsonElement>, CancellationToken, Task<SourceToolResult>> _call;
+
+    public FakeToolSource(
+        string name,
+        IReadOnlyList<SourceTool> tools,
+        Func<string, IReadOnlyDictionary<string, JsonElement>, CancellationToken, Task<SourceToolResult>>? call = null,
+        Exception? listFailure = null)
+    {
+        Name = name;
+        Tools = tools;
+        ListFailure = listFailure;
+        _call = call ?? ((tool, _, _) => Task.FromResult(new SourceToolResult(false, $"called {tool}")));
+    }
+
+    public string Name { get; }
+
+    public IReadOnlyList<SourceTool> Tools { get; set; }
+
+    public Exception? ListFailure { get; set; }
+
+    public int ListCount { get; private set; }
+
+    public List<(string Tool, IReadOnlyDictionary<string, JsonElement> Arguments)> Calls { get; } = [];
+
+    public Task<IReadOnlyList<SourceTool>> ListToolsAsync(CancellationToken ct)
+    {
+        ListCount++;
+        return ListFailure is null ? Task.FromResult(Tools) : Task.FromException<IReadOnlyList<SourceTool>>(ListFailure);
+    }
+
+    public Task<SourceToolResult> CallToolAsync(string toolName, IReadOnlyDictionary<string, JsonElement> arguments, CancellationToken ct)
+    {
+        Calls.Add((toolName, arguments));
+        return _call(toolName, arguments, ct);
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    public static JsonElement Schema(string json) => JsonDocument.Parse(json).RootElement.Clone();
+}
