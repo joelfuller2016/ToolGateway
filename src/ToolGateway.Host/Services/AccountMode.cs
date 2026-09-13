@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.DataProtection;
@@ -15,8 +16,9 @@ public sealed class AccountMode(string id, string directory, string accessKey)
     public string Id { get; } = id;
     public string DirectoryPath { get; } = directory;
     public string DatabasePath => Path.Combine(DirectoryPath, "toolgateway.sqlite");
-    private readonly byte[] _keyHash = SHA256.HashData(Encoding.UTF8.GetBytes("Bearer " + accessKey));
+    private readonly byte[] _keyHash = SHA256.HashData(Encoding.UTF8.GetBytes(accessKey));
 
+    /// <summary>Validate the private worker identity and replace inherited host configuration.</summary>
     public static AccountMode? Configure(WebApplicationBuilder builder)
     {
         var id = Environment.GetEnvironmentVariable("TOOLGATEWAY_ACCOUNT_ID");
@@ -26,7 +28,7 @@ public sealed class AccountMode(string id, string directory, string accessKey)
         if (!Guid.TryParseExact(id, "D", out var guid) || guid.ToString() != id ||
             string.IsNullOrEmpty(directory) || !Path.IsPathFullyQualified(directory) ||
             Path.GetFileName(Path.TrimEndingDirectorySeparator(directory)) != id ||
-            string.IsNullOrEmpty(key) || key.Length < 32)
+            string.IsNullOrWhiteSpace(key) || key.Length < 32 || key.Any(char.IsWhiteSpace))
             throw new InvalidOperationException("Invalid account worker configuration.");
 
         Directory.CreateDirectory(directory);
@@ -62,11 +64,14 @@ public sealed class AccountMode(string id, string directory, string accessKey)
         return mode;
     }
 
+    /// <summary>Authenticate every worker request and expose the restricted account surface.</summary>
     public void Use(WebApplication app)
     {
         app.Use(async (context, next) =>
         {
-            var received = SHA256.HashData(Encoding.UTF8.GetBytes(context.Request.Headers.Authorization.ToString()));
+            var token = AuthenticationHeaderValue.TryParse(context.Request.Headers.Authorization.ToString(), out var header) &&
+                header.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) ? header.Parameter?.Trim() ?? "" : "";
+            var received = SHA256.HashData(Encoding.UTF8.GetBytes(token));
             if (!CryptographicOperations.FixedTimeEquals(received, _keyHash))
             {
                 context.Response.StatusCode = 401;
@@ -87,15 +92,17 @@ public sealed class AccountMode(string id, string directory, string accessKey)
             })));
     }
 
+    /// <summary>Allow account data and liveness only; plugin health checks can execute host commands.</summary>
     public static bool RouteAllowed(string method, string path)
     {
         // ASP.NET has already unescaped Path. Reject nested encodings and path tricks.
         if (path.Any(char.IsControl) || path.Contains('\\') || path.Contains('%') ||
             path.Split('/').Any(part => part is "." or "..")) return false;
         if (path == "/mcp" && (method is "GET" or "POST" or "DELETE")) return true;
-        if (method == "GET" && new[] { "/health", "/api/account-context", "/api/plugins", "/api/instructions",
+        if (method == "GET" && new[] { "/health/live", "/api/account-context", "/api/plugins", "/api/instructions",
                 "/api/settings", "/api/settings/categories", "/api/proxy/apis", "/api/proxy/logs" }.Contains(path)) return true;
         if (method == "GET" && Regex.IsMatch(path, "^/api/plugins/[a-z0-9_-]+(/instructions)?$")) return true;
+        if (method == "GET" && Regex.IsMatch(path, "^/api/instructions/(Setup|Usage|Configuration|Troubleshooting|Api)$")) return true;
         if (method == "POST" && (path is "/api/settings" or "/api/proxy/apis")) return true;
         if ((method is "GET" or "DELETE") && Regex.IsMatch(path, "^/api/(settings|proxy/apis)/[^/]+$")) return true;
         return method == "DELETE" && path == "/api/proxy/logs";

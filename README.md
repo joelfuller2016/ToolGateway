@@ -18,7 +18,7 @@ Then open https://localhost:5001 in your browser.
 ## MCP access
 
 This branch adds an optional Streamable HTTP MCP endpoint at `/mcp`. Set
-`Mcp__ApiKey` to a long random secret to enable it, and send that value in an
+`Mcp__ApiKey` to a random secret of at least 32 non-whitespace characters to enable it, and send that value in an
 `Authorization: Bearer ...` header. No MCP endpoint is mapped when the key is
 unset. Use HTTPS for remote connections, bind the host to loopback, and publish
 only `/mcp` through an authenticated reverse proxy such as ZeroRouter.
@@ -35,8 +35,9 @@ Registration does not mean a plugin is installed or enabled. These tools do not
 execute plugin operations. Each additional operation needs an explicit MCP
 adapter and its plugin's dependencies and configuration.
 
-The existing Blazor UI and administrative REST routes have no inbound login.
-Keep those routes local. `Mcp__ApiKey` protects only the MCP endpoint.
+In legacy local mode, the Blazor UI and administrative REST routes have no inbound login.
+Keep those routes local; `Mcp__ApiKey` protects only MCP in that mode. Account mode instead
+requires its worker key on every route and does not expose Blazor or host administration.
 Plugin `Enabled=false` skips initialization, but plugins with independent
 hosted daemons or containers also require their `DaemonAutoStart`,
 `ContainerAutoStart`, or `AutoStart` flags to be disabled when staging an idle host.

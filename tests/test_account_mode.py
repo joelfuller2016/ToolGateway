@@ -15,11 +15,14 @@ import sqlite3
 import subprocess
 import tempfile
 import threading
+from typing import Any
 import uuid
 
 
 class Worker:
-    def __init__(self, directory: Path, assembly: Path):
+    """A published host with one private account directory and access key."""
+
+    def __init__(self, directory: Path, assembly: Path) -> None:
         self.directory = directory
         self.key = secrets.token_urlsafe(32)
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -66,9 +69,11 @@ class Worker:
             self.close()
             raise
 
-    def request(self, route, body=None, method="GET", expected=200, key=None):
+    def request(self, route: str, body: Any = None, method: str = "GET", expected: int = 200,
+                key: str | None = None, scheme: str = "Bearer") -> Any:
+        """Send a real worker request and check the expected access decision."""
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
-        headers = {"Authorization": "Bearer " + (self.key if key is None else key),
+        headers = {"Authorization": scheme + " " + (self.key if key is None else key),
                    "Accept": "application/json, text/event-stream"}
         if body is not None:
             headers["Content-Type"] = "application/json"
@@ -84,7 +89,8 @@ class Worker:
         finally:
             connection.close()
 
-    def close(self):
+    def close(self) -> None:
+        """Stop the child and close handles before removing its Windows directory."""
         if self.process.poll() is None:
             self.process.terminate()
             try:
@@ -97,7 +103,8 @@ class Worker:
         self.log.close()
 
 
-def main():
+def main() -> None:
+    """Verify account boundaries, host-operation denial, and restart persistence."""
     assembly = Path(os.environ["TOOLGATEWAY_ASSEMBLY"]).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="toolgateway-account-tests-") as temporary:
         root = Path(temporary).resolve()
@@ -109,11 +116,24 @@ def main():
                 timeout=20, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
                 check=False)
             assert invalid.returncode != 0, 'Partial account configuration must fail startup'
+            weak_env = {name: value for name, value in os.environ.items()
+                        if not name.startswith('TOOLGATEWAY_ACCOUNT_')}
+            weak_env['Mcp__ApiKey'] = '1'
+            weak = subprocess.run([os.environ.get('DOTNET_EXECUTABLE', 'dotnet'), str(assembly)],
+                cwd=root, env=weak_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                timeout=20, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0, check=False)
+            assert weak.returncode != 0 and b'Mcp:ApiKey' in weak.stdout, 'Weak legacy MCP credentials must fail startup'
             for label in ["ALICE", "BOB"]:
                 worker = Worker(root / str(uuid.uuid4()), assembly)
                 workers.append(worker)
                 assert worker.request("/api/account-context") == {
                     "accountId": worker.directory.name, "hostExecutionEnabled": False}
+                assert worker.request('/health/live', scheme='bEaReR') == 'Healthy'
+                for route in ['/health', '/health/ready', '/health/plugins']:
+                    worker.request(route, expected=403)
+                for category in ['Setup', 'Usage', 'Configuration', 'Troubleshooting', 'Api']:
+                    assert isinstance(worker.request('/api/instructions/' + category), list)
+                worker.request('/api/instructions/Unknown', expected=403)
                 assert worker.request("/api/proxy/apis") == [], "Host connection seeds must not reach new accounts"
                 worker.request("/api/settings", {"key": "private-note", "value": label, "category": "Personal"}, "POST")
                 worker.request("/api/proxy/apis", {"name": "mine", "baseUrl": "https://example.test", "enabled": True}, "POST")
@@ -127,7 +147,11 @@ def main():
                 assert "gateway_status" in json.dumps(listing)
                 status = worker.request("/mcp", {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                     "params": {"name": "gateway_plugins", "arguments": {}}}, "POST")
-                assert "Initialized" not in json.dumps(status), "Account mode must not initialize inherited plugins"
+                if isinstance(status, str):
+                    status = json.loads(next(line[6:] for line in status.splitlines() if line.startswith('data: ')))
+                plugin_data = json.loads(status['result']['content'][0]['text'])
+                assert plugin_data and all(not plugin['enabled'] and plugin['status'] in ('Unloaded', 'Disabled')
+                                           for plugin in plugin_data), "Plugins must remain disabled and uninitialized"
 
             alice, bob = workers
             alice.request("/api/settings", key=bob.key, expected=401)

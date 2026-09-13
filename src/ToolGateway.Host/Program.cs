@@ -39,6 +39,8 @@ var accountMode = AccountMode.Configure(builder);
 
 // MCP is opt-in and authenticated separately from the local administration UI.
 var mcpApiKey = builder.Configuration["Mcp:ApiKey"];
+if (!string.IsNullOrWhiteSpace(mcpApiKey) && (mcpApiKey.Length < 32 || mcpApiKey.Any(char.IsWhiteSpace)))
+    throw new InvalidOperationException("Mcp:ApiKey must contain at least 32 non-whitespace characters; omit it to disable MCP.");
 if (!string.IsNullOrWhiteSpace(mcpApiKey))
 {
     builder.Services.AddMcpServer(options =>
@@ -109,7 +111,7 @@ builder.Services.Configure<OpenCliConfig>(
 // Register DaemonManager as singleton first, then wire it as hosted service
 // so the same instance is used by DI and the host lifecycle.
 builder.Services.AddSingleton<DaemonManager>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<DaemonManager>());
+if (accountMode is null) builder.Services.AddHostedService(sp => sp.GetRequiredService<DaemonManager>());
 
 // ---------------------------------------------------------------------------
 // FlareSolverr plugin services
@@ -119,7 +121,7 @@ builder.Services.AddSingleton<FlareSolverrService>();
 builder.Services.Configure<FlareSolverrConfig>(
     builder.Configuration.GetSection("Plugins:FlareSolverr"));
 builder.Services.AddSingleton<FlareSolverrDaemon>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<FlareSolverrDaemon>());
+if (accountMode is null) builder.Services.AddHostedService(sp => sp.GetRequiredService<FlareSolverrDaemon>());
 
 // ---------------------------------------------------------------------------
 // JobSpy plugin services
@@ -129,7 +131,7 @@ builder.Services.AddSingleton<JobSpyService>();
 builder.Services.Configure<JobSpyConfig>(
     builder.Configuration.GetSection("Plugins:JobSpy"));
 builder.Services.AddSingleton<JobSpyDaemon>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<JobSpyDaemon>());
+if (accountMode is null) builder.Services.AddHostedService(sp => sp.GetRequiredService<JobSpyDaemon>());
 
 // ---------------------------------------------------------------------------
 // Resume Matcher AI plugin services
@@ -187,7 +189,7 @@ builder.Services.AddSingleton<JobOpsService>();
 builder.Services.Configure<JobOpsConfig>(
     builder.Configuration.GetSection("Plugins:JobOps"));
 builder.Services.AddSingleton<JobOpsDockerDaemon>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<JobOpsDockerDaemon>());
+if (accountMode is null) builder.Services.AddHostedService(sp => sp.GetRequiredService<JobOpsDockerDaemon>());
 
 // ---------------------------------------------------------------------------
 // Reactive Resume plugin services (Docker Compose stack)
@@ -197,23 +199,29 @@ builder.Services.AddSingleton<RxResumeService>();
 builder.Services.Configure<RxResumeConfig>(
     builder.Configuration.GetSection("Plugins:RxResume"));
 builder.Services.AddSingleton<RxResumeComposeDaemon>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<RxResumeComposeDaemon>());
+if (accountMode is null) builder.Services.AddHostedService(sp => sp.GetRequiredService<RxResumeComposeDaemon>());
 
 // ---------------------------------------------------------------------------
 // Health checks
 // ---------------------------------------------------------------------------
-builder.Services.AddHealthChecks()
-    .AddCheck<NodeHealthCheck>("opencli-node", tags: ["plugin", "opencli"])
-    .AddCheck<DaemonHealthCheck>("opencli-daemon", tags: ["plugin", "opencli"])
-    .AddCheck<ExtensionHealthCheck>("opencli-extension", tags: ["plugin", "opencli"])
-    .AddCheck<FlareSolverrHealthCheck>("flaresolverr-service", tags: ["plugin", "flaresolverr"])
-    .AddCheck<JobSpyDaemonHealthCheck>("jobspy-daemon", tags: ["plugin", "jobspy"])
-    .AddCheck<JobSpyPythonHealthCheck>("jobspy-python", tags: ["plugin", "jobspy"])
-    .AddCheck<ZeroRouterConnectivityCheck>("resume-matcher-zerorouter", tags: ["plugin", "resume-matcher-ai"])
-    .AddCheck<JobOpsContainerHealthCheck>("jobops-container", tags: ["plugin", "jobops"])
-    .AddCheck<JobOpsDockerHealthCheck>("jobops-docker", tags: ["plugin", "jobops"])
-    .AddCheck<RxResumeAppHealthCheck>("rxresume-app", tags: ["plugin", "rxresume"])
-    .AddCheck<RxResumeDockerHealthCheck>("rxresume-docker", tags: ["plugin", "rxresume"]);
+var healthChecks = builder.Services.AddHealthChecks();
+// Host dependency probes execute commands and contact host daemons. Register
+// them only for trusted local administration, never for account workers.
+if (accountMode is null)
+{
+    healthChecks
+        .AddCheck<NodeHealthCheck>("opencli-node", tags: ["plugin", "opencli"])
+        .AddCheck<DaemonHealthCheck>("opencli-daemon", tags: ["plugin", "opencli"])
+        .AddCheck<ExtensionHealthCheck>("opencli-extension", tags: ["plugin", "opencli"])
+        .AddCheck<FlareSolverrHealthCheck>("flaresolverr-service", tags: ["plugin", "flaresolverr"])
+        .AddCheck<JobSpyDaemonHealthCheck>("jobspy-daemon", tags: ["plugin", "jobspy"])
+        .AddCheck<JobSpyPythonHealthCheck>("jobspy-python", tags: ["plugin", "jobspy"])
+        .AddCheck<ZeroRouterConnectivityCheck>("resume-matcher-zerorouter", tags: ["plugin", "resume-matcher-ai"])
+        .AddCheck<JobOpsContainerHealthCheck>("jobops-container", tags: ["plugin", "jobops"])
+        .AddCheck<JobOpsDockerHealthCheck>("jobops-docker", tags: ["plugin", "jobops"])
+        .AddCheck<RxResumeAppHealthCheck>("rxresume-app", tags: ["plugin", "rxresume"])
+        .AddCheck<RxResumeDockerHealthCheck>("rxresume-docker", tags: ["plugin", "rxresume"]);
+}
 
 // ---------------------------------------------------------------------------
 // Build
@@ -971,7 +979,7 @@ if (accountMode is null)
 // ---------------------------------------------------------------------------
 // Graceful shutdown: clean up plugins and managed processes (#53)
 // ---------------------------------------------------------------------------
-app.Lifetime.ApplicationStopping.Register(() =>
+if (accountMode is null) app.Lifetime.ApplicationStopping.Register(() =>
 {
     var shutdownLogger = app.Services.GetRequiredService<ILogger<Program>>();
 

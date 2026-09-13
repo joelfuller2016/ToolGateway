@@ -26,6 +26,7 @@ public sealed class GatewayMcpTools(IPluginManager plugins, InstructionService i
         .Select(plugin => new
         {
             plugin.Name, plugin.DisplayName, plugin.Description,
+            enabled = plugins.GetPluginConfig(plugin.Name)?.Enabled ?? false,
             status = plugins.GetPluginStatus(plugin.Name).ToString()
         }).ToArray();
 
