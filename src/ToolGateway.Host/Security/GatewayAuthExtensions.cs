@@ -37,7 +37,8 @@ public static class GatewayAuthExtensions
         // Validate on every bind, not just at startup: appsettings.json reloads on change, and an
         // invalid reload must fail closed (OptionsValidationException) instead of being applied silently.
         services.AddOptions<GatewayAuthOptions>().Bind(section).ValidateOnStart();
-        services.AddSingleton<IValidateOptions<GatewayAuthOptions>, GatewayAuthOptionsValidator>();
+        // The validator also rejects reloads that change Auth:Jwt, which is only applied at startup.
+        services.AddSingleton<IValidateOptions<GatewayAuthOptions>>(new GatewayAuthOptionsValidator(authOptions.Jwt));
         services.AddHttpContextAccessor();
         services.AddHostedService<GatewayAuthStartupReporter>();
 
@@ -99,8 +100,9 @@ public static class GatewayAuthExtensions
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(jwt);
 
-        options.Authority = jwt.Authority;
-        options.Audience = jwt.Audience;
+        // Trimmed to match validation and reload comparison, which ignore surrounding whitespace.
+        options.Authority = jwt.Authority?.Trim();
+        options.Audience = jwt.Audience?.Trim();
         options.RequireHttpsMetadata = jwt.RequireHttpsMetadata;
         options.MapInboundClaims = false; // keep "scope"/"scp" claim types as issued
         options.TokenValidationParameters.ValidateAudience = true;
@@ -158,8 +160,10 @@ public static class GatewayAuthExtensions
                 errors.Add($"{label}: unknown scope '{scope}'");
         }
 
-        if (options.Jwt is { Authority: { Length: > 0 } authority } jwt)
+        // Same "enabled" rule as registration: a blank or whitespace authority means JWT is disabled.
+        if (options.Jwt is { } jwt && !string.IsNullOrWhiteSpace(jwt.Authority))
         {
+            var authority = jwt.Authority.Trim();
             if (!Uri.TryCreate(authority, UriKind.Absolute, out var uri))
                 errors.Add("Jwt.Authority must be an absolute URL");
             else if (jwt.RequireHttpsMetadata && uri.Scheme != Uri.UriSchemeHttps)

@@ -121,6 +121,32 @@ public sealed class LoopbackAndScopeTest : IPluginTest<ProxyGatewayMarker>
         Check(invalid.Any(e => e.Contains("https", StringComparison.Ordinal)), "Non-https authority not reported");
         Check(invalid.Any(e => e.Contains("Audience", StringComparison.Ordinal)), "Missing audience not reported");
 
+        // --- Reload validation: Auth:Jwt changes require a restart -------------
+        var startupJwt = new JwtOptions { Authority = "https://idp.example/", Audience = "toolgateway" };
+        var reloadValidator = new GatewayAuthOptionsValidator(startupJwt);
+        Check(reloadValidator.Validate(null, new GatewayAuthOptions { Jwt = new JwtOptions { Authority = " https://idp.example/ ", Audience = "toolgateway" } }).Succeeded,
+            "Unchanged JWT settings were rejected on reload");
+        Check(reloadValidator.Validate(null, new GatewayAuthOptions { Jwt = null }).Failed,
+            "Removing Auth:Jwt on reload was accepted without a restart");
+        Check(reloadValidator.Validate(null, new GatewayAuthOptions { Jwt = new JwtOptions { Authority = "https://other-idp.example/", Audience = "toolgateway" } }).Failed,
+            "Changing the JWT authority on reload was accepted without a restart");
+        Check(reloadValidator.Validate(null, new GatewayAuthOptions { Jwt = new JwtOptions { Authority = "https://idp.example/", Audience = "another-api" } }).Failed,
+            "Changing the JWT audience on reload was accepted without a restart");
+        Check(reloadValidator.Validate(null, new GatewayAuthOptions { Jwt = new JwtOptions { Authority = "https://idp.example/", Audience = "toolgateway", RequireHttpsMetadata = false } }).Failed,
+            "Disabling RequireHttpsMetadata on reload was accepted without a restart");
+
+        var noJwtValidator = new GatewayAuthOptionsValidator(null);
+        Check(noJwtValidator.Validate(null, new GatewayAuthOptions { Jwt = new JwtOptions { Authority = "  ", Audience = "ignored" } }).Succeeded,
+            "A blank authority (JWT still disabled) was treated as a JWT change");
+        Check(noJwtValidator.Validate(null, new GatewayAuthOptions { Jwt = new JwtOptions { Authority = "https://idp.example/", Audience = "toolgateway" } }).Failed,
+            "Enabling JWT on reload was accepted without a restart");
+        var reloadWithBadKey = noJwtValidator.Validate(null, new GatewayAuthOptions
+        {
+            ApiKeys = [new ApiKeyEntry { Name = "reloaded", KeyHash = "not-a-hash", Scopes = ["chat"] }]
+        });
+        Check(reloadWithBadKey.Failed && reloadWithBadKey.FailureMessage?.Contains("KeyHash", StringComparison.Ordinal) == true,
+            "An invalid API key entry was accepted on reload");
+
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
             errors.Count == 0 ? "Loopback trust, scopes, internal access, and validation behave correctly" : $"{errors.Count} check(s) failed",

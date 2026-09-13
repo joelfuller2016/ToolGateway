@@ -604,3 +604,7 @@ dotnet user-secrets set "Auth:ApiKeys:0:Scopes:0" "chat"
 
 Any OIDC provider that issues JWT access tokens (Entra ID, Auth0, Keycloak, Authentik, Okta)
 works. Grant the scopes above to client applications in the identity provider.
+
+`Auth:Jwt` is applied once at startup. `appsettings.json` reloads are validated, and a reload
+that adds, removes, or changes `Auth:Jwt` fails validation so authentication fails closed until
+the gateway is restarted with the new settings. API key changes still apply without a restart.

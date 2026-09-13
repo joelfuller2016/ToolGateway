@@ -33,7 +33,11 @@ public sealed class AuthPipelineHttpTest : IPluginTest<ProxyGatewayMarker>
 
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "AuthPipelineTest" });
         builder.Logging.ClearProviders();
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
+
+        // Isolate from the host machine: drop appsettings.json and environment providers so inherited
+        // Auth:Jwt or Auth:ApiKeys values cannot change what this test exercises. A provider must exist
+        // before UseUrls, which writes the server URL through configuration.
+        builder.Configuration.Sources.Clear();
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Auth:Enabled"] = "true",
@@ -45,6 +49,7 @@ public sealed class AuthPipelineHttpTest : IPluginTest<ProxyGatewayMarker>
             ["Auth:ApiKeys:1:KeyHash"] = ApiKeyHasher.Hash(chatKey),
             ["Auth:ApiKeys:1:Scopes:0"] = GatewayScopes.Chat
         });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddGatewayAuth(builder.Configuration);
 
         await using var app = builder.Build();
