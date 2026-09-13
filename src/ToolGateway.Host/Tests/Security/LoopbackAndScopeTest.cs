@@ -1,0 +1,137 @@
+using System.Diagnostics;
+using System.Net;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using ToolGateway.Contracts;
+using ToolGateway.Contracts.Models;
+using ToolGateway.Host.Security;
+using ToolGateway.Host.Services;
+
+namespace ToolGateway.Host.Tests.Security;
+
+/// <summary>
+/// Verifies loopback trust detection, scope evaluation, and the internal-access authorization handler.
+/// </summary>
+public sealed class LoopbackAndScopeTest : IPluginTest<ProxyGatewayMarker>
+{
+    public string TestName => "auth-loopback-and-scopes";
+    public string Description => "Checks loopback trust against proxies/tunnels, scope claim parsing, and internal access decisions";
+    public TestCategory Category => TestCategory.Unit;
+    public string PluginName => "gateway";
+
+    public async Task<TestResult> RunAsync(CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        var errors = new List<string>();
+
+        void Check(bool condition, string failure)
+        {
+            if (!condition) errors.Add(failure);
+        }
+
+        // --- Loopback trust ---------------------------------------------------
+        Check(LoopbackTrust.IsTrustedLoopback(Ctx(IPAddress.Loopback, "localhost:5234")), "127.0.0.1 + localhost host not trusted");
+        Check(LoopbackTrust.IsTrustedLoopback(Ctx(IPAddress.IPv6Loopback, "[::1]:5234")), "::1 + [::1] host not trusted");
+        Check(LoopbackTrust.IsTrustedLoopback(Ctx(IPAddress.Loopback.MapToIPv6(), "127.0.0.1:5234")), "IPv4-mapped loopback not trusted");
+        Check(!LoopbackTrust.IsTrustedLoopback(Ctx(IPAddress.Parse("192.168.1.20"), "localhost:5234")), "LAN address trusted");
+        Check(!LoopbackTrust.IsTrustedLoopback(Ctx(null, "localhost:5234")), "Missing remote address trusted");
+        Check(!LoopbackTrust.IsTrustedLoopback(Ctx(IPAddress.Loopback, "joels-dell7720.tail85d2f2.ts.net")),
+            "Tunnel hostname on a loopback socket was trusted (Tailscale Funnel/Serve case)");
+        Check(!LoopbackTrust.IsTrustedLoopback(Ctx(IPAddress.Loopback, "localhost:5234", ("X-Forwarded-For", "203.0.113.7"))),
+            "Loopback request with X-Forwarded-For was trusted");
+        Check(!LoopbackTrust.IsTrustedLoopback(Ctx(IPAddress.Loopback, "localhost:5234", ("Forwarded", "for=203.0.113.7"))),
+            "Loopback request with Forwarded header was trusted");
+        Check(!LoopbackTrust.IsTrustedLoopback(Ctx(IPAddress.Loopback, "")), "Empty Host header trusted");
+
+        // --- Scope evaluation -------------------------------------------------
+        var spaceDelimited = Principal(("scope", "chat tools.invoke"));
+        Check(ScopeEvaluator.HasScope(spaceDelimited, GatewayScopes.Chat), "Space-delimited 'scope' claim not parsed (chat)");
+        Check(ScopeEvaluator.HasScope(spaceDelimited, GatewayScopes.ToolsInvoke), "Space-delimited 'scope' claim not parsed (tools.invoke)");
+        Check(!ScopeEvaluator.HasScope(spaceDelimited, GatewayScopes.Admin), "Non-admin principal reported admin");
+
+        var scpClaims = Principal(("scp", "tools.invoke"), ("scp", "chat"));
+        Check(ScopeEvaluator.HasScope(scpClaims, GatewayScopes.Chat), "Repeated 'scp' claims not parsed");
+
+        var admin = Principal(("scope", "gateway.admin"));
+        Check(ScopeEvaluator.HasScope(admin, GatewayScopes.ToolsInvoke), "Admin scope did not satisfy tools.invoke");
+
+        Check(!ScopeEvaluator.HasScope(Principal(("scope", "chatty")), GatewayScopes.Chat), "Scope matched by prefix");
+        Check(!ScopeEvaluator.HasScope(Principal(("role", "chat")), GatewayScopes.Chat), "Non-scope claim type treated as scope");
+        var unauthenticated = new ClaimsPrincipal(new ClaimsIdentity([new Claim("scope", "gateway.admin")]));
+        Check(!ScopeEvaluator.HasScope(unauthenticated, GatewayScopes.Chat), "Unauthenticated identity's scopes were honored");
+        Check(!ScopeEvaluator.HasScope(null, GatewayScopes.Chat), "Null principal reported a scope");
+
+        // --- Internal access handler -----------------------------------------
+        var trusting = new GatewayAuthOptions { TrustLoopbackForInternal = true };
+        var strict = new GatewayAuthOptions { TrustLoopbackForInternal = false };
+        var anonymous = new ClaimsPrincipal(new ClaimsIdentity());
+
+        Check(await InternalAllowed(trusting, anonymous, Ctx(IPAddress.Loopback, "localhost:5234")),
+            "Trusted loopback caller denied internal access");
+        Check(!await InternalAllowed(strict, anonymous, Ctx(IPAddress.Loopback, "localhost:5234")),
+            "Loopback caller allowed although TrustLoopbackForInternal=false");
+        Check(!await InternalAllowed(trusting, anonymous, Ctx(IPAddress.Loopback, "localhost:5234", ("X-API-Key", "tgk_bad"))),
+            "Loopback caller with an invalid key was rescued by loopback trust");
+        Check(!await InternalAllowed(trusting, anonymous, Ctx(IPAddress.Parse("10.0.0.5"), "localhost:5234")),
+            "Remote anonymous caller allowed internal access");
+        Check(await InternalAllowed(strict, admin, Ctx(IPAddress.Parse("10.0.0.5"), "gateway.example.com")),
+            "Remote admin denied internal access");
+        Check(!await InternalAllowed(strict, spaceDelimited, Ctx(IPAddress.Parse("10.0.0.5"), "gateway.example.com")),
+            "Remote non-admin key allowed internal access");
+
+        // --- Options validation ----------------------------------------------
+        var validHash = ApiKeyHasher.Hash(ApiKeyHasher.GenerateKey());
+        Check(GatewayAuthExtensions.Validate(new GatewayAuthOptions
+        {
+            ApiKeys = [new ApiKeyEntry { Name = "ok", KeyHash = validHash, Scopes = ["chat"] }]
+        }).Count == 0, "Valid options reported errors");
+
+        var invalid = GatewayAuthExtensions.Validate(new GatewayAuthOptions
+        {
+            ApiKeys =
+            [
+                new ApiKeyEntry { Name = "dup", KeyHash = validHash, Scopes = ["chat"] },
+                new ApiKeyEntry { Name = "DUP", KeyHash = "abc", Scopes = ["root"] },
+                new ApiKeyEntry { Name = "", KeyHash = validHash, Scopes = [] }
+            ],
+            Jwt = new JwtOptions { Authority = "http://idp.local", Audience = null }
+        });
+        Check(invalid.Any(e => e.Contains("duplicate", StringComparison.Ordinal)), "Duplicate key name not reported");
+        Check(invalid.Any(e => e.Contains("KeyHash", StringComparison.Ordinal)), "Malformed hash not reported");
+        Check(invalid.Any(e => e.Contains("unknown scope 'root'", StringComparison.Ordinal)), "Unknown scope not reported");
+        Check(invalid.Any(e => e.Contains("Name is required", StringComparison.Ordinal)), "Missing name not reported");
+        Check(invalid.Any(e => e.Contains("at least one scope", StringComparison.Ordinal)), "Empty scopes not reported");
+        Check(invalid.Any(e => e.Contains("https", StringComparison.Ordinal)), "Non-https authority not reported");
+        Check(invalid.Any(e => e.Contains("Audience", StringComparison.Ordinal)), "Missing audience not reported");
+
+        sw.Stop();
+        return new TestResult(errors.Count == 0, TestName, PluginName, Category,
+            errors.Count == 0 ? "Loopback trust, scopes, internal access, and validation behave correctly" : $"{errors.Count} check(s) failed",
+            sw.Elapsed, errors.Count == 0 ? null : string.Join("\n", errors));
+    }
+
+    private static DefaultHttpContext Ctx(IPAddress? remote, string host, params (string Name, string Value)[] headers)
+    {
+        var context = new DefaultHttpContext();
+        context.Connection.RemoteIpAddress = remote;
+        if (!string.IsNullOrEmpty(host))
+            context.Request.Host = new HostString(host);
+        foreach (var (name, value) in headers)
+            context.Request.Headers[name] = value;
+        return context;
+    }
+
+    private static ClaimsPrincipal Principal(params (string Type, string Value)[] claims) =>
+        new(new ClaimsIdentity(claims.Select(c => new Claim(c.Type, c.Value)), authenticationType: "test"));
+
+    private static async Task<bool> InternalAllowed(GatewayAuthOptions options, ClaimsPrincipal user, HttpContext httpContext)
+    {
+        var handler = new InternalAccessAuthorizationHandler(
+            new StaticOptionsMonitor<GatewayAuthOptions>(options),
+            new HttpContextAccessor { HttpContext = httpContext });
+        var requirement = new InternalAccessRequirement();
+        var context = new AuthorizationHandlerContext([requirement], user, httpContext);
+        await handler.HandleAsync(context);
+        return context.HasSucceeded;
+    }
+}

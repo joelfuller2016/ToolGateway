@@ -29,7 +29,18 @@ using ToolGateway.Plugins.JobOps;
 using ToolGateway.Plugins.JobOps.HealthChecks;
 using ToolGateway.Plugins.RxResume;
 using ToolGateway.Plugins.RxResume.HealthChecks;
+using ToolGateway.Host.Security;
 using Yarp.ReverseProxy.Forwarder;
+
+// ---------------------------------------------------------------------------
+// CLI: mint an API key without starting the host
+//   dotnet run -- generate-api-key --name <client> --scopes chat,tools.invoke
+// ---------------------------------------------------------------------------
+if (ApiKeyCommand.IsInvocation(args))
+{
+    Environment.ExitCode = ApiKeyCommand.Run(args, Console.Out, Console.Error);
+    return;
+}
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -43,6 +54,12 @@ builder.Services.AddRazorComponents()
 // OpenAPI
 // ---------------------------------------------------------------------------
 builder.Services.AddOpenApi();
+
+// ---------------------------------------------------------------------------
+// Authentication & authorization (API keys + optional OAuth JWT bearer)
+// Fails startup if the Auth section is invalid.
+// ---------------------------------------------------------------------------
+builder.Services.AddGatewayAuth(builder.Configuration);
 
 // ---------------------------------------------------------------------------
 // Core gateway services
@@ -435,8 +452,13 @@ if (!app.Environment.IsDevelopment())
 app.UseMiddleware<ProxyLoggingMiddleware>();
 
 app.UseStaticFiles();
+
+// Authentication must run before authorization and before antiforgery/endpoint execution.
+app.UseAuthentication();
+app.UseAuthorization();
+
 app.UseAntiforgery();
-app.MapOpenApi();
+app.MapOpenApi().RequireAuthorization(GatewayScopes.InternalPolicy);
 
 // ---------------------------------------------------------------------------
 // Initialize proxy registry
@@ -456,7 +478,7 @@ app.MapHealthChecks("/health");
 app.MapHealthChecks("/health/live", new HealthCheckOptions
 {
     Predicate = _ => false // Liveness probe: just checks the process is up.
-});
+}).AllowAnonymous(); // Reveals nothing but process liveness; safe for external probes.
 app.MapHealthChecks("/health/ready");
 app.MapHealthChecks("/health/plugins", new HealthCheckOptions
 {

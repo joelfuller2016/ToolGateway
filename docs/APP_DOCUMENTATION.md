@@ -523,3 +523,71 @@ graph LR
 - **Reverse Proxy**: All inter-service communication can route through `/proxy/{name}/...`
 - **AI Routing**: All AI requests from any app flow through ZeroRouter (proxied by ToolGateway)
 - **Health Monitoring**: Dashboard shows real-time health of all services
+
+---
+
+## 10. Authentication
+
+ToolGateway authenticates every endpoint. Configuration lives in the `Auth` section of
+`appsettings.json` and is validated at startup — an invalid section (malformed hash, unknown
+scope, duplicate key name, JWT authority without audience) stops the host instead of running open.
+
+### Credentials
+
+| Credential | How it is sent | Validated against |
+|------------|----------------|-------------------|
+| Gateway API key (`tgk_…`) | `X-API-Key: tgk_…` or `Authorization: Bearer tgk_…` | SHA-256 hashes in `Auth:ApiKeys` (constant-time compare) |
+| OAuth 2.0 / OIDC access token (JWT) | `Authorization: Bearer <jwt>` | `Auth:Jwt:Authority` discovery + `Auth:Jwt:Audience` |
+
+Scopes: `gateway.admin` (satisfies every scope), `tools.invoke`, `chat`. JWT scopes are read
+from `scope` (space-delimited) or `scp` claims.
+
+### Access rules
+
+| Surface | Requirement |
+|---------|-------------|
+| `/health/live` | Anonymous |
+| Everything else (`/api/*`, plugin routes, `/proxy/*`, `/health`, `/openapi`, dashboard) | `gateway.admin`, **or** a direct local caller |
+
+A *direct local caller* must satisfy all of: loopback remote address, a loopback `Host` header
+(`localhost`, `127.0.0.1`, `[::1]`), no forwarding headers (`X-Forwarded-For`, `Forwarded`,
+`X-Real-IP`, …), and no credentials on the request. A request that presents an invalid key is
+rejected even from localhost. Set `Auth:TrustLoopbackForInternal` to `false` to require keys
+everywhere.
+
+> **Tunnels and reverse proxies connect from loopback.** Tailscale Funnel/Serve, Cloudflare
+> Tunnel, and nginx all reach the gateway from `127.0.0.1`, and Funnel does not guarantee
+> forwarding headers. Never publish `/api`, `/proxy`, or the dashboard through a tunnel — mount
+> only public surfaces that require a scope (for example `tailscale funnel --set-path /v1 …`).
+
+### Minting an API key
+
+```bash
+cd src/ToolGateway.Host
+dotnet run -- generate-api-key --name workstation --scopes chat,tools.invoke --expires-days 90
+```
+
+The command prints the plaintext key once and a JSON entry for `Auth:ApiKeys`. Store the key
+in the client; store only the entry (hash) in configuration — preferably user secrets or
+environment variables rather than a committed file:
+
+```bash
+dotnet user-secrets set "Auth:ApiKeys:0:Name" "workstation"
+dotnet user-secrets set "Auth:ApiKeys:0:KeyHash" "<64-hex hash>"
+dotnet user-secrets set "Auth:ApiKeys:0:Scopes:0" "chat"
+```
+
+### OAuth / OIDC
+
+```json
+"Auth": {
+  "Jwt": {
+    "Authority": "https://login.example.com/",
+    "Audience": "toolgateway",
+    "RequireHttpsMetadata": true
+  }
+}
+```
+
+Any OIDC provider that issues JWT access tokens (Entra ID, Auth0, Keycloak, Authentik, Okta)
+works. Grant the scopes above to client applications in the identity provider.

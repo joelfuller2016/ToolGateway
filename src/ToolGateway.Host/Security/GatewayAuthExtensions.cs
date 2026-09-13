@@ -1,0 +1,157 @@
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
+
+namespace ToolGateway.Host.Security;
+
+/// <summary>
+/// Registers gateway authentication (API keys + optional OAuth JWT bearer) and authorization policies.
+/// </summary>
+public static class GatewayAuthExtensions
+{
+    /// <summary>Default policy scheme that forwards to the API key or JWT scheme.</summary>
+    public const string PolicySchemeName = "Gateway";
+
+    private const string BearerPrefix = "Bearer ";
+
+    /// <summary>
+    /// Binds <see cref="GatewayAuthOptions"/>, validates it (failing startup on invalid configuration),
+    /// and registers authentication schemes, handlers, and the gateway policies.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The <c>Auth</c> configuration is invalid.</exception>
+    public static IServiceCollection AddGatewayAuth(this IServiceCollection services, IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        var section = configuration.GetSection(GatewayAuthOptions.SectionName);
+        var authOptions = section.Get<GatewayAuthOptions>() ?? new GatewayAuthOptions();
+
+        var errors = Validate(authOptions);
+        if (errors.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"Invalid '{GatewayAuthOptions.SectionName}' configuration: {string.Join("; ", errors)}");
+        }
+
+        services.Configure<GatewayAuthOptions>(section);
+        services.AddHttpContextAccessor();
+
+        var jwtEnabled = !string.IsNullOrWhiteSpace(authOptions.Jwt?.Authority);
+
+        var authentication = services
+            .AddAuthentication(PolicySchemeName)
+            .AddPolicyScheme(PolicySchemeName, "API key or OAuth bearer token", options =>
+            {
+                options.ForwardDefaultSelector = context => SelectScheme(context.Request, jwtEnabled);
+            })
+            .AddScheme<ApiKeyAuthenticationSchemeOptions, ApiKeyAuthenticationHandler>(
+                ApiKeyAuthenticationHandler.SchemeName, _ => { });
+
+        if (jwtEnabled)
+        {
+            var jwt = authOptions.Jwt!;
+            authentication.AddJwtBearer(JwtBearerDefaults.AuthenticationScheme, options =>
+            {
+                options.Authority = jwt.Authority;
+                options.Audience = jwt.Audience;
+                options.RequireHttpsMetadata = jwt.RequireHttpsMetadata;
+                options.MapInboundClaims = false;
+                options.TokenValidationParameters.ValidateAudience = true;
+                options.TokenValidationParameters.ValidateIssuer = true;
+                options.TokenValidationParameters.ValidateLifetime = true;
+            });
+        }
+
+        services.AddSingleton<IAuthorizationHandler, ScopeAuthorizationHandler>();
+        services.AddSingleton<IAuthorizationHandler, InternalAccessAuthorizationHandler>();
+
+        services.AddAuthorization(options =>
+        {
+            if (!authOptions.Enabled)
+            {
+                options.AddPolicy(GatewayScopes.InternalPolicy, p => p.RequireAssertion(_ => true));
+                options.AddPolicy(GatewayScopes.ToolsPolicy, p => p.RequireAssertion(_ => true));
+                options.AddPolicy(GatewayScopes.ChatPolicy, p => p.RequireAssertion(_ => true));
+                return;
+            }
+
+            var internalPolicy = new AuthorizationPolicyBuilder()
+                .AddRequirements(new InternalAccessRequirement())
+                .Build();
+
+            options.AddPolicy(GatewayScopes.InternalPolicy, internalPolicy);
+            options.AddPolicy(GatewayScopes.ToolsPolicy, p =>
+                p.RequireAuthenticatedUser().AddRequirements(new ScopeRequirement(GatewayScopes.ToolsInvoke)));
+            options.AddPolicy(GatewayScopes.ChatPolicy, p =>
+                p.RequireAuthenticatedUser().AddRequirements(new ScopeRequirement(GatewayScopes.Chat)));
+
+            // Every endpoint without explicit metadata (core /api routes, plugin-registered routes,
+            // /proxy, the Blazor dashboard) is internal: admin scope or a direct local caller.
+            // Public surfaces opt in to a scope policy; anonymous endpoints opt out explicitly.
+            options.FallbackPolicy = internalPolicy;
+        });
+
+        return services;
+    }
+
+    /// <summary>
+    /// Chooses the authentication scheme for a request: gateway keys go to the API key handler,
+    /// other bearer tokens go to JWT validation when it is configured.
+    /// </summary>
+    internal static string SelectScheme(HttpRequest request, bool jwtEnabled)
+    {
+        if (request.Headers.ContainsKey(ApiKeyAuthenticationHandler.HeaderName))
+            return ApiKeyAuthenticationHandler.SchemeName;
+
+        var authorization = request.Headers.Authorization.ToString();
+        if (jwtEnabled && authorization.StartsWith(BearerPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var token = authorization[BearerPrefix.Length..].Trim();
+            if (!ApiKeyHasher.IsGatewayKey(token))
+                return JwtBearerDefaults.AuthenticationScheme;
+        }
+
+        return ApiKeyAuthenticationHandler.SchemeName;
+    }
+
+    /// <summary>Returns human-readable validation errors; an empty list means the options are valid.</summary>
+    public static IReadOnlyList<string> Validate(GatewayAuthOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var errors = new List<string>();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < options.ApiKeys.Count; i++)
+        {
+            var key = options.ApiKeys[i];
+            var label = string.IsNullOrWhiteSpace(key.Name) ? $"ApiKeys[{i}]" : $"ApiKeys['{key.Name}']";
+
+            if (string.IsNullOrWhiteSpace(key.Name))
+                errors.Add($"{label}: Name is required");
+            else if (!names.Add(key.Name))
+                errors.Add($"{label}: duplicate key name");
+
+            if (!ApiKeyHasher.IsValidHash(key.KeyHash))
+                errors.Add($"{label}: KeyHash must be a 64-character lowercase hex SHA-256 digest");
+
+            if (key.Scopes.Count == 0)
+                errors.Add($"{label}: at least one scope is required");
+
+            foreach (var scope in key.Scopes.Where(s => !GatewayScopes.All.Contains(s)))
+                errors.Add($"{label}: unknown scope '{scope}'");
+        }
+
+        if (options.Jwt is { Authority: { Length: > 0 } authority } jwt)
+        {
+            if (!Uri.TryCreate(authority, UriKind.Absolute, out var uri))
+                errors.Add("Jwt.Authority must be an absolute URL");
+            else if (jwt.RequireHttpsMetadata && uri.Scheme != Uri.UriSchemeHttps)
+                errors.Add("Jwt.Authority must use https unless RequireHttpsMetadata is false");
+
+            if (string.IsNullOrWhiteSpace(jwt.Audience))
+                errors.Add("Jwt.Audience is required when Jwt.Authority is set");
+        }
+
+        return errors;
+    }
+}
