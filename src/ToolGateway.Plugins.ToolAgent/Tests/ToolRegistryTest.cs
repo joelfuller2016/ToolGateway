@@ -97,6 +97,19 @@ public sealed class ToolRegistryTest : IPluginTest<ToolAgentPlugin>
         Check(weather.ListCount == listsBefore + 1, "Catalog was not refreshed after the failed-source retry window");
         await registry.GetCatalogAsync(true, ct);
         Check(weather.ListCount == listsBefore + 2, "forceRefresh did not re-list sources");
+        await registry.GetCatalogAsync(true, ct);
+        Check(weather.ListCount == listsBefore + 3, "A sequential forceRefresh (same clock time) did not re-list sources");
+
+        // Concurrent forced refreshes coalesce: callers waiting behind an in-flight refresh reuse its result.
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        weather.ListGate = gate.Task;
+        var listsBeforeConcurrent = weather.ListCount;
+        var concurrent = Enumerable.Range(0, 5).Select(_ => registry.GetCatalogAsync(true, ct)).ToList();
+        gate.SetResult();
+        await Task.WhenAll(concurrent);
+        weather.ListGate = null;
+        Check(weather.ListCount == listsBeforeConcurrent + 1,
+            $"5 concurrent forced refreshes listed the source {weather.ListCount - listsBeforeConcurrent} time(s), expected 1");
 
         // --- Invocation -------------------------------------------------------
         var ok = await registry.InvokeAsync("weather__get_weather", Json("""{"city":"Oslo"}"""), ct);

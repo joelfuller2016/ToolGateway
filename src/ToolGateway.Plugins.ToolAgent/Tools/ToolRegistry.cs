@@ -36,15 +36,13 @@ public sealed class ToolRegistry : IAsyncDisposable
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
 
     private CatalogSnapshot? _snapshot;
+    private long _refreshGeneration;
     private int _disposed;
 
     /// <summary>Creates a registry with one <see cref="McpToolSource"/> per enabled server in configuration.</summary>
     public ToolRegistry(IOptions<ToolAgentConfig> config, ILoggerFactory loggerFactory)
         : this(
-            config.Value.McpServers
-                .Where(s => s is { Enabled: true })
-                .Select(s => (IToolSource)new McpToolSource(s, loggerFactory))
-                .ToList(),
+            CreateSources(config, loggerFactory),
             config.Value,
             loggerFactory.CreateLogger<ToolRegistry>(),
             TimeProvider.System)
@@ -60,10 +58,22 @@ public sealed class ToolRegistry : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(sources);
         ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(timeProvider);
         _sources = sources;
         _config = config;
         _logger = logger;
         _timeProvider = timeProvider;
+    }
+
+    private static List<IToolSource> CreateSources(IOptions<ToolAgentConfig> config, ILoggerFactory loggerFactory)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(loggerFactory);
+        return config.Value.McpServers
+            .Where(s => s is { Enabled: true })
+            .Select(s => (IToolSource)new McpToolSource(s, loggerFactory))
+            .ToList();
     }
 
     /// <summary>Returns the tool catalog, refreshing it when expired or when <paramref name="forceRefresh"/> is set.</summary>
@@ -178,6 +188,10 @@ public sealed class ToolRegistry : IAsyncDisposable
     {
         ThrowIfDisposed();
 
+        // Observed before waiting: a refresh that completes while this call waits for the lock started after the
+        // call was made, so its result is fresh enough even for a forced refresh. Concurrent forced refreshes
+        // therefore coalesce into one fan-out instead of re-listing every source once per waiter.
+        var observedGeneration = Volatile.Read(ref _refreshGeneration);
         var snapshot = _snapshot;
         if (!forceRefresh && snapshot is not null && snapshot.ExpiresAt > _timeProvider.GetUtcNow())
             return snapshot;
@@ -188,11 +202,16 @@ public sealed class ToolRegistry : IAsyncDisposable
             ThrowIfDisposed();
 
             snapshot = _snapshot;
-            if (!forceRefresh && snapshot is not null && snapshot.ExpiresAt > _timeProvider.GetUtcNow())
+            if (snapshot is not null &&
+                (_refreshGeneration != observedGeneration ||
+                 (!forceRefresh && snapshot.ExpiresAt > _timeProvider.GetUtcNow())))
+            {
                 return snapshot;
+            }
 
             snapshot = await BuildSnapshotAsync(ct).ConfigureAwait(false);
             _snapshot = snapshot;
+            Interlocked.Increment(ref _refreshGeneration);
             return snapshot;
         }
         finally
