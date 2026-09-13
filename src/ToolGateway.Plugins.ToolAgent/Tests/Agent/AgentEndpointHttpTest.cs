@@ -53,7 +53,8 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
             {
                 Models = [new AgentModelConfig { Id = "agent-small", InferenceModel = "ollama/gpt-oss:20b", Description = "Small agent" }],
                 DefaultModelId = "agent-small",
-                EmbeddingBaseUrl = null
+                EmbeddingBaseUrl = null,
+                StreamKeepAliveInterval = TimeSpan.FromMilliseconds(100) // per host; no process-wide state to restore
             }
         };
         var options = Options.Create(config);
@@ -75,7 +76,6 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
         app.UseAuthorization();
         AgentEndpoints.Map(app, () => ready ? PluginStatus.Ready : PluginStatus.Error);
 
-        var previousKeepAlive = AgentEndpoints.KeepAliveInterval;
         await app.StartAsync(ct);
         try
         {
@@ -93,8 +93,7 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
                 $"1: body {body1}");
 
             // 2. Streamed agent run with keep-alive comments
-            AgentEndpoints.KeepAliveInterval = TimeSpan.FromMilliseconds(50);
-            inference.Delay = TimeSpan.FromMilliseconds(300);
+            inference.Delay = TimeSpan.FromMilliseconds(400);
             inference.Then(FakeChatInference.Text("Streamed answer."));
             var (status2, body2, type2) = await PostAsync(client, """{"model":"agent-small","stream":true,"messages":[{"role":"user","content":"Say something"}]}""", ct);
             inference.Delay = TimeSpan.Zero;
@@ -114,9 +113,11 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
 
             // 3. Passthrough stream when the client brings its own tools
             const string upstreamSse = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
+            var upstreamRequestContent = new TrackingContent("{}");
             inference.RawResponder = _ => new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent(upstreamSse, Encoding.UTF8, "text/event-stream")
+                Content = new StringContent(upstreamSse, Encoding.UTF8, "text/event-stream"),
+                RequestMessage = new HttpRequestMessage(HttpMethod.Post, "http://upstream.invalid/chat/completions") { Content = upstreamRequestContent }
             };
             var before = inference.Requests.Count;
             var (status3, body3, type3) = await PostAsync(client,
@@ -126,6 +127,7 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
             var forwarded = inference.Requests.Count > before ? inference.Requests[^1] : null;
             Check(S(forwarded?["model"]) == "ollama/gpt-oss:20b" && forwarded?["tools"] is JsonArray,
                 "3: passthrough request was not rewritten to the inference model with client tools intact");
+            Check(upstreamRequestContent.Disposed, "3: the upstream request message was not disposed with the passthrough response");
 
             // 4. Invalid JSON
             var (status4, body4, _) = await PostAsync(client, "{not json", ct);
@@ -141,20 +143,36 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
 
             // 7. Models list
             var models = await client.GetStringAsync("/v1/models", ct);
-            Check(S(JsonNode.Parse(models)?["data"]?[0]?["id"]) == "agent-small", $"7: models body {models}");
+            var model0 = JsonNode.Parse(models)?["data"]?[0];
+            Check(S(model0?["id"]) == "agent-small" && S(model0?["description"]) == "Small agent", $"7: models body {models}");
 
             // 8. Plugin not ready
             ready = false;
             var (status8, body8, _) = await PostAsync(client, """{"model":"agent-small","messages":[{"role":"user","content":"hi"}]}""", ct);
             Check(status8 == 503 && ErrorType(body8) == "service_unavailable", $"8: status {status8}, body {body8}");
+            using (var modelsNotReady = await client.GetAsync("/v1/models", ct))
+            {
+                var body = await modelsNotReady.Content.ReadAsStringAsync(ct);
+                Check((int)modelsNotReady.StatusCode == 503 && ErrorType(body) == "service_unavailable",
+                    $"8: /v1/models advertised models while the plugin was not ready (status {(int)modelsNotReady.StatusCode}, body {body})");
+            }
+
+            // 9. Agent disabled in configuration
+            ready = true;
+            config.Agent.Enabled = false;
+            var (status9, _, _) = await PostAsync(client, """{"model":"agent-small","messages":[{"role":"user","content":"hi"}]}""", ct);
+            using (var modelsDisabled = await client.GetAsync("/v1/models", ct))
+            {
+                Check(status9 == 503 && (int)modelsDisabled.StatusCode == 503,
+                    $"9: disabled agent returned chat {status9} and models {(int)modelsDisabled.StatusCode}, expected 503 for both");
+            }
         }
         catch (Exception ex)
         {
-            errors.Add($"Endpoint test failed: {ex.GetType().Name}: {ex.Message}");
+            errors.Add($"Endpoint test failed: {ex}");
         }
         finally
         {
-            AgentEndpoints.KeepAliveInterval = previousKeepAlive;
             await app.StopAsync(CancellationToken.None);
         }
 

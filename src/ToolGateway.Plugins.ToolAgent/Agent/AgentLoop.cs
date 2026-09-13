@@ -13,7 +13,10 @@ public enum AgentMode
     /// <summary>The gateway selects tools and runs the tool loop server-side.</summary>
     Agent,
 
-    /// <summary>The client manages tools (or disabled them); the request is forwarded upstream unchanged.</summary>
+    /// <summary>
+    /// The client manages tools (or disabled them); the request is forwarded upstream with only <c>model</c> mapped
+    /// to the inference model and the gateway-only <c>tool_trace</c> field removed.
+    /// </summary>
     Passthrough
 }
 
@@ -129,11 +132,16 @@ public sealed class AgentLoop
 
         var clientTools = request["tools"] is JsonArray { Count: > 0 } || request["functions"] is JsonArray { Count: > 0 };
         var toolsDisabled = GetString(request["tool_choice"]) == "none";
+        var mode = clientTools || toolsDisabled ? AgentMode.Passthrough : AgentMode.Agent;
+
+        // The tool loop produces exactly one choice; reject other values instead of silently returning one completion.
+        if (mode == AgentMode.Agent && request["n"] is { } n && !(n is JsonValue value && value.TryGetValue<int>(out var count) && count == 1))
+            return AgentPreparation.Invalid("The tool agent returns a single completion; 'n' must be 1 or omitted.");
 
         return new AgentPreparation(
             null,
             null,
-            clientTools || toolsDisabled ? AgentMode.Passthrough : AgentMode.Agent,
+            mode,
             requestedModel,
             inferenceModel,
             maxRounds,
@@ -179,7 +187,7 @@ public sealed class AgentLoop
 
         for (var round = 1; round <= preparation.MaxToolRounds; round++)
         {
-            var offerTools = tools.Count > 0 && invalidCalls <= _options.MaxInvalidToolCalls;
+            var offerTools = tools.Count > 0 && invalidCalls < _options.MaxInvalidToolCalls;
             var response = await CompleteAsync(request, preparation, messages, offerTools ? tools : null, usage, ct).ConfigureAwait(false);
             inferenceCalls++;
 
@@ -406,15 +414,22 @@ public sealed class AgentLoop
     private static JsonArray NormalizeToolCalls(JsonArray rawCalls)
     {
         var calls = new JsonArray();
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
         var index = 0;
         foreach (var node in rawCalls)
         {
             if (node is not JsonObject raw)
                 continue;
 
+            // Every tool message must answer exactly one call, so missing and duplicate ids are both regenerated.
             var call = (JsonObject)raw.DeepClone();
-            if (string.IsNullOrWhiteSpace(GetString(call["id"])))
-                call["id"] = $"call_{index}_{Guid.NewGuid():N}";
+            var id = GetString(call["id"]);
+            if (string.IsNullOrWhiteSpace(id) || !seenIds.Add(id))
+            {
+                id = $"call_{index}_{Guid.NewGuid():N}";
+                seenIds.Add(id);
+                call["id"] = id;
+            }
             call["type"] ??= "function";
             calls.Add(call);
             index++;

@@ -108,6 +108,26 @@ public sealed class ToolSelectorTest : IPluginTest<ToolAgentPlugin>
         var tokens = ToolSelector.Tokenize("What is the current weather in New-York?");
         Check(tokens.SetEquals(["weather", "new", "york"]), $"8: tokens were [{string.Join(", ", tokens)}]");
 
+        // 9. Ollama embedding response parsing: integers and nulls are numbers; anything else is an InferenceException
+        var (integers, integersError) = await EmbedWithResponseAsync("""{"embeddings":[[3,4]]}""", ct);
+        Check(integersError is null && integers is [[var x, var y]] && Math.Abs(x - 0.6f) < 1e-6 && Math.Abs(y - 0.8f) < 1e-6,
+            $"9: integer embedding not parsed and normalized ({integersError?.Message})");
+        var (withNull, withNullError) = await EmbedWithResponseAsync("""{"embeddings":[[null,2]]}""", ct);
+        Check(withNullError is null && withNull is [[0f, 1f]], $"9: null element not treated as 0 ({withNullError?.Message})");
+        foreach (var bad in new[] { """{"embeddings":[["a",1]]}""", """{"embeddings":[[{"v":1},1]]}""", """{"embeddings":[[[1],1]]}""" })
+        {
+            try
+            {
+                var (_, badError) = await EmbedWithResponseAsync(bad, ct);
+                Check(badError?.Message.Contains("non-numeric element at index 0", StringComparison.Ordinal) == true,
+                    $"9: {bad} did not raise the non-numeric InferenceException ({badError?.Message ?? "no error"})");
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"9: {bad} threw {ex.GetType().Name} instead of InferenceException");
+            }
+        }
+
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
             errors.Count == 0 ? "Tool selection ranks, caches, and falls back correctly" : $"{errors.Count} check(s) failed",
@@ -127,7 +147,27 @@ public sealed class ToolSelectorTest : IPluginTest<ToolAgentPlugin>
         return new ToolSelector(embeddings, Options.Create(config), NullLogger<ToolSelector>.Instance);
     }
 
-    private static ToolDescriptor Tool(string name, string description) =>
-        new(name, name.Split("__")[0], name.Split("__")[1], description,
-            JsonDocument.Parse("""{"type":"object","properties":{}}""").RootElement.Clone());
+    private static ToolDescriptor Tool(string name, string description)
+    {
+        using var schema = JsonDocument.Parse("""{"type":"object","properties":{}}""");
+        return new ToolDescriptor(name, name.Split("__")[0], name.Split("__")[1], description, schema.RootElement.Clone());
+    }
+
+    private static async Task<(float[][]? Vectors, InferenceException? Error)> EmbedWithResponseAsync(string json, CancellationToken ct)
+    {
+        var client = new OllamaEmbeddingClient(
+            new StubHttpClientFactory(_ => new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+            }),
+            Options.Create(new ToolAgentConfig { Agent = new AgentOptions() }));
+        try
+        {
+            return (await client.EmbedAsync(["one"], ct), null);
+        }
+        catch (InferenceException ex)
+        {
+            return (null, ex);
+        }
+    }
 }

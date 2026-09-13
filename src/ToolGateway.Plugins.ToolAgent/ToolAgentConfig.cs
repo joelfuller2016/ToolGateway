@@ -75,7 +75,7 @@ public sealed class McpServerConfig
     /// <summary>Extra environment variables for the process (stdio). Values may be secrets and are never logged.</summary>
     public Dictionary<string, string> Environment { get; set; } = [];
 
-    /// <summary>Server endpoint (http).</summary>
+    /// <summary>Server endpoint (http transport). Must use https unless the host is loopback.</summary>
     public string? Url { get; set; }
 
     /// <summary>Extra request headers such as Authorization (http). Values are never logged.</summary>
@@ -139,8 +139,10 @@ public static partial class ToolAgentConfigValidator
                     errors.Add($"{label}: Command is required for stdio transport");
                     break;
                 case McpTransportKind.Http when !Uri.TryCreate(server.Url, UriKind.Absolute, out var uri) ||
-                                                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps):
-                    errors.Add($"{label}: Url must be an absolute http or https URL for http transport");
+                                                (uri.Scheme != Uri.UriSchemeHttps &&
+                                                 !(uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback)):
+                    // Headers may carry credentials, so plain http is only acceptable on the local machine.
+                    errors.Add($"{label}: Url must be an absolute https URL (http is allowed only for loopback hosts) for http transport");
                     break;
             }
 
@@ -148,7 +150,11 @@ public static partial class ToolAgentConfigValidator
                 errors.Add($"{label}: specify IncludeTools or ExcludeTools, not both");
         }
 
-        errors.AddRange(AgentOptionsValidator.Validate(config.Agent ?? new AgentOptions()));
+        // Configuration binding can set Agent to null ("Agent": null); endpoints require it, so fail validation.
+        if (config.Agent is null)
+            errors.Add("Agent is required");
+        else
+            errors.AddRange(AgentOptionsValidator.Validate(config.Agent));
         return errors;
     }
 }
