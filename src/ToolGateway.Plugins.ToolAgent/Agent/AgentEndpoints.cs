@@ -29,7 +29,9 @@ internal static class AgentEndpoints
             .WithTags("ToolAgent")
             .RequireAuthorization(GatewayPolicyNames.Chat);
 
-        v1.MapGet("/models", (IOptions<ToolAgentConfig> config) =>
+        // Handler services are marked [FromServices] explicitly so hosts that map these routes without registering
+        // the agent services fail only when an agent endpoint is called, never while building the endpoint table.
+        v1.MapGet("/models", ([Microsoft.AspNetCore.Mvc.FromServices] IOptions<ToolAgentConfig> config) =>
         {
             var models = config.Value.Agent.Models.Select(m => (JsonNode?)new JsonObject
             {
@@ -45,7 +47,12 @@ internal static class AgentEndpoints
         .WithName("ListAgentModels")
         .WithDescription("Lists models served by the tool agent. Requires the chat scope.");
 
-        v1.MapPost("/chat/completions", (HttpContext http, AgentLoop loop, IChatInference inference, IOptions<ToolAgentConfig> config, ILoggerFactory loggerFactory) =>
+        v1.MapPost("/chat/completions", (
+                HttpContext http,
+                [Microsoft.AspNetCore.Mvc.FromServices] AgentLoop loop,
+                [Microsoft.AspNetCore.Mvc.FromServices] IChatInference inference,
+                [Microsoft.AspNetCore.Mvc.FromServices] IOptions<ToolAgentConfig> config,
+                [Microsoft.AspNetCore.Mvc.FromServices] ILoggerFactory loggerFactory) =>
                 HandleChatAsync(http, loop, inference, config.Value, loggerFactory.CreateLogger(typeof(AgentEndpoints).FullName!), pluginStatus))
             .WithName("AgentChatCompletions")
             .WithDescription("OpenAI-compatible chat completions with server-side tool execution. Requires the chat scope.");
