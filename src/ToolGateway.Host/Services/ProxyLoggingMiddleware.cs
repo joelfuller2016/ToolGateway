@@ -11,6 +11,23 @@ public sealed class ProxyLoggingMiddleware
     private readonly ILogger<ProxyLoggingMiddleware> _logger;
     private readonly int _maxBodySize;
 
+    /// <summary>Replacement text stored in proxy logs for credential-bearing headers.</summary>
+    internal const string RedactedValue = "[REDACTED]";
+
+    /// <summary>
+    /// Headers whose values are credentials and must never be retained in proxy logs, which are
+    /// readable through <c>GET /api/proxy/logs</c>.
+    /// </summary>
+    internal static readonly HashSet<string> SensitiveHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Authorization",
+        "Proxy-Authorization",
+        "X-API-Key",
+        "X-Auth-Token",
+        "Cookie",
+        "Set-Cookie"
+    };
+
     private static readonly HashSet<string> LoggableContentTypes = new(StringComparer.OrdinalIgnoreCase)
     {
         "application/json",
@@ -67,12 +84,8 @@ public sealed class ProxyLoggingMiddleware
             context.Request.Body.Position = 0;
         }
 
-        // Capture request headers
-        var requestHeaders = new Dictionary<string, string>();
-        foreach (var header in context.Request.Headers)
-        {
-            requestHeaders[header.Key] = header.Value.ToString();
-        }
+        // Capture request headers (credentials redacted)
+        var requestHeaders = CaptureHeaders(context.Request.Headers);
 
         // Only buffer the response if the request looks like it will produce a
         // text-based response worth logging. For large/streaming responses (SSE,
@@ -142,12 +155,8 @@ public sealed class ProxyLoggingMiddleware
                 responseBodyStream.Dispose();
             }
 
-            // Capture response headers
-            var responseHeaders = new Dictionary<string, string>();
-            foreach (var header in context.Response.Headers)
-            {
-                responseHeaders[header.Key] = header.Value.ToString();
-            }
+            // Capture response headers (credentials redacted)
+            var responseHeaders = CaptureHeaders(context.Response.Headers);
 
             // Resolve destination URL
             var api = _registry.GetApi(apiName);
@@ -176,6 +185,25 @@ public sealed class ProxyLoggingMiddleware
                 context.Request.Method, context.Request.Path,
                 context.Response.StatusCode, sw.ElapsedMilliseconds);
         }
+    }
+
+    /// <summary>
+    /// Copies headers for logging, replacing the values of <see cref="SensitiveHeaders"/> with
+    /// <see cref="RedactedValue"/> so credentials are never retained.
+    /// </summary>
+    internal static Dictionary<string, string> CaptureHeaders(IHeaderDictionary headers)
+    {
+        ArgumentNullException.ThrowIfNull(headers);
+
+        var captured = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var header in headers)
+        {
+            captured[header.Key] = SensitiveHeaders.Contains(header.Key)
+                ? RedactedValue
+                : header.Value.ToString();
+        }
+
+        return captured;
     }
 
     private static bool IsLoggableContentType(string? contentType)

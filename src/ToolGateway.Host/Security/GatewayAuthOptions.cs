@@ -28,7 +28,14 @@ public sealed class GatewayAuthOptions
     /// forwarding headers are treated as the local operator for internal surfaces
     /// (<c>/api</c>, <c>/proxy</c>, dashboard). Never applies to public surfaces such as <c>/v1</c>.
     /// </summary>
-    public bool TrustLoopbackForInternal { get; set; } = true;
+    /// <remarks>
+    /// Defaults to false (secure by default). The <c>Host</c> header and the absence of forwarding
+    /// headers are client-influenced, so a reverse proxy configured to rewrite <c>Host</c> to
+    /// <c>localhost</c> and strip forwarding headers could make remote traffic look local. Enable this
+    /// only on hosts where internal paths are never published through a proxy or tunnel; the shipped
+    /// <c>appsettings.json</c> enables it for local development, and a warning is logged at startup.
+    /// </remarks>
+    public bool TrustLoopbackForInternal { get; set; }
 
     /// <summary>Hashed API keys accepted by the gateway.</summary>
     public List<ApiKeyEntry> ApiKeys { get; set; } = [];

@@ -78,6 +78,23 @@ public sealed class ApiKeyCommandTest : IPluginTest<ProxyGatewayMarker>
             "--expires-days 0 was accepted");
         Check(ApiKeyCommand.Run(["generate-api-key", "--name", "x", "--scopes", "chat", "--expires-days", "-5"], new StringWriter(), new StringWriter()) == 2,
             "Negative --expires-days was accepted");
+
+        // Expiry boundaries: 1 and 3650 are valid; 3651, non-numeric, and fractional values are not.
+        foreach (var (value, expectedExit) in new[] { ("1", 0), ("3650", 0), ("3651", 2), ("abc", 2), ("1.5", 2), ("+7", 2) })
+        {
+            var boundaryOutput = new StringWriter();
+            var actual = ApiKeyCommand.Run(
+                ["generate-api-key", "--name", "x", "--scopes", "chat", "--expires-days", value],
+                boundaryOutput, new StringWriter(), clock);
+            Check(actual == expectedExit, $"--expires-days {value} exited {actual}, expected {expectedExit}");
+            if (expectedExit == 0 && actual == 0)
+            {
+                var start = boundaryOutput.ToString().IndexOf('{');
+                var parsed = start >= 0 ? JsonSerializer.Deserialize<ApiKeyEntry>(boundaryOutput.ToString()[start..]) : null;
+                Check(parsed?.ExpiresAt == clock.GetUtcNow().AddDays(int.Parse(value)),
+                    $"--expires-days {value} produced ExpiresAt {parsed?.ExpiresAt}");
+            }
+        }
         Check(ApiKeyCommand.Run(["generate-api-key", "--name"], new StringWriter(), new StringWriter()) == 2,
             "Dangling --name was accepted");
 

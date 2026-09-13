@@ -552,13 +552,26 @@ from `scope` (space-delimited) or `scp` claims.
 A *direct local caller* must satisfy all of: loopback remote address, a loopback `Host` header
 (`localhost`, `127.0.0.1`, `[::1]`), no forwarding headers (`X-Forwarded-For`, `Forwarded`,
 `X-Real-IP`, …), and no credentials on the request. A request that presents an invalid key is
-rejected even from localhost. Set `Auth:TrustLoopbackForInternal` to `false` to require keys
-everywhere.
+rejected even from localhost.
+
+`Auth:TrustLoopbackForInternal` **defaults to `false`** in code. The shipped `appsettings.json`
+turns it on for local development, and the host logs a warning at startup whenever it is on.
+The `Host` header and missing forwarding headers are client-influenced, so a reverse proxy that
+rewrites `Host` to `localhost` and strips forwarding headers could make remote traffic look
+local. Set it to `false` on any exposed deployment.
+
+Proxy logs (`GET /api/proxy/logs`) store `[REDACTED]` in place of `Authorization`,
+`Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`, `Cookie`, and `Set-Cookie` header values.
 
 > **Tunnels and reverse proxies connect from loopback.** Tailscale Funnel/Serve, Cloudflare
 > Tunnel, and nginx all reach the gateway from `127.0.0.1`, and Funnel does not guarantee
 > forwarding headers. Never publish `/api`, `/proxy`, or the dashboard through a tunnel — mount
-> only public surfaces that require a scope (for example `tailscale funnel --set-path /v1 …`).
+> only public surfaces that require a scope. Tailscale strips the mount path before forwarding,
+> so the target must include the same prefix:
+>
+> ```bash
+> tailscale funnel --bg --set-path /v1 http://127.0.0.1:5234/v1
+> ```
 
 ### Minting an API key
 

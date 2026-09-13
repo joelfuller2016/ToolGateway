@@ -17,28 +17,38 @@ public static class ScopeEvaluator
     };
 
     /// <summary>
-    /// True when an authenticated <paramref name="user"/> holds <paramref name="scope"/>.
+    /// True when an authenticated identity of <paramref name="user"/> holds <paramref name="scope"/>.
     /// The <see cref="GatewayScopes.Admin"/> scope satisfies every scope.
     /// </summary>
+    /// <remarks>
+    /// Only claims from authenticated identities are considered: a principal can carry additional
+    /// unauthenticated identities (for example from middleware), and their claims must never grant access.
+    /// </remarks>
     public static bool HasScope(ClaimsPrincipal? user, string scope)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(scope);
 
-        if (user is null || !user.Identities.Any(i => i.IsAuthenticated))
+        if (user is null)
             return false;
 
-        foreach (var claim in user.Claims)
+        foreach (var identity in user.Identities)
         {
-            if (!ScopeClaimTypes.Contains(claim.Type))
+            if (!identity.IsAuthenticated)
                 continue;
 
-            foreach (var value in claim.Value.Split(' ',
-                         StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            foreach (var claim in identity.Claims)
             {
-                if (string.Equals(value, scope, StringComparison.Ordinal) ||
-                    string.Equals(value, GatewayScopes.Admin, StringComparison.Ordinal))
+                if (!ScopeClaimTypes.Contains(claim.Type))
+                    continue;
+
+                foreach (var value in claim.Value.Split(' ',
+                             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
-                    return true;
+                    if (string.Equals(value, scope, StringComparison.Ordinal) ||
+                        string.Equals(value, GatewayScopes.Admin, StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
                 }
             }
         }

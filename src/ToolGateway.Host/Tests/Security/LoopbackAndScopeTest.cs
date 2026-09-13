@@ -41,6 +41,18 @@ public sealed class LoopbackAndScopeTest : IPluginTest<ProxyGatewayMarker>
             "Loopback request with X-Forwarded-For was trusted");
         Check(!LoopbackTrust.IsTrustedLoopback(Ctx(IPAddress.Loopback, "localhost:5234", ("Forwarded", "for=203.0.113.7"))),
             "Loopback request with Forwarded header was trusted");
+        foreach (var (name, value) in new[]
+                 {
+                     ("Via", "1.1 proxy"), ("X-Client-IP", "203.0.113.7"), ("X-Forwarded-Port", "443"),
+                     ("X-Forwarded-Server", "edge"), ("x-forwarded-anything", "1"), ("tailscale-user-name", "Alice"),
+                     ("Tailscale-Headers-Info", "x")
+                 })
+        {
+            Check(!LoopbackTrust.IsTrustedLoopback(Ctx(IPAddress.Loopback, "localhost:5234", (name, value))),
+                $"Loopback request with proxy header '{name}' was trusted");
+        }
+        Check(LoopbackTrust.IsTrustedLoopback(Ctx(IPAddress.Loopback, "localhost:5234", ("X-Trace-Id", "abc"), ("Accept", "*/*"))),
+            "Ordinary non-forwarding headers made a direct local request untrusted");
         Check(!LoopbackTrust.IsTrustedLoopback(Ctx(IPAddress.Loopback, "")), "Empty Host header trusted");
 
         // --- Scope evaluation -------------------------------------------------
@@ -59,6 +71,11 @@ public sealed class LoopbackAndScopeTest : IPluginTest<ProxyGatewayMarker>
         Check(!ScopeEvaluator.HasScope(Principal(("role", "chat")), GatewayScopes.Chat), "Non-scope claim type treated as scope");
         var unauthenticated = new ClaimsPrincipal(new ClaimsIdentity([new Claim("scope", "gateway.admin")]));
         Check(!ScopeEvaluator.HasScope(unauthenticated, GatewayScopes.Chat), "Unauthenticated identity's scopes were honored");
+
+        var mixed = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "client-1")], authenticationType: "test"));
+        mixed.AddIdentity(new ClaimsIdentity([new Claim("scope", "gateway.admin")]));
+        Check(!ScopeEvaluator.HasScope(mixed, GatewayScopes.Chat),
+            "Admin scope on an unauthenticated secondary identity was honored because another identity is authenticated");
         Check(!ScopeEvaluator.HasScope(null, GatewayScopes.Chat), "Null principal reported a scope");
 
         // --- Internal access handler -----------------------------------------

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.Extensions.Options;
 
 namespace ToolGateway.Host.Security;
 
@@ -33,8 +34,12 @@ public static class GatewayAuthExtensions
                 $"Invalid '{GatewayAuthOptions.SectionName}' configuration: {string.Join("; ", errors)}");
         }
 
-        services.Configure<GatewayAuthOptions>(section);
+        // Validate on every bind, not just at startup: appsettings.json reloads on change, and an
+        // invalid reload must fail closed (OptionsValidationException) instead of being applied silently.
+        services.AddOptions<GatewayAuthOptions>().Bind(section).ValidateOnStart();
+        services.AddSingleton<IValidateOptions<GatewayAuthOptions>, GatewayAuthOptionsValidator>();
         services.AddHttpContextAccessor();
+        services.AddHostedService<GatewayAuthStartupReporter>();
 
         var jwtEnabled = !string.IsNullOrWhiteSpace(authOptions.Jwt?.Authority);
 
@@ -50,16 +55,7 @@ public static class GatewayAuthExtensions
         if (jwtEnabled)
         {
             var jwt = authOptions.Jwt!;
-            authentication.AddJwtBearer(JwtBearerDefaults.AuthenticationScheme, options =>
-            {
-                options.Authority = jwt.Authority;
-                options.Audience = jwt.Audience;
-                options.RequireHttpsMetadata = jwt.RequireHttpsMetadata;
-                options.MapInboundClaims = false;
-                options.TokenValidationParameters.ValidateAudience = true;
-                options.TokenValidationParameters.ValidateIssuer = true;
-                options.TokenValidationParameters.ValidateLifetime = true;
-            });
+            authentication.AddJwtBearer(JwtBearerDefaults.AuthenticationScheme, options => ConfigureJwtBearer(options, jwt));
         }
 
         services.AddSingleton<IAuthorizationHandler, ScopeAuthorizationHandler>();
@@ -92,6 +88,27 @@ public static class GatewayAuthExtensions
         });
 
         return services;
+    }
+
+    /// <summary>
+    /// Applies gateway JWT validation settings. Shared by registration and tests so the tested
+    /// configuration is exactly the configuration that runs.
+    /// </summary>
+    internal static void ConfigureJwtBearer(JwtBearerOptions options, JwtOptions jwt)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(jwt);
+
+        options.Authority = jwt.Authority;
+        options.Audience = jwt.Audience;
+        options.RequireHttpsMetadata = jwt.RequireHttpsMetadata;
+        options.MapInboundClaims = false; // keep "scope"/"scp" claim types as issued
+        options.TokenValidationParameters.ValidateAudience = true;
+        options.TokenValidationParameters.ValidateIssuer = true;
+        options.TokenValidationParameters.ValidateLifetime = true;
+        options.TokenValidationParameters.ValidateIssuerSigningKey = true;
+        options.TokenValidationParameters.RequireSignedTokens = true;
+        options.TokenValidationParameters.RequireExpirationTime = true;
     }
 
     /// <summary>

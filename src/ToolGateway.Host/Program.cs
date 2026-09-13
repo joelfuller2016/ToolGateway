@@ -447,15 +447,16 @@ if (!app.Environment.IsDevelopment())
     app.UseHsts();
 }
 
-// Proxy logging middleware captures request/response bodies for /proxy/* routes.
-// Placed after exception handler so unhandled errors get a proper error page.
-app.UseMiddleware<ProxyLoggingMiddleware>();
-
 app.UseStaticFiles();
 
 // Authentication must run before authorization and before antiforgery/endpoint execution.
 app.UseAuthentication();
 app.UseAuthorization();
+
+// Proxy logging middleware captures request/response bodies for /proxy/* routes.
+// Placed after authorization so rejected (401/403) requests never have their bodies captured,
+// and after the exception handler so unhandled errors still get a proper error page.
+app.UseMiddleware<ProxyLoggingMiddleware>();
 
 app.UseAntiforgery();
 app.MapOpenApi().RequireAuthorization(GatewayScopes.InternalPolicy);
