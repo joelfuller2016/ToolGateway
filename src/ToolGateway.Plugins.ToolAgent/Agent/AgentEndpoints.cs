@@ -17,8 +17,7 @@ namespace ToolGateway.Plugins.ToolAgent.Agent;
 /// </summary>
 internal static class AgentEndpoints
 {
-    /// <summary>Interval between SSE keep-alive comments while a streamed agent run is working.</summary>
-    internal static TimeSpan KeepAliveInterval { get; set; } = TimeSpan.FromSeconds(10);
+    private const string UnavailableMessage = "The tool agent is not available.";
 
     public static void Map(IEndpointRouteBuilder routes, Func<PluginStatus> pluginStatus)
     {
@@ -33,6 +32,10 @@ internal static class AgentEndpoints
         // the agent services fail only when an agent endpoint is called, never while building the endpoint table.
         v1.MapGet("/models", ([Microsoft.AspNetCore.Mvc.FromServices] IOptions<ToolAgentConfig> config) =>
         {
+            // Advertise models only when chat completions can actually serve them.
+            if (!IsAvailable(config.Value, pluginStatus))
+                return Results.Text(ErrorJson(UnavailableMessage, "service_unavailable"), "application/json", statusCode: StatusCodes.Status503ServiceUnavailable);
+
             var models = config.Value.Agent.Models.Select(m => (JsonNode?)new JsonObject
             {
                 ["id"] = m.Id,
@@ -63,26 +66,26 @@ internal static class AgentEndpoints
     {
         var ct = http.RequestAborted;
 
-        if (pluginStatus() != PluginStatus.Ready || !config.Agent.Enabled)
+        if (!IsAvailable(config, pluginStatus))
         {
-            await WriteErrorAsync(http, StatusCodes.Status503ServiceUnavailable, "The tool agent is not available.", "service_unavailable");
+            await WriteErrorAsync(http, StatusCodes.Status503ServiceUnavailable, UnavailableMessage, "service_unavailable").ConfigureAwait(false);
             return;
         }
 
         JsonObject? request;
         try
         {
-            request = await JsonNode.ParseAsync(http.Request.Body, cancellationToken: ct) as JsonObject;
+            request = await JsonNode.ParseAsync(http.Request.Body, cancellationToken: ct).ConfigureAwait(false) as JsonObject;
         }
         catch (JsonException ex)
         {
-            await WriteErrorAsync(http, StatusCodes.Status400BadRequest, $"Request body is not valid JSON: {ex.Message}", "invalid_request_error");
+            await WriteErrorAsync(http, StatusCodes.Status400BadRequest, $"Request body is not valid JSON: {ex.Message}", "invalid_request_error").ConfigureAwait(false);
             return;
         }
 
         if (request is null)
         {
-            await WriteErrorAsync(http, StatusCodes.Status400BadRequest, "Request body must be a JSON object.", "invalid_request_error");
+            await WriteErrorAsync(http, StatusCodes.Status400BadRequest, "Request body must be a JSON object.", "invalid_request_error").ConfigureAwait(false);
             return;
         }
 
@@ -90,35 +93,38 @@ internal static class AgentEndpoints
         if (!preparation.IsValid)
         {
             var status = preparation.ErrorType == "model_not_found" ? StatusCodes.Status404NotFound : StatusCodes.Status400BadRequest;
-            await WriteErrorAsync(http, status, preparation.Error!, preparation.ErrorType!);
+            await WriteErrorAsync(http, status, preparation.Error!, preparation.ErrorType!).ConfigureAwait(false);
             return;
         }
 
         if (preparation.Mode == AgentMode.Passthrough)
         {
-            await ProxyAsync(http, inference, loop.BuildPassthroughBody(request, preparation), logger);
+            await ProxyAsync(http, inference, loop.BuildPassthroughBody(request, preparation), logger).ConfigureAwait(false);
             return;
         }
 
         if (preparation.Stream)
         {
-            await StreamAgentAsync(http, loop, request, preparation, logger);
+            await StreamAgentAsync(http, loop, request, preparation, config.Agent.StreamKeepAliveInterval, logger).ConfigureAwait(false);
             return;
         }
 
         try
         {
-            var result = await loop.RunAsync(request, preparation, ct);
+            var result = await loop.RunAsync(request, preparation, ct).ConfigureAwait(false);
             http.Response.StatusCode = StatusCodes.Status200OK;
             http.Response.ContentType = "application/json";
-            await http.Response.WriteAsync(result.Response.ToJsonString(), ct);
+            await http.Response.WriteAsync(result.Response.ToJsonString(), ct).ConfigureAwait(false);
         }
         catch (InferenceException ex)
         {
             logger.LogWarning(ex, "Agent inference failed");
-            await WriteErrorAsync(http, StatusCodes.Status502BadGateway, ex.Message, "upstream_error");
+            await WriteErrorAsync(http, StatusCodes.Status502BadGateway, ex.Message, "upstream_error").ConfigureAwait(false);
         }
     }
+
+    private static bool IsAvailable(ToolAgentConfig config, Func<PluginStatus> pluginStatus) =>
+        pluginStatus() == PluginStatus.Ready && config.Agent is { Enabled: true };
 
     private static async Task ProxyAsync(HttpContext http, IChatInference inference, JsonObject body, ILogger logger)
     {
@@ -126,16 +132,18 @@ internal static class AgentEndpoints
         HttpResponseMessage upstream;
         try
         {
-            upstream = await inference.SendAsync(body, ct);
+            upstream = await inference.SendAsync(body, ct).ConfigureAwait(false);
         }
         catch (InferenceException ex)
         {
             logger.LogWarning(ex, "Passthrough inference failed");
-            await WriteErrorAsync(http, StatusCodes.Status502BadGateway, ex.Message, "upstream_error");
+            await WriteErrorAsync(http, StatusCodes.Status502BadGateway, ex.Message, "upstream_error").ConfigureAwait(false);
             return;
         }
 
+        // HttpClient does not take ownership of the request, so it is released together with the response.
         using (upstream)
+        using (upstream.RequestMessage)
         {
             http.Response.StatusCode = (int)upstream.StatusCode;
             var contentType = upstream.Content.Headers.ContentType?.ToString();
@@ -147,12 +155,16 @@ internal static class AgentEndpoints
                 http.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
             }
 
-            await using var stream = await upstream.Content.ReadAsStreamAsync(ct);
-            await stream.CopyToAsync(http.Response.Body, ct);
+            var stream = await upstream.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            await using (stream.ConfigureAwait(false))
+            {
+                await stream.CopyToAsync(http.Response.Body, ct).ConfigureAwait(false);
+            }
         }
     }
 
-    private static async Task StreamAgentAsync(HttpContext http, AgentLoop loop, JsonObject request, AgentPreparation preparation, ILogger logger)
+    private static async Task StreamAgentAsync(
+        HttpContext http, AgentLoop loop, JsonObject request, AgentPreparation preparation, TimeSpan keepAliveInterval, ILogger logger)
     {
         var ct = http.RequestAborted;
         http.Response.StatusCode = StatusCodes.Status200OK;
@@ -160,41 +172,56 @@ internal static class AgentEndpoints
         http.Response.Headers.CacheControl = "no-cache";
         http.Response.Headers["X-Accel-Buffering"] = "no";
         http.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
-        await http.Response.Body.FlushAsync(ct);
+        await http.Response.Body.FlushAsync(ct).ConfigureAwait(false);
 
         var run = loop.RunAsync(request, preparation, ct);
-        while (!run.IsCompleted)
+        try
         {
-            var finished = await Task.WhenAny(run, Task.Delay(KeepAliveInterval, ct));
-            if (finished != run)
-                await WriteRawAsync(http, ": keep-alive\n\n", ct);
+            while (!run.IsCompleted)
+            {
+                var finished = await Task.WhenAny(run, Task.Delay(keepAliveInterval, ct)).ConfigureAwait(false);
+                if (finished != run)
+                    await WriteRawAsync(http, ": keep-alive\n\n", ct).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // Cancellation or a failed keep-alive write (client gone) ends the request while the run may still be
+            // finishing; observe its outcome so a fault is logged instead of becoming an unobserved task exception.
+            _ = run.ContinueWith(
+                static (task, state) => ((ILogger)state!).LogDebug(task.Exception, "Agent run faulted after the streamed request ended"),
+                logger,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            throw;
         }
 
         AgentResult result;
         try
         {
-            result = await run;
+            result = await run.ConfigureAwait(false);
         }
         catch (InferenceException ex)
         {
             logger.LogWarning(ex, "Streamed agent inference failed");
-            await WriteDataAsync(http, new JsonObject { ["error"] = new JsonObject { ["message"] = ex.Message, ["type"] = "upstream_error" } }, ct);
-            await WriteRawAsync(http, "data: [DONE]\n\n", ct);
+            await WriteDataAsync(http, new JsonObject { ["error"] = new JsonObject { ["message"] = ex.Message, ["type"] = "upstream_error" } }, ct).ConfigureAwait(false);
+            await WriteRawAsync(http, "data: [DONE]\n\n", ct).ConfigureAwait(false);
             return;
         }
 
         var response = result.Response;
         var finishReason = AgentLoop.GetString(((response["choices"] as JsonArray)?[0] as JsonObject)?["finish_reason"]) ?? "stop";
 
-        await WriteDataAsync(http, Chunk(response, new JsonObject { ["role"] = "assistant", ["content"] = result.Content }, null), ct);
+        await WriteDataAsync(http, Chunk(response, new JsonObject { ["role"] = "assistant", ["content"] = result.Content }, null), ct).ConfigureAwait(false);
 
         var last = Chunk(response, new JsonObject(), finishReason);
         if (response["usage"] is { } usage)
             last["usage"] = usage.DeepClone();
         if (response["tool_trace"] is { } trace)
             last["tool_trace"] = trace.DeepClone();
-        await WriteDataAsync(http, last, ct);
-        await WriteRawAsync(http, "data: [DONE]\n\n", ct);
+        await WriteDataAsync(http, last, ct).ConfigureAwait(false);
+        await WriteRawAsync(http, "data: [DONE]\n\n", ct).ConfigureAwait(false);
     }
 
     private static JsonObject Chunk(JsonObject response, JsonObject delta, string? finishReason) => new()
@@ -211,13 +238,13 @@ internal static class AgentEndpoints
         })
     };
 
-    private static async Task WriteDataAsync(HttpContext http, JsonObject payload, CancellationToken ct) =>
-        await WriteRawAsync(http, $"data: {payload.ToJsonString()}\n\n", ct);
+    private static Task WriteDataAsync(HttpContext http, JsonObject payload, CancellationToken ct) =>
+        WriteRawAsync(http, $"data: {payload.ToJsonString()}\n\n", ct);
 
     private static async Task WriteRawAsync(HttpContext http, string text, CancellationToken ct)
     {
-        await http.Response.WriteAsync(text, ct);
-        await http.Response.Body.FlushAsync(ct);
+        await http.Response.WriteAsync(text, ct).ConfigureAwait(false);
+        await http.Response.Body.FlushAsync(ct).ConfigureAwait(false);
     }
 
     private static async Task WriteErrorAsync(HttpContext http, int status, string message, string type)
@@ -227,8 +254,9 @@ internal static class AgentEndpoints
 
         http.Response.StatusCode = status;
         http.Response.ContentType = "application/json";
-        await http.Response.WriteAsync(
-            new JsonObject { ["error"] = new JsonObject { ["message"] = message, ["type"] = type } }.ToJsonString(),
-            http.RequestAborted);
+        await http.Response.WriteAsync(ErrorJson(message, type), http.RequestAborted).ConfigureAwait(false);
     }
+
+    private static string ErrorJson(string message, string type) =>
+        new JsonObject { ["error"] = new JsonObject { ["message"] = message, ["type"] = type } }.ToJsonString();
 }

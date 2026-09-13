@@ -114,6 +114,24 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
             Check(result.Content == "Sorry, I could not check.", $"B: final content was '{result.Content}'");
         }
 
+        // --- B2. The invalid-call budget is exact: tools are withheld once the count reaches the limit ---
+        await using (var h = Harness.Create(o => o.MaxInvalidToolCalls = 2))
+        {
+            h.Inference
+                .Then(FakeChatInference.ToolCalls(("v1", "weather__nope", "{}")))  // 1 invalid call: below the limit
+                .Then(FakeChatInference.ToolCalls(("v2", "weather__nope", "{}")))  // 2 invalid calls: limit reached
+                .Then(FakeChatInference.Text("Done."));
+            var request = Json("""{"messages":[{"role":"user","content":"weather?"}]}""");
+            await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+
+            Check(h.Inference.Requests.Count == 3, $"B2: expected 3 inference calls, got {h.Inference.Requests.Count}");
+            if (h.Inference.Requests.Count == 3)
+            {
+                Check(h.Inference.Requests[1].ContainsKey("tools"), "B2: tools were withheld after 1 invalid call although the limit is 2");
+                Check(!h.Inference.Requests[2].ContainsKey("tools"), "B2: tools were still offered after exactly MaxInvalidToolCalls invalid calls");
+            }
+        }
+
         // --- C. Round budget forces a tool-free final answer ------------------
         await using (var h = Harness.Create(o => o.MaxToolRounds = 2))
         {
@@ -166,6 +184,30 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
             Check(h.Source.Calls.Count == 1, $"D: expected 1 tool execution, got {h.Source.Calls.Count}");
         }
 
+        // --- D2. Duplicate upstream ids are regenerated so each tool message answers one call ---
+        await using (var h = Harness.Create())
+        {
+            h.Inference
+                .Then(FakeChatInference.ToolCalls(("dup", "weather__get_weather", """{"city":"Rome"}"""), ("dup", "weather__get_weather", """{"city":"Paris"}""")))
+                .Then(FakeChatInference.Text("Both are sunny."));
+            var request = Json("""{"model":"agent-small","messages":[{"role":"user","content":"Weather in Rome and Paris?"}]}""");
+            await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+
+            if (h.Inference.Requests.Count >= 2)
+            {
+                var messages = ((JsonArray)h.Inference.Requests[1]["messages"]!).OfType<JsonObject>().ToList();
+                var ids = (messages.First(m => S(m["role"]) == "assistant")["tool_calls"] as JsonArray)!.Select(c => S(c?["id"])).ToList();
+                var toolIds = messages.Where(m => S(m["role"]) == "tool").Select(m => S(m["tool_call_id"])).ToList();
+                Check(ids.Count == 2 && ids[0] == "dup" && ids[1] is { Length: > 0 } && ids[1] != "dup",
+                    $"D2: duplicate tool call id was not regenerated: [{string.Join(", ", ids)}]");
+                Check(toolIds.SequenceEqual(ids), $"D2: tool message ids [{string.Join(", ", toolIds)}] do not match call ids [{string.Join(", ", ids)}]");
+            }
+            else
+            {
+                errors.Add($"D2: expected 2 inference calls, got {h.Inference.Requests.Count}");
+            }
+        }
+
         // --- E. Empty catalog: no tools, no system prompt; content arrays supported ---
         await using (var h = Harness.Create(tools: []))
         {
@@ -197,6 +239,16 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
             Check(!h.Loop.Prepare(Json("""{"model":"agent-small","messages":[{"content":"hi"}]}""")).IsValid, "F: message without role accepted");
             var unknown = h.Loop.Prepare(Json("""{"model":"gpt-9","messages":[{"role":"user","content":"hi"}]}"""));
             Check(!unknown.IsValid && unknown.ErrorType == "model_not_found", "F: unknown model not reported as model_not_found");
+
+            var multiple = h.Loop.Prepare(Json("""{"model":"agent-small","n":2,"messages":[{"role":"user","content":"hi"}]}"""));
+            Check(!multiple.IsValid && multiple.ErrorType == "invalid_request_error" && multiple.Error!.Contains("'n'", StringComparison.Ordinal),
+                "F: n=2 was accepted in agent mode, which returns a single completion");
+            Check(!h.Loop.Prepare(Json("""{"model":"agent-small","n":"2","messages":[{"role":"user","content":"hi"}]}""")).IsValid,
+                "F: non-numeric n was accepted in agent mode");
+            Check(h.Loop.Prepare(Json("""{"model":"agent-small","n":1,"messages":[{"role":"user","content":"hi"}]}""")).IsValid,
+                "F: n=1 was rejected");
+            var multiplePassthrough = h.Loop.Prepare(Json("""{"model":"agent-small","n":2,"tool_choice":"none","messages":[{"role":"user","content":"hi"}]}"""));
+            Check(multiplePassthrough.IsValid && multiplePassthrough.Mode == AgentMode.Passthrough, "F: n=2 was rejected in passthrough mode");
         }
 
         await using (var h = Harness.Create(o => { o.AllowUnlistedModels = true; o.DefaultModelId = null; }))

@@ -124,8 +124,17 @@ public sealed partial class ToolSelector
         if (_toolVectors.Count > MaxCachedVectors)
             _toolVectors.Clear();
 
+        // Cache hits are copied locally: a concurrent request may clear the shared cache while this one awaits.
         var keys = tools.Select(CacheKey).ToArray();
-        var missing = Enumerable.Range(0, tools.Count).Where(i => !_toolVectors.ContainsKey(keys[i])).ToList();
+        var toolVectors = new float[tools.Count][];
+        var missing = new List<int>();
+        for (var i = 0; i < tools.Count; i++)
+        {
+            if (_toolVectors.TryGetValue(keys[i], out var cached))
+                toolVectors[i] = cached;
+            else
+                missing.Add(i);
+        }
 
         // One call embeds the query together with any tools not yet cached.
         var inputs = new List<string>(missing.Count + 1) { query };
@@ -135,11 +144,14 @@ public sealed partial class ToolSelector
             throw new InferenceException($"Embedding client returned {vectors.Length} vectors for {inputs.Count} inputs.");
 
         for (var j = 0; j < missing.Count; j++)
+        {
             _toolVectors[keys[missing[j]]] = vectors[j + 1];
+            toolVectors[missing[j]] = vectors[j + 1];
+        }
 
         var queryVector = vectors[0];
         return tools
-            .Select((tool, i) => (Tool: tool, Score: VectorMath.Dot(queryVector, _toolVectors[keys[i]])))
+            .Select((tool, i) => (Tool: tool, Score: VectorMath.Dot(queryVector, toolVectors[i])))
             .OrderByDescending(x => x.Score)
             .ThenBy(x => x.Tool.Name, StringComparer.Ordinal)
             .Select(x => x.Tool)

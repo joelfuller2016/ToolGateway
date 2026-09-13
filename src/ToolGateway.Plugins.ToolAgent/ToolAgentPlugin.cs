@@ -68,7 +68,7 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
             if (Status != PluginStatus.Ready)
                 return NotReady();
 
-            var catalog = await registry.GetCatalogAsync(refresh == true, ct);
+            var catalog = await registry.GetCatalogAsync(refresh == true, ct).ConfigureAwait(false);
             return Results.Ok(new
             {
                 @object = "list",
@@ -93,7 +93,7 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
 
             try
             {
-                var result = await registry.InvokeAsync(name, request?.Arguments ?? default, ct);
+                var result = await registry.InvokeAsync(name, request?.Arguments ?? default, ct).ConfigureAwait(false);
                 return Results.Ok(new
                 {
                     name = result.Name,
@@ -121,7 +121,7 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
             if (Status != PluginStatus.Ready)
                 return Results.Ok(new { Status = Status.ToString(), ToolCount = 0, Sources = Array.Empty<ToolSourceStatus>(), RetrievedAt = (DateTimeOffset?)null });
 
-            var catalog = await registry.GetCatalogAsync(false, ct);
+            var catalog = await registry.GetCatalogAsync(false, ct).ConfigureAwait(false);
             return Results.Ok(new
             {
                 Status = Status.ToString(),
@@ -180,7 +180,9 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
             - `GET /v1/tools`: OpenAI function definitions (`?refresh=true` bypasses the cache). Scope `tools.invoke`.
             - `POST /v1/tools/{name}/invoke` with `{"arguments": {...}}`. Scope `tools.invoke`.
             - `POST /v1/chat/completions`: OpenAI-compatible. Without `tools` in the request the gateway runs the tool loop;
-              with client `tools` (or `tool_choice: "none"`) the request is forwarded unchanged. Supports `stream: true`.
+              with client `tools` (or `tool_choice: "none"`) the request is forwarded upstream with only `model` mapped to
+              the configured `InferenceModel` and the gateway-only `tool_trace` field removed. Supports `stream: true`.
+              The tool loop returns one choice, so `n` must be 1 or omitted unless the request is passed through.
               Add `"tool_trace": true` to include executed calls in the response. Scope `chat`.
             - `GET /v1/models`: models served by the agent. Scope `chat`.
             """,

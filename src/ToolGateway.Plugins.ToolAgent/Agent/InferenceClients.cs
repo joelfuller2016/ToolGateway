@@ -29,7 +29,8 @@ public interface IChatInference
 
     /// <summary>
     /// Sends a request as-is and returns the raw upstream response with headers read, for passthrough
-    /// (including SSE streaming). The caller owns and must dispose the response.
+    /// (including SSE streaming). The caller owns and must dispose the response and its
+    /// <see cref="HttpResponseMessage.RequestMessage"/>, which HttpClient does not dispose.
     /// </summary>
     /// <exception cref="InferenceException">The endpoint could not be reached or timed out before responding.</exception>
     Task<HttpResponseMessage> SendAsync(JsonObject request, CancellationToken ct);
@@ -125,6 +126,12 @@ public sealed class OpenAiChatInference : IChatInference
         {
             message.Dispose();
             throw new InferenceException($"Inference endpoint is unreachable: {ex.Message}", null, ex);
+        }
+        catch
+        {
+            // No response will own the request (for example, the caller cancelled), so release it here.
+            message.Dispose();
+            throw;
         }
     }
 
@@ -230,7 +237,14 @@ public sealed class OllamaEmbeddingClient : IEmbeddingClient
 
             var vector = new float[values.Count];
             for (var j = 0; j < values.Count; j++)
-                vector[j] = values[j]?.GetValue<float>() ?? 0f;
+            {
+                if (values[j] is null)
+                    continue; // JSON null counts as 0
+
+                if (values[j] is not JsonValue element || !element.TryGetValue<float>(out var number))
+                    throw new InferenceException($"Embedding {i} contains a non-numeric element at index {j}.");
+                vector[j] = number;
+            }
             vectors[i] = VectorMath.Normalize(vector);
         }
 

@@ -93,6 +93,30 @@ internal sealed class FakeChatInference : IChatInference
     }
 }
 
+/// <summary>Request content that records whether it was disposed.</summary>
+internal sealed class TrackingContent(string content) : StringContent(content)
+{
+    public bool Disposed { get; private set; }
+
+    protected override void Dispose(bool disposing)
+    {
+        Disposed = true;
+        base.Dispose(disposing);
+    }
+}
+
+/// <summary>HttpClient factory whose clients answer every request from a delegate (the external HTTP boundary).</summary>
+internal sealed class StubHttpClientFactory(Func<HttpRequestMessage, HttpResponseMessage> respond) : IHttpClientFactory
+{
+    public HttpClient CreateClient(string name) => new(new StubHandler(respond), disposeHandler: true);
+
+    private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(respond(request));
+    }
+}
+
 /// <summary>Deterministic embedding client standing in for Ollama <c>/api/embed</c>.</summary>
 internal sealed class FakeEmbeddingClient : IEmbeddingClient
 {

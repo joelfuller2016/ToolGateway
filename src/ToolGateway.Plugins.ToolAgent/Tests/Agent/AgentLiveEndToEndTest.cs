@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
@@ -65,14 +66,21 @@ public sealed class AgentLiveEndToEndTest : IPluginTest<ToolAgentPlugin>
 
         try
         {
+            // A run that crosses midnight on 31 December may legitimately report either year.
+            var startYear = DateTime.UtcNow.Year.ToString(CultureInfo.InvariantCulture);
             var result = await _loop.RunAsync(request, preparation, ct);
+            var acceptedYears = new HashSet<string>(StringComparer.Ordinal)
+            {
+                startYear,
+                DateTime.UtcNow.Year.ToString(CultureInfo.InvariantCulture)
+            };
             var errors = new List<string>();
 
             if (!result.Trace.Any(t => t.Name == timeTool.Name && !t.IsError))
                 errors.Add($"The model did not successfully call {timeTool.Name}; calls: [{string.Join(", ", result.Trace.Select(t => $"{t.Name}{(t.IsError ? "(error)" : "")}"))}]");
             if (string.IsNullOrWhiteSpace(result.Content))
                 errors.Add("The final answer was empty");
-            else if (!result.Content.Contains(DateTime.UtcNow.Year.ToString(), StringComparison.Ordinal))
+            else if (!acceptedYears.Any(year => result.Content.Contains(year, StringComparison.Ordinal)))
                 errors.Add($"The final answer does not mention the current year: '{result.Content}'");
 
             sw.Stop();
