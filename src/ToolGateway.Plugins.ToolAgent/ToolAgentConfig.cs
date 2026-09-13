@@ -150,7 +150,11 @@ public static partial class ToolAgentConfigValidator
                 errors.Add($"{label}: specify IncludeTools or ExcludeTools, not both");
         }
 
-        errors.AddRange(AgentOptionsValidator.Validate(config.Agent ?? new AgentOptions()));
+        // Configuration binding can set Agent to null ("Agent": null); endpoints require it, so fail validation.
+        if (config.Agent is null)
+            errors.Add("Agent is required");
+        else
+            errors.AddRange(AgentOptionsValidator.Validate(config.Agent));
         return errors;
     }
 }

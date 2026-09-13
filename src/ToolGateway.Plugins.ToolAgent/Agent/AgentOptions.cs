@@ -52,8 +52,14 @@ public sealed class AgentOptions
     /// <summary>Maximum tool calls executed from a single model step; extra calls are answered as skipped.</summary>
     public int MaxToolCallsPerRound { get; set; } = 8;
 
-    /// <summary>Invalid tool calls (unknown tool, malformed or missing arguments) tolerated before tools are withheld.</summary>
+    /// <summary>
+    /// Number of invalid tool calls (unknown tool, malformed or missing arguments) after which tools are withheld for
+    /// the rest of the request. Must be at least 1.
+    /// </summary>
     public int MaxInvalidToolCalls { get; set; } = 3;
+
+    /// <summary>Interval between SSE keep-alive comments while a streamed agent run is working.</summary>
+    public TimeSpan StreamKeepAliveInterval { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>Temperature applied to tool rounds when the client does not specify one.</summary>
     public double? ToolRoundTemperature { get; set; } = 0.2;
@@ -81,6 +87,9 @@ public sealed class AgentModelConfig
 /// <summary>Validates <see cref="AgentOptions"/>.</summary>
 public static class AgentOptionsValidator
 {
+    private static readonly TimeSpan MinKeepAlive = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan MaxKeepAlive = TimeSpan.FromMinutes(5);
+
     /// <summary>Returns human-readable errors; an empty list means the options are valid.</summary>
     public static IReadOnlyList<string> Validate(AgentOptions options)
     {
@@ -126,10 +135,12 @@ public static class AgentOptionsValidator
             errors.Add($"Agent.MaxToolRounds {options.MaxToolRounds} must be between 1 and 20");
         if (options.MaxToolCallsPerRound is < 1 or > 32)
             errors.Add($"Agent.MaxToolCallsPerRound {options.MaxToolCallsPerRound} must be between 1 and 32");
-        if (options.MaxInvalidToolCalls is < 0 or > 20)
-            errors.Add($"Agent.MaxInvalidToolCalls {options.MaxInvalidToolCalls} must be between 0 and 20");
+        if (options.MaxInvalidToolCalls is < 1 or > 20)
+            errors.Add($"Agent.MaxInvalidToolCalls {options.MaxInvalidToolCalls} must be between 1 and 20");
         if (options.ToolRoundTemperature is < 0 or > 2)
             errors.Add($"Agent.ToolRoundTemperature {options.ToolRoundTemperature} must be between 0 and 2");
+        if (options.StreamKeepAliveInterval < MinKeepAlive || options.StreamKeepAliveInterval > MaxKeepAlive)
+            errors.Add($"Agent.StreamKeepAliveInterval {options.StreamKeepAliveInterval} must be between 100 ms and 5 minutes");
 
         return errors;
     }
