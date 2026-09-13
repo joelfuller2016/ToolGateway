@@ -1,0 +1,82 @@
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import threading
+import unittest
+from stage_dell_agent import candidate_config
+from verify_remote_agent import extract_stream, validate_base, verify
+
+
+class CandidateTests(unittest.TestCase):
+    def test_profile_has_one_agent_and_private_dependencies(self):
+        template = json.loads((Path(__file__).resolve().parents[1] / "src/ToolGateway.Host/appsettings.json").read_text(encoding="utf-8-sig"))
+        config = candidate_config(template, Path("candidate"), "router-fixture", "mcp-fixture", "tgk_fixture")
+        self.assertEqual(["ToolAgent"], [name for name, value in config["Plugins"].items() if value["Enabled"]])
+        self.assertFalse(config["Auth"]["TrustLoopbackForInternal"])
+        self.assertEqual(["chat"], config["Auth"]["ApiKeys"][0]["Scopes"])
+        self.assertEqual(hashlib.sha256(b"tgk_fixture").hexdigest(), config["Auth"]["ApiKeys"][0]["KeyHash"])
+        agent = config["Plugins"]["ToolAgent"]["Agent"]
+        self.assertEqual("http://127.0.0.1:3000/v1", agent["InferenceBaseUrl"])
+        self.assertIsNone(agent["EmbeddingBaseUrl"])
+        for name, plugin in config["Plugins"].items():
+            if name != "ToolAgent":
+                self.assertFalse(plugin["DaemonAutoStart"] or plugin["ContainerAutoStart"] or plugin["AutoStart"])
+
+    def test_client_rejects_insecure_remote_or_credential_urls(self):
+        for value in ["http://192.0.2.1/v1", "https://user:secret@example.com/v1", "https://example.com/v1?token=secret", "https://example.com/"]:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                validate_base(value)
+
+    def test_stream_requires_done_and_rejects_error(self):
+        for body in ['data: {"choices":[]}\n\n', 'data: {"error":{"type":"request_timeout"}}\n\ndata: [DONE]\n\n']:
+            with self.assertRaises(ValueError):
+                extract_stream(body)
+
+    def test_http_verifier_requires_executed_tool_and_final_answer(self):
+        state = {"tool": True, "requests": []}
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def handle_request(self, post=False):
+                if self.headers.get("Authorization") != "Bearer tgk_fixture":
+                    self.send_response(401); self.end_headers(); return
+                status, content_type = 200, "application/json"
+                if post:
+                    request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    state["requests"].append(request)
+                    trace = {"inference_calls": 2, "calls": [{"name": "gateway__gateway_status", "is_error": False}] if state["tool"] else []}
+                    if request["stream"]:
+                        content_type = "text/event-stream"
+                        body = 'data: ' + json.dumps({"choices": [{"delta": {"content": "Ready"}}], "tool_trace": trace}) + '\n\ndata: [DONE]\n\n'
+                    else:
+                        body = json.dumps({"choices": [{"message": {"content": "Ready"}}], "tool_trace": trace})
+                else:
+                    body = json.dumps({"data": [{"id": "dell-gpt-oss"}]})
+                self.send_response(status); self.send_header("Content-Type", content_type); self.end_headers()
+                self.wfile.write(body.encode())
+
+            def do_GET(self):
+                self.handle_request()
+
+            def do_POST(self):
+                self.handle_request(True)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}/v1"
+            report = verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)
+            self.assertTrue(report["passed"])
+            self.assertTrue(all("tools" not in request for request in state["requests"]))
+            self.assertNotIn("tgk_fixture", json.dumps(report))
+            state["tool"] = False
+            self.assertFalse(verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)["passed"])
+        finally:
+            server.shutdown(); server.server_close(); thread.join(timeout=5)
+
+
+if __name__ == "__main__":
+    unittest.main()

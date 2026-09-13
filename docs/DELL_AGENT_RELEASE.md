@@ -1,0 +1,81 @@
+# Dell remote agent candidate
+
+The existing public `https://joels-dell7720.tail85d2f2.ts.net:8443/v1` endpoint is
+ZeroRouter inference. It forwards tool calls for a client to execute. This release
+adds an independently staged ToolGateway candidate that owns the complete
+model → MCP tool → model loop. Its availability in Git is not a deployment claim.
+
+The candidate listens on `127.0.0.1:5235`, calls ZeroRouter on `127.0.0.1:3000/v1`,
+and uses the existing local ToolGateway MCP on `127.0.0.1:5234/mcp`. Raw Ollama
+remains on `127.0.0.1:11434`. The local router model catalog checked on 2026-09-13
+advertises `gpt-oss:20b` and `qwen3.6:35b`; candidate clients select `dell-gpt-oss`
+or `dell-qwen`. Embedding selection is disabled to avoid an extra model load.
+
+Only the three existing read-only gateway MCP tools are configured initially.
+They establish a real tool loop; they do not provide web research or file editing.
+Add needed tools using the [shared catalog](TOOL_CATALOG.md) after validating each
+adapter and dependency. Optional plugins and independent startup flags stay disabled.
+
+## Stage and validate a revision
+
+From a clean checkout, use a full 40-character commit SHA and a **new** output
+directory outside Git. The helper restricts directory access before writing secrets,
+publishes the Release binaries, generates a chat-only client key, and records the
+revision plus assembly hashes. It never starts a server or changes Funnel/boot tasks.
+The directory contains outbound credentials: retain its restricted permissions and
+do not copy it into a repository or a public report.
+
+```powershell
+$taskRevision = (git rev-parse HEAD).Trim()
+$taskRelease = "C:\Users\joelf\LocalAI\remote-access-private\agent-candidate-$($taskRevision.Substring(0,8))"
+python scripts/stage_dell_agent.py --revision $taskRevision --output $taskRelease --router-token-file C:\Users\joelf\LocalAI\remote-access-private\zerorouter-api-token.txt --gateway-secrets-file C:\Users\joelf\LocalAI\remote-access-private\routing-secrets.json
+python scripts/run_dell_agent.py $taskRelease --check
+```
+
+For an approved candidate run, `python scripts/run_dell_agent.py $taskRelease`
+verifies the assemblies, removes inherited service configuration overrides and starts
+that isolated host in the foreground. Ctrl+C stops the owned candidate. Logs and its
+own SQLite database remain inside the candidate directory. This is not a boot task.
+
+In another terminal, first check authentication/models without generating:
+
+```powershell
+python scripts/verify_remote_agent.py --base-url http://127.0.0.1:5235/v1 --token-file "$taskRelease\client-key.txt"
+```
+
+Check active Ollama requests and context before scheduling generation. Add `--generate`
+to execute two real tool loops, one JSON and one SSE; add `--model dell-qwen` to select
+Qwen. The verifier requires a successful tool trace, at least two inference calls and
+a nonempty final answer. It rejects missing/wrong tokens, malformed/truncated SSE,
+and results that only describe a tool without executing it. Redirects are disabled.
+Optional `--report <new-file>` writes token-free status, timing and tool names; it does
+not log prompts, outputs or tool arguments. Default socket timeout is 960 seconds;
+the agent has a 900-second total deadline and 600 seconds per completion.
+
+## Public activation and rollback gate
+
+Activation is a separate operational step after reviewing the PR stack. Do not replace
+the existing 443 WebUI route, 8443 router route or 10000 Kanban route. A candidate route
+can use a dedicated `/agent` path on the existing 8443 Funnel listener. The locally
+installed Tailscale CLI supports `--set-path`; confirm its path stripping and inspect
+the saved routing configuration before applying it. The proposed client base is
+`https://joels-dell7720.tail85d2f2.ts.net:8443/agent/v1`; it is **not yet verified live**.
+
+Before activation, record existing Funnel settings and the candidate revision, check
+the chosen port, and verify the new process uses only its candidate content root.
+Keep `Auth:Enabled=true` and `TrustLoopbackForInternal=false` behind the public proxy.
+The client key has only `chat`; it must fail on administration and direct tool APIs.
+Do not publish an admin credential, raw Ollama, or the original ToolGateway dashboard.
+
+After activation, run the verifier from another PC against the HTTPS base with
+`--generate` for each exposed model, then verify client disconnect, error behavior,
+and that existing browser/router/Kanban routes still work. Record the revision,
+effective configuration, public test report, first-load vs warm timings and startup
+arrangement. Local tests and prior client-orchestrated Qwen/MCP checks do not replace
+this public acceptance test. A supervised run is not evidence of boot availability.
+
+Rollback removes only the new `/agent` routing entry, stops the owned candidate and
+restores its saved route/task settings. Existing services remain the rollback path;
+do not reset all Funnel routes or overwrite their installation directories. Keep the
+candidate files for inspection. The Dell's unsupported Windows 11 23H2 status remains
+a separate long-term public-server readiness issue.
