@@ -58,6 +58,15 @@ public sealed class SelfImproverConfig : IPluginConfig
     /// </summary>
     public bool EnableResearch { get; set; } = true;
 
+    /// <summary>Qualified shared-catalog fetch tool, accepting a url and max_length.</summary>
+    public string ResearchFetchTool { get; set; } = "fetch__fetch";
+
+    /// <summary>Source-count budget for explicit sourced research (hard ceiling: 8).</summary>
+    public int MaxResearchSources { get; set; } = 4;
+
+    /// <summary>Maximum text per retrieved source (hard ceiling: 12000).</summary>
+    public int MaxResearchSourceChars { get; set; } = 6000;
+
     /// <summary>
     /// Whether to enable the memory subsystem for cross-session knowledge persistence.
     /// </summary>

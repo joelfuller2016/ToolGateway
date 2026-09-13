@@ -19,6 +19,15 @@
 <!-- Search Bar -->
 <div class="tg-card" style="margin-bottom: 1.5rem;">
     <label class="form-label">Research Query</label>
+    <select class="form-input" @bind="_mode">
+        <option value="model_summary">Model summary (no source retrieval)</option>
+        <option value="sourced">Summarize source URLs</option>
+    </select>
+    @if (_mode == "sourced")
+    {
+        <label class="form-label">Source URLs (one per line)</label>
+        <textarea class="form-input" rows="3" @bind="_sourceUrls" placeholder="https://example.com/document"></textarea>
+    }
     <div style="display: flex; gap: 0.75rem; align-items: flex-start;">
         <textarea class="form-input" rows="2" style="flex: 1; font-size: 0.85rem;" @bind="_query"
                   placeholder="Enter a research query... e.g. 'best practices for prompt engineering'"></textarea>
@@ -48,9 +57,19 @@ else if (_researchResponse is not null)
             }
             else
             {
-                <span class="tg-tag" style="background: rgba(78,204,163,0.15); color: var(--tg-success); border-color: var(--tg-success);">Fresh</span>
+                <span class="tg-tag">@(_researchResponse.Mode == "model_summary" ? "Model-generated" : _researchResponse.RetrievalStatus)</span>
             }
         </div>
+
+        <p>@(_researchResponse.Mode == "model_summary" ? "No sources were retrieved. This summary uses the model's existing knowledge." : "Source references identify retrieved documents; they do not guarantee every source claim is correct.")</p>
+        @foreach (var warning in _researchResponse.Warnings)
+        {
+            <div class="tg-alert">@warning</div>
+        }
+        @foreach (var source in _researchResponse.Sources)
+        {
+            <p><a href="@source.Url" target="_blank" rel="noopener noreferrer">[@source.Id] @source.Url</a> — retrieved @source.RetrievedAt.ToString("u")</p>
+        }
 
         <div style="margin-bottom: 0.75rem;">
             <label class="form-label">Query</label>
@@ -68,7 +87,7 @@ else if (_researchResponse is not null)
         @if (_researchResponse.Results.Count > 0)
         {
             <div>
-                <label class="form-label">Sources (@_researchResponse.Results.Count)</label>
+                <label class="form-label">Generated records (@_researchResponse.Results.Count)</label>
                 @foreach (var result in _researchResponse.Results)
                 {
                     var isExpanded = _expandedResultId == result.Id;
@@ -169,6 +188,8 @@ else if (_researchResponse is not null)
 @code {
     // Research query
     private string _query = "";
+    private string _mode = "model_summary";
+    private string _sourceUrls = "";
     private bool _researching;
     private ResearchResponse? _researchResponse;
     private string? _error;
@@ -199,9 +220,10 @@ else if (_researchResponse is not null)
         {
             var baseUri = Nav.BaseUri.TrimEnd('/');
             using var client = HttpClientFactory.CreateClient();
-            client.Timeout = TimeSpan.FromSeconds(60);
+            client.Timeout = TimeSpan.FromSeconds(600);
 
-            var payload = new { query = _query.Trim() };
+            var payload = new { query = _query.Trim(), mode = _mode,
+                sources = _mode == "sourced" ? _sourceUrls.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries) : [] };
             var response = await client.PostAsJsonAsync($"{baseUri}/api/self-improver/research", payload);
 
             if (response.IsSuccessStatusCode)
@@ -286,6 +308,10 @@ else if (_researchResponse is not null)
         public string Query { get; set; } = "";
         public string Summary { get; set; } = "";
         public bool FromCache { get; set; }
+        public string Mode { get; set; } = "model_summary";
+        public string RetrievalStatus { get; set; } = "not_requested";
+        public List<ToolGateway.Plugins.SelfImprover.Models.ResearchCitation> Sources { get; set; } = [];
+        public List<string> Warnings { get; set; } = [];
         public List<ResearchResult> Results { get; set; } = new();
     }
 

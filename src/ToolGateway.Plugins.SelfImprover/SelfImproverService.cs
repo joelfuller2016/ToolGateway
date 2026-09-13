@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using ToolGateway.Contracts;
 using ToolGateway.Plugins.SelfImprover.Models;
 
 namespace ToolGateway.Plugins.SelfImprover;
@@ -13,12 +14,13 @@ namespace ToolGateway.Plugins.SelfImprover;
 /// reflection, evaluation, learning, research, chat, and OPRO-style prompt evolution.
 /// Uses ZeroRouter for all AI completions and ISelfImproverDataService for persistence.
 /// </summary>
-public sealed class SelfImproverService : IDisposable
+public sealed partial class SelfImproverService : IDisposable
 {
     private readonly ILogger<SelfImproverService> _logger;
     private readonly SelfImproverConfig _config;
     private readonly HttpClient _httpClient;
     private readonly ISelfImproverDataService _data;
+    private readonly IResearchSourceRetriever? _researchSources;
 
     // Runtime settings cache — refreshed from DB on each operation
     private Dictionary<string, string>? _runtimeSettings;
@@ -34,16 +36,24 @@ public sealed class SelfImproverService : IDisposable
     public SelfImproverService(
         ILogger<SelfImproverService> logger,
         IOptions<SelfImproverConfig> config,
-        ISelfImproverDataService dataService)
+        ISelfImproverDataService dataService,
+        IResearchSourceRetriever? researchSources = null)
+        : this(logger, config, dataService, researchSources, null) { }
+
+    internal SelfImproverService(
+        ILogger<SelfImproverService> logger,
+        IOptions<SelfImproverConfig> config,
+        ISelfImproverDataService dataService,
+        IResearchSourceRetriever? researchSources,
+        HttpMessageHandler? inferenceHandler)
     {
         _logger = logger;
         _config = config.Value;
         _data = dataService;
-        _httpClient = new HttpClient
-        {
-            BaseAddress = new Uri(_config.ZeroRouterUrl.TrimEnd('/')),
-            Timeout = TimeSpan.FromSeconds(_config.TimeoutSeconds + 10)
-        };
+        _researchSources = researchSources;
+        _httpClient = inferenceHandler is null ? new HttpClient() : new HttpClient(inferenceHandler, disposeHandler: false);
+        _httpClient.BaseAddress = new Uri(_config.ZeroRouterUrl.TrimEnd('/'));
+        _httpClient.Timeout = TimeSpan.FromSeconds(_config.TimeoutSeconds + 10);
     }
 
     /// <summary>
@@ -440,18 +450,26 @@ public sealed class SelfImproverService : IDisposable
     /// </summary>
     public async Task<ResearchResponse> ResearchAsync(ResearchRequest request, CancellationToken ct = default)
     {
+        if (request.Mode is not ("model_summary" or "sourced"))
+            throw new InvalidOperationException("Research mode must be model_summary or sourced.");
         var sw = Stopwatch.StartNew();
         var model = await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
 
-        if (!_config.EnableResearch)
+        if (!_config.Enabled || !_config.EnableResearch)
         {
-            return new ResearchResponse(request.Query, "Research is disabled in configuration.", [], false);
+            return new ResearchResponse(request.Query, "Research is disabled in configuration.", [], false)
+            { Mode = request.Mode, RetrievalStatus = "disabled", SummaryKind = "none" };
         }
+
+        if (request.Mode == "sourced")
+            return await ResearchFromSourcesAsync(request, model, ct);
 
         try
         {
             // Check cache first
-            var cached = await _data.SearchResearchAsync(request.Query, 5, ct);
+            var cached = (await _data.SearchResearchAsync(request.Query, 5, ct))
+                .Where(r => r.Query.Equals(request.Query, StringComparison.OrdinalIgnoreCase) &&
+                            r.Source is "zerorouter" or "model_summary").ToList();
             if (cached.Count > 0)
             {
                 var cachedSummary = string.Join("\n\n", cached.Select(r => r.ResultSummary ?? r.Query));
@@ -471,9 +489,8 @@ public sealed class SelfImproverService : IDisposable
                 : "general knowledge";
 
             var systemPrompt =
-                "You are a thorough research assistant. Research the topic and provide a comprehensive, " +
-                "well-structured summary with key findings, relevant details, and actionable insights. " +
-                "Cite sources when possible.";
+                "Summarize the topic from your existing knowledge. No sources have been retrieved. " +
+                "Do not claim to have searched or verified current facts, and do not invent citations.";
 
             var userPrompt =
                 $"Research the following topic thoroughly:\n\n{request.Query}\n\n" +
@@ -484,13 +501,13 @@ public sealed class SelfImproverService : IDisposable
             // Cache the result
             var expiresAt = DateTime.UtcNow.AddHours(_config.ResearchCacheTTLHours);
             var resultId = await _data.SaveResearchAsync(
-                request.Query, "zerorouter",
+                request.Query, "model_summary",
                 summary, null, 1.0, expiresAt,
                 ct);
 
             var results = new List<ResearchResultDto>
             {
-                new(resultId, request.Query, "zerorouter", summary, 1.0, DateTime.UtcNow)
+                new(resultId, request.Query, "model_summary", summary, 1.0, DateTime.UtcNow)
             };
 
             await _data.LogProcessAsync(

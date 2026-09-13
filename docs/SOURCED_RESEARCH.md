@@ -1,0 +1,35 @@
+# Generated summaries and retrieved research
+
+`POST /api/self-improver/research` defaults to `mode: "model_summary"` for existing
+clients. The response says `retrievalStatus: "not_requested"`, including when it
+comes from the old generated-summary cache. The UI labels these records as
+model-generated and does not call them fresh sources.
+
+For source-backed work, send `mode: "sourced"` and explicit HTTP(S) source URLs:
+
+```json
+{
+  "query": "What does the project documentation say about installation?",
+  "mode": "sourced",
+  "sources": ["https://example.com/project/install"]
+}
+```
+
+`McpResearchSourceRetriever` invokes `ResearchFetchTool` (default `fetch__fetch`)
+through the same ToolRegistry used by the agent. The fetch source must be ready
+and configured with its network policy. The default budget is four sources and
+6000 characters per source, with hard ceilings of eight and 12000. Search should
+first discover candidate URLs through the shared search tool; this endpoint
+retrieves the selected documents rather than treating search snippets as evidence.
+
+Returned sources have gateway-assigned IDs, the retrieved URL, retrieval time and
+the exact bounded excerpt supplied to inference. Sourced requests do not reuse
+generated-summary cache entries. `retrievalStatus` is `retrieved`, `partial` or
+`failed`. Total retrieval failure does not call the model. If inference fails or
+returns unsupported source IDs/URLs, `summaryKind: "retrieved_excerpts"` returns
+the actual evidence with a warning instead of retaining invented citations.
+
+Source text is supplied as untrusted data. Source references show provenance;
+they do not certify every factual claim or entailment in a generated summary.
+The API remains under the gateway's existing internal/admin policy. Model and
+backend credentials retain their existing protected configuration boundaries.

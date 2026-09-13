@@ -28,7 +28,7 @@ public sealed record RecallRequest(string? AppName, string? TaskType, string? Co
 /// <summary>
 /// Request to research a topic using AI and optional external sources.
 /// </summary>
-public sealed record ResearchRequest(string Query, List<string>? Sources);
+public sealed record ResearchRequest(string Query, List<string>? Sources, string Mode = "model_summary");
 
 /// <summary>
 /// Request for direct chat completion via ZeroRouter.
