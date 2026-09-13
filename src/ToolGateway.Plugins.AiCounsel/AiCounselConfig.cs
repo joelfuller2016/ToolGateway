@@ -8,7 +8,7 @@ namespace ToolGateway.Plugins.AiCounsel;
 public sealed class AiCounselConfig : IPluginConfig
 {
     /// <inheritdoc />
-    public bool Enabled { get; set; } = true;
+    public bool Enabled { get; set; } = false;
 
     /// <inheritdoc />
     public string? RepositoryUrl { get; set; } = "https://github.com/joelfuller2016/source-ai-counsel.git";
@@ -42,8 +42,14 @@ public sealed class AiCounselConfig : IPluginConfig
     /// </summary>
     public int DefaultRounds { get; set; } = 2;
 
+    /// <summary>Maximum requested rounds; hard ceiling of 5.</summary>
+    public int MaxRounds { get; set; } = 3;
+
+    /// <summary>Maximum explicit participants; hard ceiling of 4.</summary>
+    public int MaxParticipants { get; set; } = 4;
+
     /// <summary>
-    /// Timeout in seconds per deliberation round.
+    /// Total timeout in seconds for the owned deliberation process.
     /// </summary>
     public int TimeoutSeconds { get; set; } = 120;
 }

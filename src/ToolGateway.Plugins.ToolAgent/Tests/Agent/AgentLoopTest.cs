@@ -155,6 +155,17 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
             Check(result.InferenceCalls == 3 && result.Content == "Oslo and Bergen are sunny.", $"C: result was '{result.Content}' after {result.InferenceCalls} calls");
         }
 
+        // A total completion budget reserves one final answer even with a larger round limit.
+        await using (var h = Harness.Create(o => { o.MaxToolRounds = 5; o.MaxModelCalls = 2; }))
+        {
+            h.Inference.Then(FakeChatInference.ToolCalls(("limited", "weather__get_weather", """{"city":"Oslo"}""")))
+                .Then(FakeChatInference.Text("Sunny in Oslo."));
+            var request = Json("""{"model":"agent-small","messages":[{"role":"user","content":"Weather in Oslo?"}]}""");
+            var result = await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+            Check(result.InferenceCalls == 2 && h.Source.Calls.Count == 1, "Total model-call budget did not cap rounds");
+            Check(!h.Inference.Requests.Last().ContainsKey("tools"), "Reserved final answer still offered tools");
+        }
+
         // --- D. Missing ids are generated; calls beyond the per-step cap are skipped ---
         await using (var h = Harness.Create(o => o.MaxToolCallsPerRound = 1))
         {

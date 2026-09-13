@@ -70,6 +70,14 @@ public sealed class AiCounselService : IDisposable
         IReadOnlyList<(string adapter, string model)>? participants = null,
         CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+        if (!_config.Enabled) throw new InvalidOperationException("AI Counsel is disabled; enable it explicitly after evaluation.");
+        if (rounds < 1 || rounds > Math.Clamp(_config.MaxRounds, 1, 5))
+            throw new InvalidOperationException("Requested rounds exceed the deliberation budget.");
+        if (participants is not { Count: > 0 } || participants.Count > Math.Clamp(_config.MaxParticipants, 1, 4) ||
+            participants.Any(p => string.IsNullOrWhiteSpace(p.adapter) || string.IsNullOrWhiteSpace(p.model) ||
+                p.adapter.Contains(',') || p.adapter.Contains(':') || p.model.Contains(',')))
+            throw new InvalidOperationException("Deliberation requires explicit adapter/model participants within the configured budget.");
         var localPath = _config.LocalPath ?? throw new InvalidOperationException("LocalPath not configured");
         var pythonPath = _config.PythonPath;
 
@@ -120,7 +128,7 @@ public sealed class AiCounselService : IDisposable
         // Read stdout and stderr concurrently to prevent deadlock.
         // If we read them sequentially, a full stderr buffer blocks the process
         // from writing stdout, causing an indefinite hang.
-        var timeoutSeconds = _config.TimeoutSeconds > 0 ? _config.TimeoutSeconds : 120;
+        var timeoutSeconds = Math.Clamp(_config.TimeoutSeconds, 1, 600);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
@@ -132,14 +140,12 @@ public sealed class AiCounselService : IDisposable
             await Task.WhenAll(stdoutTask, stderrTask);
             await process.WaitForExitAsync(cts.Token);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            // Our timeout fired, not the caller's cancellation
-            try { process.Kill(entireProcessTree: true); } catch { /* best effort */ }
-            var partialStderr = stderrTask.IsCompletedSuccessfully ? stderrTask.Result : "";
-            throw new TimeoutException(
-                $"ai-counsel deliberation timed out after {timeoutSeconds}s. " +
-                $"Stderr: {Truncate(partialStderr, 500)}");
+            // This process belongs to this request; cancellation must not leave it running.
+            try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            if (ct.IsCancellationRequested) throw;
+            throw new TimeoutException($"ai-counsel deliberation timed out after {timeoutSeconds}s.");
         }
 
         var stdout = stdoutTask.Result;

@@ -28,7 +28,7 @@ public sealed class ResearchProvenanceTest : IPluginTest<SelfImproverPlugin>
         var fetcher = new ResearchFetcherFake();
         using var inference = new ResearchInferenceFake();
         using var service = new SelfImproverService(NullLogger<SelfImproverService>.Instance,
-            Options.Create(new SelfImproverConfig()), data, fetcher, inference);
+            Options.Create(new SelfImproverConfig { Enabled = true }), data, fetcher, inference);
         const string url = "https://example.com/evidence";
 
         var failed = await service.ResearchAsync(new("topic", [url], "sourced"), ct);

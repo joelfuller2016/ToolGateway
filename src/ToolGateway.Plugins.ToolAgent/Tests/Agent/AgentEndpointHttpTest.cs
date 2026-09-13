@@ -111,6 +111,17 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
                     "2: final chunk lacks finish_reason or usage");
             }
 
+            // A request deadline must produce a complete JSON or SSE error, not a truncated body.
+            config.Agent.RequestTimeoutSeconds = 1;
+            inference.Delay = TimeSpan.FromSeconds(10);
+            var (timeoutStatus, timeoutBody, _) = await PostAsync(client, """{"model":"agent-small","messages":[{"role":"user","content":"slow"}]}""", ct);
+            Check(timeoutStatus == 504 && ErrorType(timeoutBody) == "request_timeout", "Deadline did not return a JSON 504");
+            var (streamTimeoutStatus, streamTimeoutBody, _) = await PostAsync(client, """{"model":"agent-small","stream":true,"messages":[{"role":"user","content":"slow"}]}""", ct);
+            Check(streamTimeoutStatus == 200 && streamTimeoutBody.Contains("request_timeout") && streamTimeoutBody.EndsWith("data: [DONE]\n\n", StringComparison.Ordinal),
+                "Stream deadline omitted its error or DONE terminator");
+            config.Agent.RequestTimeoutSeconds = 600;
+            inference.Delay = TimeSpan.Zero;
+
             // 3. Passthrough stream when the client brings its own tools
             const string upstreamSse = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
             var upstreamRequestContent = new TrackingContent("{}");

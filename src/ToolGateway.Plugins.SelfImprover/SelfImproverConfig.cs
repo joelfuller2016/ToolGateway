@@ -9,7 +9,7 @@ namespace ToolGateway.Plugins.SelfImprover;
 public sealed class SelfImproverConfig : IPluginConfig
 {
     /// <inheritdoc />
-    public bool Enabled { get; set; } = true;
+    public bool Enabled { get; set; } = false;
 
     /// <inheritdoc />
     public string? RepositoryUrl { get; set; }
@@ -27,6 +27,15 @@ public sealed class SelfImproverConfig : IPluginConfig
     /// Base URL of the ZeroRouter OpenAI-compatible API.
     /// </summary>
     public string ZeroRouterUrl { get; set; } = "http://localhost:5256";
+
+    /// <summary>Optional outbound ZeroRouter client credential. Configure through a protected provider.</summary>
+    public string? ZeroRouterApiKey { get; set; }
+
+    /// <summary>Total completions across a workflow and all nested workflows (1-32).</summary>
+    public int MaxModelCalls { get; set; } = 8;
+
+    /// <summary>Total workflow deadline in seconds (1-1800).</summary>
+    public int RequestTimeoutSeconds { get; set; } = 600;
 
     /// <summary>
     /// Default model to use for AI completions. Use "auto" to let ZeroRouter select.

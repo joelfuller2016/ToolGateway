@@ -25,6 +25,12 @@ public sealed class AgentOptions
     /// <summary>Timeout for a single inference call.</summary>
     public int InferenceTimeoutSeconds { get; set; } = 300;
 
+    /// <summary>Total chat-completion calls per agent request, including the final answer.</summary>
+    public int MaxModelCalls { get; set; } = 6;
+
+    /// <summary>Total deadline covering catalog selection, tools and inference.</summary>
+    public int RequestTimeoutSeconds { get; set; } = 600;
+
     /// <summary>Models exposed to clients and the upstream model each maps to.</summary>
     public List<AgentModelConfig> Models { get; set; } = [];
 
@@ -100,6 +106,11 @@ public static class AgentOptionsValidator
             errors.Add("Agent.InferenceBaseUrl must be an absolute http or https URL");
         if (options.InferenceTimeoutSeconds is < 5 or > 1800)
             errors.Add($"Agent.InferenceTimeoutSeconds {options.InferenceTimeoutSeconds} must be between 5 and 1800");
+
+        if (options.MaxModelCalls is < 1 or > 21)
+            errors.Add("Agent.MaxModelCalls must be between 1 and 21");
+        if (options.RequestTimeoutSeconds is < 1 or > 1800)
+            errors.Add("Agent.RequestTimeoutSeconds must be between 1 and 1800");
 
         var ids = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < options.Models.Count; i++)

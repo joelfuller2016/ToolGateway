@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using ToolGateway.Contracts;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
@@ -170,6 +171,8 @@ public sealed class AgentLoop
         if (!preparation.IsValid || preparation.Mode != AgentMode.Agent)
             throw new ArgumentException("RunAsync requires a valid agent-mode preparation.", nameof(preparation));
 
+        using var budget = new ModelCallBudget(_options.MaxModelCalls, _options.RequestTimeoutSeconds, ct);
+        ct = budget.Token;
         var catalog = await _registry.GetCatalogAsync(false, ct).ConfigureAwait(false);
         var messages = (JsonArray)request["messages"]!.DeepClone();
         var selection = await _selector.SelectAsync(catalog.Tools, ExtractQuery(messages), ct).ConfigureAwait(false);
@@ -185,9 +188,10 @@ public sealed class AgentLoop
         var inferenceCalls = 0;
         JsonObject? final = null;
 
-        for (var round = 1; round <= preparation.MaxToolRounds; round++)
+        for (var round = 1; round <= Math.Min(preparation.MaxToolRounds, _options.MaxModelCalls - 1); round++)
         {
             var offerTools = tools.Count > 0 && invalidCalls < _options.MaxInvalidToolCalls;
+            budget.ConsumeCall();
             var response = await CompleteAsync(request, preparation, messages, offerTools ? tools : null, usage, ct).ConfigureAwait(false);
             inferenceCalls++;
 
@@ -230,6 +234,7 @@ public sealed class AgentLoop
         if (final is null)
         {
             messages.Add(new JsonObject { ["role"] = "user", ["content"] = BudgetExhaustedPrompt });
+            budget.ConsumeCall();
             final = await CompleteAsync(request, preparation, messages, null, usage, ct).ConfigureAwait(false);
             inferenceCalls++;
         }
