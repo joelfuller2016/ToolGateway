@@ -121,9 +121,39 @@ public sealed class LoopbackAndScopeTest : IPluginTest<ProxyGatewayMarker>
         Check(invalid.Any(e => e.Contains("https", StringComparison.Ordinal)), "Non-https authority not reported");
         Check(invalid.Any(e => e.Contains("Audience", StringComparison.Ordinal)), "Missing audience not reported");
 
-        // --- Reload validation: Auth:Jwt changes require a restart -------------
+        // --- Reload validation: Auth:Enabled and Auth:Jwt changes require a restart ---
+        var enabledValidator = new GatewayAuthOptionsValidator(true, null);
+        Check(enabledValidator.Validate(null, new GatewayAuthOptions { Enabled = true }).Succeeded, "Unchanged Enabled=true was rejected on reload");
+        var disableOnReload = enabledValidator.Validate(null, new GatewayAuthOptions { Enabled = false });
+        Check(disableOnReload.Failed && disableOnReload.FailureMessage?.Contains("Enabled changed", StringComparison.Ordinal) == true,
+            "Disabling auth on reload was accepted without a restart");
+        var disabledValidator = new GatewayAuthOptionsValidator(false, null);
+        Check(disabledValidator.Validate(null, new GatewayAuthOptions { Enabled = false }).Succeeded, "Unchanged Enabled=false was rejected on reload");
+        Check(disabledValidator.Validate(null, new GatewayAuthOptions { Enabled = true }).Failed,
+            "Enabling auth on reload was accepted although policies were built with auth disabled");
+
+        var guardRequirement = new AuthConfigurationGuardRequirement();
+        async Task<bool> GuardAllows(Microsoft.Extensions.Options.IOptionsMonitor<GatewayAuthOptions> monitor)
+        {
+            var handler = new AuthConfigurationGuardHandler(monitor,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<AuthConfigurationGuardHandler>.Instance);
+            var context = new AuthorizationHandlerContext([guardRequirement], new ClaimsPrincipal(new ClaimsIdentity()), null);
+            await handler.HandleAsync(context);
+            return context.HasSucceeded;
+        }
+
+        Check(await GuardAllows(new StaticOptionsMonitor<GatewayAuthOptions>(new GatewayAuthOptions())), "Guard denied a valid configuration");
+        Check(!await GuardAllows(new ThrowingOptionsMonitor<GatewayAuthOptions>()), "Guard allowed a request while the Auth configuration was invalid");
+        Check(await InternalAllowed(trusting, anonymous, Ctx(IPAddress.Loopback, "localhost:5234")),
+            "Trusted loopback was denied although the Auth configuration is valid");
+        var invalidInternal = new InternalAccessAuthorizationHandler(new ThrowingOptionsMonitor<GatewayAuthOptions>(),
+            new HttpContextAccessor { HttpContext = Ctx(IPAddress.Loopback, "localhost:5234") });
+        var invalidInternalContext = new AuthorizationHandlerContext([new InternalAccessRequirement()], anonymous, Ctx(IPAddress.Loopback, "localhost:5234"));
+        await invalidInternal.HandleAsync(invalidInternalContext);
+        Check(!invalidInternalContext.HasSucceeded, "Loopback trust was granted while the Auth configuration was invalid");
+
         var startupJwt = new JwtOptions { Authority = "https://idp.example/", Audience = "toolgateway" };
-        var reloadValidator = new GatewayAuthOptionsValidator(startupJwt);
+        var reloadValidator = new GatewayAuthOptionsValidator(true, startupJwt);
         Check(reloadValidator.Validate(null, new GatewayAuthOptions { Jwt = new JwtOptions { Authority = " https://idp.example/ ", Audience = "toolgateway" } }).Succeeded,
             "Unchanged JWT settings were rejected on reload");
         Check(reloadValidator.Validate(null, new GatewayAuthOptions { Jwt = null }).Failed,
@@ -135,7 +165,7 @@ public sealed class LoopbackAndScopeTest : IPluginTest<ProxyGatewayMarker>
         Check(reloadValidator.Validate(null, new GatewayAuthOptions { Jwt = new JwtOptions { Authority = "https://idp.example/", Audience = "toolgateway", RequireHttpsMetadata = false } }).Failed,
             "Disabling RequireHttpsMetadata on reload was accepted without a restart");
 
-        var noJwtValidator = new GatewayAuthOptionsValidator(null);
+        var noJwtValidator = new GatewayAuthOptionsValidator(true, null);
         Check(noJwtValidator.Validate(null, new GatewayAuthOptions { Jwt = new JwtOptions { Authority = "  ", Audience = "ignored" } }).Succeeded,
             "A blank authority (JWT still disabled) was treated as a JWT change");
         Check(noJwtValidator.Validate(null, new GatewayAuthOptions { Jwt = new JwtOptions { Authority = "https://idp.example/", Audience = "toolgateway" } }).Failed,

@@ -107,6 +107,21 @@ public sealed class ApiKeyAuthenticationTest : IPluginTest<ProxyGatewayMarker>
         Check(GatewayAuthExtensions.SelectScheme(keyRequest, jwtEnabled: true) == ApiKeyAuthenticationHandler.SchemeName,
             "Gateway key in Authorization header was not routed to the API key scheme");
 
+        // 11. Invalid (rejected) reloaded configuration: authentication fails cleanly instead of throwing
+        var failingHandler = new ApiKeyAuthenticationHandler(
+            new StaticOptionsMonitor<ApiKeyAuthenticationSchemeOptions>(new ApiKeyAuthenticationSchemeOptions()),
+            NullLoggerFactory.Instance,
+            UrlEncoder.Default,
+            new ThrowingOptionsMonitor<GatewayAuthOptions>());
+        var failingContext = new DefaultHttpContext();
+        failingContext.Request.Headers[ApiKeyAuthenticationHandler.HeaderName] = validKey;
+        await failingHandler.InitializeAsync(
+            new AuthenticationScheme(ApiKeyAuthenticationHandler.SchemeName, null, typeof(ApiKeyAuthenticationHandler)),
+            failingContext);
+        var failing = await failingHandler.AuthenticateAsync();
+        Check(!failing.Succeeded && failing.Failure?.Message.Contains("configuration is invalid", StringComparison.Ordinal) == true,
+            $"Invalid Auth configuration did not fail API key authentication cleanly: {failing.Failure?.Message}");
+
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
             errors.Count == 0 ? "API key handler authenticates and rejects credentials correctly" : $"{errors.Count} check(s) failed",

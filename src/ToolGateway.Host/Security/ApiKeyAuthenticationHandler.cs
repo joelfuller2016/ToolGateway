@@ -42,9 +42,13 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
         if (presented is null)
             return Task.FromResult(AuthenticateResult.NoResult());
 
+        // A reloaded configuration that fails validation authenticates nobody (fail closed, no 500).
+        if (!AuthConfigurationGuardHandler.TryGetCurrent(_authOptions, out var authOptions, out _))
+            return Task.FromResult(AuthenticateResult.Fail("Authentication configuration is invalid; restart the gateway or restore the previous settings."));
+
         // Check every entry so the time taken does not reveal which (if any) entry matched.
         ApiKeyEntry? match = null;
-        foreach (var entry in _authOptions.CurrentValue.ApiKeys)
+        foreach (var entry in authOptions.ApiKeys)
         {
             if (ApiKeyHasher.Verify(presented, entry.KeyHash) && match is null)
                 match = entry;
