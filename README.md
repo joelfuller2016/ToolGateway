@@ -37,8 +37,11 @@ Registration does not mean a plugin is installed or enabled. These tools do not
 execute plugin operations. Each additional operation needs an explicit MCP
 adapter and its plugin's dependencies and configuration.
 
-The existing Blazor UI and administrative REST routes have no inbound login.
-Keep those routes local. `Mcp__ApiKey` protects only the MCP endpoint.
+The MCP endpoint has its own explicit authentication policy, retaining the
+deployed `Mcp__ApiKey` credential without granting access to other surfaces.
+Gateway authentication protects the UI and administrative REST routes; keep
+them local. Operational `/v1/tools` and `/v1/chat/completions` use the separate
+`tools.invoke` and `chat` gateway scopes. MCP credential rotation requires a restart.
 Plugin `Enabled=false` skips initialization, but plugins with independent
 hosted daemons or containers also require their `DaemonAutoStart`,
 `ContainerAutoStart`, or `AutoStart` flags to be disabled when staging an idle host.
