@@ -1,0 +1,123 @@
+using System.Text.Json.Nodes;
+using ToolGateway.Plugins.ToolAgent.Agent;
+
+namespace ToolGateway.Plugins.ToolAgent.Tests.Agent;
+
+/// <summary>
+/// Scripted OpenAI-compatible inference endpoint standing in for ZeroRouter/Ollama at the true
+/// external boundary. Records every request it receives.
+/// </summary>
+internal sealed class FakeChatInference : IChatInference
+{
+    private readonly Queue<Func<JsonObject, JsonObject>> _script = new();
+
+    public List<JsonObject> Requests { get; } = [];
+
+    public Func<JsonObject, HttpResponseMessage>? RawResponder { get; set; }
+
+    public TimeSpan Delay { get; set; }
+
+    public FakeChatInference Then(JsonObject response)
+    {
+        _script.Enqueue(_ => (JsonObject)response.DeepClone());
+        return this;
+    }
+
+    public async Task<JsonObject> CompleteAsync(JsonObject request, CancellationToken ct)
+    {
+        Requests.Add((JsonObject)request.DeepClone());
+        if (Delay > TimeSpan.Zero)
+            await Task.Delay(Delay, ct);
+        if (_script.Count == 0)
+            throw new InferenceException("No scripted inference response left.");
+        return _script.Dequeue()(request);
+    }
+
+    public Task<HttpResponseMessage> SendAsync(JsonObject request, CancellationToken ct)
+    {
+        Requests.Add((JsonObject)request.DeepClone());
+        return RawResponder is null
+            ? Task.FromException<HttpResponseMessage>(new InferenceException("No raw responder configured."))
+            : Task.FromResult(RawResponder(request));
+    }
+
+    public static JsonObject Text(string content, int promptTokens = 10, int completionTokens = 5) => new()
+    {
+        ["id"] = "chatcmpl-text",
+        ["object"] = "chat.completion",
+        ["created"] = 1700000001,
+        ["model"] = "upstream-model",
+        ["choices"] = new JsonArray(new JsonObject
+        {
+            ["index"] = 0,
+            ["message"] = new JsonObject { ["role"] = "assistant", ["content"] = content },
+            ["finish_reason"] = "stop"
+        }),
+        ["usage"] = new JsonObject
+        {
+            ["prompt_tokens"] = promptTokens,
+            ["completion_tokens"] = completionTokens,
+            ["total_tokens"] = promptTokens + completionTokens
+        }
+    };
+
+    public static JsonObject ToolCalls(params (string? Id, string Name, string Arguments)[] calls)
+    {
+        var toolCalls = new JsonArray();
+        foreach (var (id, name, arguments) in calls)
+        {
+            var call = new JsonObject
+            {
+                ["type"] = "function",
+                ["function"] = new JsonObject { ["name"] = name, ["arguments"] = arguments }
+            };
+            if (id is not null)
+                call["id"] = id;
+            toolCalls.Add(call);
+        }
+
+        return new JsonObject
+        {
+            ["id"] = "chatcmpl-tools",
+            ["object"] = "chat.completion",
+            ["created"] = 1700000000,
+            ["model"] = "upstream-model",
+            ["choices"] = new JsonArray(new JsonObject
+            {
+                ["index"] = 0,
+                ["message"] = new JsonObject { ["role"] = "assistant", ["content"] = null, ["tool_calls"] = toolCalls },
+                ["finish_reason"] = "tool_calls"
+            }),
+            ["usage"] = new JsonObject { ["prompt_tokens"] = 20, ["completion_tokens"] = 3, ["total_tokens"] = 23 }
+        };
+    }
+}
+
+/// <summary>Deterministic embedding client standing in for Ollama <c>/api/embed</c>.</summary>
+internal sealed class FakeEmbeddingClient : IEmbeddingClient
+{
+    private readonly Func<string, float[]> _embed;
+
+    public FakeEmbeddingClient(Func<string, float[]> embed, bool configured = true)
+    {
+        _embed = embed;
+        IsConfigured = configured;
+    }
+
+    public bool IsConfigured { get; }
+
+    public int Calls { get; private set; }
+
+    public List<string> Inputs { get; } = [];
+
+    public Exception? Failure { get; set; }
+
+    public Task<float[][]> EmbedAsync(IReadOnlyList<string> inputs, CancellationToken ct)
+    {
+        Calls++;
+        Inputs.AddRange(inputs);
+        if (Failure is not null)
+            return Task.FromException<float[][]>(Failure);
+        return Task.FromResult(inputs.Select(i => VectorMath.Normalize(_embed(i).ToArray())).ToArray());
+    }
+}

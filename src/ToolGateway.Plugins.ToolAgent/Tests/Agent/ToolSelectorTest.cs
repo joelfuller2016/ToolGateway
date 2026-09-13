@@ -1,0 +1,133 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using ToolGateway.Contracts;
+using ToolGateway.Contracts.Models;
+using ToolGateway.Plugins.ToolAgent.Agent;
+using ToolGateway.Plugins.ToolAgent.Tools;
+
+namespace ToolGateway.Plugins.ToolAgent.Tests.Agent;
+
+/// <summary>
+/// Verifies tool selection: embedding ranking with cached tool vectors, always-included tools,
+/// keyword fallback when embeddings fail or are not configured, and vector helpers.
+/// </summary>
+public sealed class ToolSelectorTest : IPluginTest<ToolAgentPlugin>
+{
+    private static readonly string[] Axes = ["time", "web", "file", "github", "memory", "math"];
+
+    public string TestName => "agent-tool-selector";
+    public string Description => "Ranks tools by embedding similarity with caching, honors always-include, and falls back to keywords";
+    public TestCategory Category => TestCategory.Unit;
+    public string PluginName => ToolAgentPlugin.PluginName;
+
+    public async Task<TestResult> RunAsync(CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        var errors = new List<string>();
+
+        void Check(bool condition, string failure)
+        {
+            if (!condition) errors.Add(failure);
+        }
+
+        ToolDescriptor[] tools =
+        [
+            Tool("fs__read_file", "Read a file from disk"),
+            Tool("fs__write_file", "Write a file to disk"),
+            Tool("web__search", "Search the web"),
+            Tool("web__fetch", "Fetch a web page"),
+            Tool("time__get_current_time", "Get the current time in a timezone"),
+            Tool("github__create_issue", "Create a GitHub issue"),
+            Tool("github__search_code", "Search GitHub code"),
+            Tool("memory__store", "Store a memory"),
+            Tool("memory__recall", "Recall a memory"),
+            Tool("math__calculate", "Calculate a math expression")
+        ];
+
+        // 1. Embedding ranking + always-include + single batched call
+        var embeddings = new FakeEmbeddingClient(Embed);
+        var selector = Selector(embeddings, o => { o.MaxToolsPerRequest = 3; o.AlwaysIncludeTools = ["math__calculate"]; });
+        var first = await selector.SelectAsync(tools, "what time is it in Tokyo", ct);
+        var firstNames = first.Tools.Select(t => t.Name).ToList();
+        Check(first.Method == "embedding", $"1: method was '{first.Method}'");
+        Check(firstNames.Count == 3, $"1: selected {firstNames.Count} tools, expected 3");
+        Check(firstNames.Count >= 2 && firstNames[0] == "math__calculate" && firstNames[1] == "time__get_current_time",
+            $"1: selection order was [{string.Join(", ", firstNames)}]");
+        Check(embeddings.Calls == 1 && embeddings.Inputs.Count == 11, $"1: expected one call with 11 inputs, got {embeddings.Calls} call(s), {embeddings.Inputs.Count} inputs");
+
+        // 2. Cached tool vectors: only the query is embedded next time
+        var second = await selector.SelectAsync(tools, "search the web for news", ct);
+        var secondNames = second.Tools.Select(t => t.Name).ToList();
+        Check(embeddings.Calls == 2 && embeddings.Inputs.Count == 12, $"2: tool descriptions were re-embedded ({embeddings.Inputs.Count} total inputs)");
+        Check(secondNames.Skip(1).Take(2).All(n => n.StartsWith("web__", StringComparison.Ordinal)), $"2: web query picked [{string.Join(", ", secondNames)}]");
+
+        // 3. Embedding failure falls back to keywords
+        var failing = new FakeEmbeddingClient(Embed) { Failure = new InferenceException("embeddings down") };
+        var fallback = await Selector(failing, o => o.MaxToolsPerRequest = 3).SelectAsync(tools, "create a github issue for this bug", ct);
+        Check(fallback.Method == "lexical-fallback", $"3: method was '{fallback.Method}'");
+        Check(fallback.Tools.FirstOrDefault()?.Name == "github__create_issue", $"3: first tool was '{fallback.Tools.FirstOrDefault()?.Name}'");
+
+        // 4. Not configured: keywords only, no embedding calls
+        var unconfigured = new FakeEmbeddingClient(Embed, configured: false);
+        var lexical = await Selector(unconfigured, o => o.MaxToolsPerRequest = 3).SelectAsync(tools, "read the file notes.txt", ct);
+        Check(lexical.Method == "lexical" && unconfigured.Calls == 0, $"4: method '{lexical.Method}', embedding calls {unconfigured.Calls}");
+        Check(lexical.Tools.FirstOrDefault()?.Name == "fs__read_file", $"4: first tool was '{lexical.Tools.FirstOrDefault()?.Name}'");
+
+        // 5. Catalog within the limit: everything, no embedding call
+        var small = new FakeEmbeddingClient(Embed);
+        var all = await Selector(small, o => o.MaxToolsPerRequest = 16).SelectAsync(tools, "anything", ct);
+        Check(all.Method == "all" && all.Tools.Count == tools.Length && small.Calls == 0, $"5: method '{all.Method}', count {all.Tools.Count}, calls {small.Calls}");
+
+        // 6. Empty query: only always-included tools
+        var empty = await Selector(new FakeEmbeddingClient(Embed), o => { o.MaxToolsPerRequest = 3; o.AlwaysIncludeTools = ["math__calculate"]; })
+            .SelectAsync(tools, "   ", ct);
+        Check(empty.Method == "none" && empty.Tools.Select(t => t.Name).SequenceEqual(["math__calculate"]), $"6: method '{empty.Method}', tools [{string.Join(", ", empty.Tools.Select(t => t.Name))}]");
+
+        // 7. No keyword overlap: nothing beyond always-include
+        var none = await Selector(new FakeEmbeddingClient(Embed, configured: false), o => { o.MaxToolsPerRequest = 3; o.AlwaysIncludeTools = ["math__calculate"]; })
+            .SelectAsync(tools, "zzz qqq", ct);
+        Check(none.Tools.Select(t => t.Name).SequenceEqual(["math__calculate"]), $"7: tools [{string.Join(", ", none.Tools.Select(t => t.Name))}]");
+
+        // 8. Helpers
+        var normalized = VectorMath.Normalize([3f, 4f]);
+        Check(Math.Abs(normalized[0] - 0.6f) < 1e-6 && Math.Abs(normalized[1] - 0.8f) < 1e-6, "8: Normalize([3,4]) != [0.6,0.8]");
+        Check(Math.Abs(VectorMath.Dot(normalized, normalized) - 1.0) < 1e-6, "8: dot of a unit vector with itself != 1");
+        Check(VectorMath.Normalize([0f, 0f]).All(v => v == 0f), "8: zero vector changed by Normalize");
+        try
+        {
+            VectorMath.Dot([1f], [1f, 0f]);
+            errors.Add("8: Dot accepted mismatched dimensions");
+        }
+        catch (InvalidOperationException)
+        {
+            // expected
+        }
+
+        var tokens = ToolSelector.Tokenize("What is the current weather in New-York?");
+        Check(tokens.SetEquals(["weather", "new", "york"]), $"8: tokens were [{string.Join(", ", tokens)}]");
+
+        sw.Stop();
+        return new TestResult(errors.Count == 0, TestName, PluginName, Category,
+            errors.Count == 0 ? "Tool selection ranks, caches, and falls back correctly" : $"{errors.Count} check(s) failed",
+            sw.Elapsed, errors.Count == 0 ? null : string.Join("\n", errors));
+    }
+
+    private static float[] Embed(string text)
+    {
+        var lower = text.ToLowerInvariant();
+        return Axes.Select(axis => lower.Contains(axis, StringComparison.Ordinal) ? 1f : 0.01f).ToArray();
+    }
+
+    private static ToolSelector Selector(IEmbeddingClient embeddings, Action<AgentOptions> configure)
+    {
+        var config = new ToolAgentConfig { Agent = new AgentOptions { EmbeddingModel = "fake-embed" } };
+        configure(config.Agent);
+        return new ToolSelector(embeddings, Options.Create(config), NullLogger<ToolSelector>.Instance);
+    }
+
+    private static ToolDescriptor Tool(string name, string description) =>
+        new(name, name.Split("__")[0], name.Split("__")[1], description,
+            JsonDocument.Parse("""{"type":"object","properties":{}}""").RootElement.Clone());
+}

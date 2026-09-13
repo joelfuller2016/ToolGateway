@@ -1,11 +1,12 @@
 using System.Text.RegularExpressions;
 using ToolGateway.Contracts;
+using ToolGateway.Plugins.ToolAgent.Agent;
 
 namespace ToolGateway.Plugins.ToolAgent;
 
 /// <summary>
 /// Configuration for the Tool Agent plugin (<c>Plugins:ToolAgent</c>): the MCP servers whose tools
-/// the gateway exposes, and limits applied to every tool call.
+/// the gateway exposes, limits applied to every tool call, and the chat-completions agent.
 /// </summary>
 public sealed class ToolAgentConfig : IPluginConfig
 {
@@ -35,6 +36,9 @@ public sealed class ToolAgentConfig : IPluginConfig
 
     /// <summary>How long a successful tool listing is cached.</summary>
     public int ToolListCacheSeconds { get; set; } = 300;
+
+    /// <summary>OpenAI-compatible chat-completions agent that runs tool loops server-side.</summary>
+    public AgentOptions Agent { get; set; } = new();
 }
 
 /// <summary>Transport used to reach an MCP server.</summary>
@@ -144,6 +148,7 @@ public static partial class ToolAgentConfigValidator
                 errors.Add($"{label}: specify IncludeTools or ExcludeTools, not both");
         }
 
+        errors.AddRange(AgentOptionsValidator.Validate(config.Agent ?? new AgentOptions()));
         return errors;
     }
 }

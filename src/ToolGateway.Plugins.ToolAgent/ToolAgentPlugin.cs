@@ -6,13 +6,14 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
+using ToolGateway.Plugins.ToolAgent.Agent;
 using ToolGateway.Plugins.ToolAgent.Tools;
 
 namespace ToolGateway.Plugins.ToolAgent;
 
 /// <summary>
 /// Exposes tools from configured MCP servers through the gateway as OpenAI-compatible function
-/// definitions, and lets authorized clients invoke them.
+/// definitions, and serves an OpenAI-compatible chat-completions agent that executes those tools.
 /// </summary>
 public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
 {
@@ -28,8 +29,8 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
     public override PluginMetadata Metadata { get; } = new(
         Name: PluginName,
         DisplayName: "Tool Agent",
-        Description: "Aggregates MCP server tools and exposes them as OpenAI-compatible functions",
-        Version: "1.0.0",
+        Description: "Aggregates MCP server tools and serves them to models through an OpenAI-compatible agent",
+        Version: "1.1.0",
         RepositoryUrl: null,
         Author: null,
         Tags: ["ai", "mcp", "tools", "agent", "openai-compatible"]);
@@ -49,10 +50,10 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
     }
 
     /// <inheritdoc />
-    /// <remarks>Services are registered in Program.cs before Build(); see <c>ToolRegistry</c>.</remarks>
+    /// <remarks>Services are registered in Program.cs before Build(); see <c>ToolRegistry</c> and <c>AgentLoop</c>.</remarks>
     public override void RegisterServices(IServiceCollection services)
     {
-        // No-op: ToolRegistry is registered in Program.cs before the service provider is built.
+        // No-op: services are registered in Program.cs before the service provider is built.
     }
 
     /// <inheritdoc />
@@ -132,6 +133,8 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
         .WithTags("ToolAgent")
         .WithName("GetToolAgentStatus")
         .WithDescription("Returns plugin status and per-server tool counts (internal).");
+
+        AgentEndpoints.Map(routes, () => Status);
     }
 
     /// <inheritdoc />
@@ -151,12 +154,35 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
             Tools are exposed as `<server>__<tool>`.
             """,
             InstructionCategory.Configuration, 1),
-        new("Tool API",
+        new("Configure the chat agent",
             """
-            - `GET /v1/tools` — OpenAI function definitions (`?refresh=true` bypasses the cache)
-            - `POST /v1/tools/{name}/invoke` with `{"arguments": {...}}`
+            `Plugins:ToolAgent:Agent` maps client-facing model ids to upstream models and sets small-model limits:
 
-            Both require an API key or OAuth token with the `tools.invoke` scope.
+            ```json
+            "Agent": {
+              "InferenceBaseUrl": "http://localhost:5256/v1",
+              "Models": [ { "Id": "local-agent", "InferenceModel": "ollama/gpt-oss:20b" } ],
+              "DefaultModelId": "local-agent",
+              "EmbeddingBaseUrl": "http://localhost:11434",
+              "EmbeddingModel": "embeddinggemma",
+              "MaxToolsPerRequest": 8,
+              "MaxToolRounds": 5
+            }
+            ```
+
+            Each request is offered only the most relevant tools (embedding similarity, falling back to keywords).
+            Invalid tool calls get corrective error messages; after `MaxInvalidToolCalls` tools are withheld, and
+            after `MaxToolRounds` a final answer is forced.
+            """,
+            InstructionCategory.Configuration, 2),
+        new("Tool and agent API",
+            """
+            - `GET /v1/tools`: OpenAI function definitions (`?refresh=true` bypasses the cache). Scope `tools.invoke`.
+            - `POST /v1/tools/{name}/invoke` with `{"arguments": {...}}`. Scope `tools.invoke`.
+            - `POST /v1/chat/completions`: OpenAI-compatible. Without `tools` in the request the gateway runs the tool loop;
+              with client `tools` (or `tool_choice: "none"`) the request is forwarded unchanged. Supports `stream: true`.
+              Add `"tool_trace": true` to include executed calls in the response. Scope `chat`.
+            - `GET /v1/models`: models served by the agent. Scope `chat`.
             """,
             InstructionCategory.Api, 1)
     ];
