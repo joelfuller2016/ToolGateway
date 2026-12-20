@@ -1,5 +1,6 @@
 """Verify authenticated agent JSON/SSE responses and executed tool traces; print no credentials."""
 import argparse
+import http.client
 import json
 import os
 from pathlib import Path
@@ -150,7 +151,8 @@ def main():
         if not token or not 1 <= args.timeout <= 1800:
             raise ValueError("Empty credential or invalid timeout")
         report = verify(args.base_url, token, args.model, args.timeout, args.generate, args.expected_tool)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException) as error:
+        # HTTPException covers IncompleteRead, which a chunked response cut off mid-chunk raises.
         report = {"passed": False, "error": type(error).__name__}
     if args.report:
         with args.report.open("x", encoding="utf-8") as output:

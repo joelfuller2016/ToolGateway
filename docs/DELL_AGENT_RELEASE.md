@@ -60,7 +60,9 @@ tokens, malformed/truncated SSE, and results that only describe a tool without
 executing it. SSE must arrive as complete `data:` events separated by blank lines and
 end with exactly one `[DONE]`; keep-alive comments are allowed. Redirects are disabled.
 Optional `--report <new-file>` writes token-free status, timing and tool names; it does
-not log prompts, outputs or tool arguments. Default socket timeout is 960 seconds;
+not log prompts, outputs or tool arguments. A connection or HTTP protocol failure, such
+as a chunked response cut off mid-chunk, still prints and writes a failure report that
+names only the error type. Default socket timeout is 960 seconds;
 the agent has a 900-second total deadline and 600 seconds per completion.
 
 ## Public activation and rollback gate

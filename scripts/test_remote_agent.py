@@ -1,6 +1,7 @@
 import contextlib
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ import threading
 import unittest
 from unittest import mock
 from stage_dell_agent import candidate_config, publish_release, runtime_environment
-from verify_remote_agent import extract_stream, validate_base, verify
+from verify_remote_agent import extract_stream, main, validate_base, verify
 
 
 @contextlib.contextmanager
@@ -28,6 +29,10 @@ def fake_agent(state):
             if post:
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 state["requests"].append(request)
+                if request["stream"] and state.get("truncate"):
+                    # Announce a 256-byte chunk, send part of it, and let the server close the connection.
+                    self.send_response(200); self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
+                    self.wfile.write(b"100\r\ndata: "); return
                 model, finish = state.get("model", request["model"]), state.get("finish", "stop")
                 trace = state.get("trace") or {"inference_calls": 2, "calls": [{"name": "gateway__gateway_status", "is_error": False}] if state["tool"] else []}
                 if request["stream"]:
@@ -170,6 +175,18 @@ class CandidateTests(unittest.TestCase):
         self.assertTrue(report["passed"])
         self.assertEqual([["gateway__gateway_status"]] * 2,
                          [check["executed_tools"] for check in report["checks"] if check["check"].startswith("agent_")])
+
+    def test_cli_reports_an_interrupted_chunked_response(self):
+        with tempfile.TemporaryDirectory() as folder, fake_agent({"tool": True, "requests": [], "truncate": True}) as base:
+            path = Path(folder) / "report.json"
+            argv = ["verify_remote_agent.py", "--base-url", base, "--token-env", "TG_FIXTURE_TOKEN", "--timeout", "10",
+                    "--generate", "--report", str(path)]
+            with (mock.patch("sys.argv", argv), mock.patch.dict(os.environ, {"TG_FIXTURE_TOKEN": "tgk_fixture"}),
+                  contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as exited):
+                main()
+            self.assertEqual(1, exited.exception.code)
+            self.assertEqual({"passed": False, "error": "IncompleteRead"}, json.loads(path.read_text(encoding="utf-8")))
+            self.assertEqual({"passed": False, "error": "IncompleteRead"}, json.loads(output.getvalue()))
 
 
 if __name__ == "__main__":
