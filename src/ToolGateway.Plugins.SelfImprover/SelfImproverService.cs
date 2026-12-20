@@ -1196,12 +1196,18 @@ public sealed partial class SelfImproverService : IDisposable
         => text is null ? 0 : (int)Math.Ceiling(text.Length / 4.0);
 
     /// <summary>
-    /// Truncates text to maxLength characters with an ellipsis suffix.
+    /// Shortens text to at most maxLength characters, ending in an ellipsis when it was cut.
+    /// The ellipsis counts toward the limit, and a surrogate pair is never split.
     /// </summary>
     private static string? Truncate(string? text, int maxLength)
     {
-        if (text is null) return null;
-        return text.Length <= maxLength ? text : text[..maxLength] + "...";
+        const string ellipsis = "...";
+        if (text is null || text.Length <= maxLength) return text;
+        if (maxLength <= ellipsis.Length) return text[..Math.Max(maxLength, 0)];
+
+        var keep = maxLength - ellipsis.Length;
+        if (char.IsHighSurrogate(text[keep - 1])) keep--;
+        return text[..keep] + ellipsis;
     }
 
     /// <summary>Disposes the HTTP client used for ZeroRouter communication.</summary>

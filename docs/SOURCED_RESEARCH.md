@@ -18,7 +18,8 @@ For source-backed work, send `mode: "sourced"` and explicit HTTP(S) source URLs:
 `McpResearchSourceRetriever` invokes `ResearchFetchTool` (default `fetch__fetch`)
 through the same ToolRegistry used by the agent. The fetch source must be ready
 and configured with its network policy. The default budget is four sources and
-6000 characters per source, with hard ceilings of eight and 12000. Search should
+6000 characters per source, with hard ceilings of eight and 12000; a shortened
+excerpt ends in `...` within that limit. Search should
 first discover candidate URLs through the shared search tool; this endpoint
 retrieves the selected documents rather than treating search snippets as evidence.
 
