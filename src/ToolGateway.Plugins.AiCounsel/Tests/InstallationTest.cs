@@ -15,7 +15,7 @@ public sealed class InstallationTest : IPluginTest<AiCounselPlugin>
 
     public string TestName => "installation-check";
     public string Description => "Verifies ai-counsel Python server files exist";
-    public TestCategory Category => TestCategory.Unit;
+    public TestCategory Category => TestCategory.Smoke;
     public string PluginName => "ai-counsel";
 
     public Task<TestResult> RunAsync(CancellationToken ct)

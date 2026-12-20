@@ -21,7 +21,7 @@ public sealed class EdgeCaseTest : IPluginTest<ResumeMatcherPlugin>
 
     public string TestName => "edge-cases";
     public string Description => "Tests empty resume, very short JD, and 'N/A' resume to verify graceful handling without crashes";
-    public TestCategory Category => TestCategory.Unit;
+    public TestCategory Category => TestCategory.Integration;
     public string PluginName => "resume-matcher-ai";
 
     public async Task<TestResult> RunAsync(CancellationToken ct)

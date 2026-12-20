@@ -17,7 +17,7 @@ public sealed class PythonImportTest : IPluginTest<AiCounselPlugin>
 
     public string TestName => "python-import";
     public string Description => "Verifies the Python server module imports without errors";
-    public TestCategory Category => TestCategory.Unit;
+    public TestCategory Category => TestCategory.Smoke;
     public string PluginName => "ai-counsel";
 
     public async Task<TestResult> RunAsync(CancellationToken ct)
