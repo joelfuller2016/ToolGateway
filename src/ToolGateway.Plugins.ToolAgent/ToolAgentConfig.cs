@@ -7,12 +7,13 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
+using ToolGateway.Plugins.ToolAgent.Agent;
 
 namespace ToolGateway.Plugins.ToolAgent;
 
 /// <summary>
 /// Configuration for the Tool Agent plugin (<c>Plugins:ToolAgent</c>): the MCP servers whose tools
-/// the gateway exposes, and limits applied to every tool call.
+/// the gateway exposes, limits applied to every tool call, and the chat-completions agent.
 /// </summary>
 public sealed class ToolAgentConfig : IPluginConfig
 {
@@ -49,12 +50,22 @@ public sealed class ToolAgentConfig : IPluginConfig
     /// </summary>
     public int HealthCheckTimeoutSeconds { get; set; } = 3;
 
+    /// <summary>OpenAI-compatible chat-completions agent that runs tool loops server-side.</summary>
+    public AgentOptions Agent { get; set; } = new();
+
     /// <summary>
     /// Problems found when this instance was bound: a value the binder could not convert, or what
     /// <see cref="ToolAgentConfigValidator.ValidateBinding"/> finds in the raw configuration;
     /// <see cref="ToolAgentConfigValidator.Validate"/> reports them. Internal, so the binder never reads or writes it.
     /// </summary>
     internal IReadOnlyList<string> BindingErrors { get; set; } = [];
+
+    /// <summary>
+    /// Problems in the settings of an agent switched off with <c>"Enabled": false</c>. Those settings are not bound
+    /// or used, so the problems do not fail the plugin (and with it the tools API); the plugin logs them as warnings,
+    /// to be fixed before the agent is switched on. Internal, so the binder never reads or writes it.
+    /// </summary>
+    internal IReadOnlyList<string> DisabledAgentProblems { get; set; } = [];
 }
 
 /// <summary>Registers <see cref="ToolAgentConfig"/> with dependency injection.</summary>
@@ -85,14 +96,15 @@ public static class ToolAgentConfigRegistration
     /// Program.cs resolves the options before plugins are initialized, so letting that escape would stop the whole
     /// gateway even with this plugin disabled. The failure becomes a configuration error instead (the shape check
     /// normally names it already), and <see cref="ToolAgentConfig.Enabled"/> is read on its own so a disabled plugin
-    /// stays disabled.
+    /// stays disabled. The agent is bound apart from the rest (see <see cref="BindAgent"/>), so a bad agent value can
+    /// neither stop the binding of the MCP settings nor, while the agent is switched off, fail the plugin.
     /// </remarks>
     internal static void Bind(IConfiguration section, ToolAgentConfig config)
     {
         var errors = new List<string>(ToolAgentConfigValidator.ValidateShape(section));
         try
         {
-            section.Bind(config);
+            WithoutAgent(section).Bind(config);
         }
         catch (InvalidOperationException ex)
         {
@@ -101,9 +113,48 @@ public static class ToolAgentConfigRegistration
             config.Enabled = !bool.TryParse(section[nameof(ToolAgentConfig.Enabled)], out var enabled) || enabled;
         }
 
+        BindAgent(section.GetSection(nameof(ToolAgentConfig.Agent)), config, errors);
+
         if (errors.Count == 0)
             errors.AddRange(ToolAgentConfigValidator.ValidateBinding(section, config));
         config.BindingErrors = errors;
+    }
+
+    /// <summary>
+    /// Binds the agent's settings. An agent switched off with a valid <c>"Enabled": false</c> is not bound at all, as
+    /// its settings are never read: what is wrong with them goes to <see cref="ToolAgentConfig.DisabledAgentProblems"/>
+    /// instead of failing the plugin. An agent that is on gets the treatment of every other setting: a value the binder
+    /// cannot convert is a configuration error.
+    /// </summary>
+    private static void BindAgent(IConfigurationSection agent, ToolAgentConfig config, List<string> errors)
+    {
+        if (ToolAgentConfigValidator.IsSwitchedOff(agent))
+        {
+            config.Agent = new AgentOptions { Enabled = false };
+            config.DisabledAgentProblems = ToolAgentConfigValidator.ValidateDisabledAgentShape(agent);
+            return;
+        }
+
+        try
+        {
+            agent.Bind(config.Agent);
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (errors.Count == 0)
+                errors.Add(ex.Message);
+        }
+    }
+
+    // The section's keys and values without the Agent subtree, which the binder reads as it reads the section itself.
+    private static IConfiguration WithoutAgent(IConfiguration section)
+    {
+        const string agent = nameof(ToolAgentConfig.Agent);
+        return new ConfigurationBuilder()
+            .AddInMemoryCollection(section.AsEnumerable(makePathsRelative: true).Where(entry =>
+                !entry.Key.Equals(agent, StringComparison.OrdinalIgnoreCase) &&
+                !entry.Key.StartsWith(agent + ConfigurationPath.KeyDelimiter, StringComparison.OrdinalIgnoreCase)))
+            .Build();
     }
 }
 
@@ -221,14 +272,22 @@ public static partial class ToolAgentConfigValidator
                 errors.Add($"{label}: specify IncludeTools or ExcludeTools, not both");
         }
 
+        // Configuration binding can set Agent to null ("Agent": null); endpoints require it, so fail validation.
+        // A disabled agent's settings are never used, so, like a disabled server's, they cannot fail the plugin and
+        // with it the tools API.
+        if (config.Agent is null)
+            errors.Add("Agent is required");
+        else if (config.Agent.Enabled)
+            errors.AddRange(AgentOptionsValidator.Validate(config.Agent));
         return errors;
     }
 
     /// <summary>
-    /// Checks the raw <c>Plugins:ToolAgent</c> section against the shape of <see cref="ToolAgentConfig"/> and
-    /// <see cref="McpServerConfig"/>, so nothing the configuration binder would drop, empty, misread, or ignore goes
-    /// unreported. Every key must name a setting. A single-valued setting must be a single value that converts to its
-    /// type (an enum takes one of its names). A list must be a true array, with keys 0, 1, 2, ... and valid elements. A
+    /// Checks the raw <c>Plugins:ToolAgent</c> section against the shape of <see cref="ToolAgentConfig"/>,
+    /// <see cref="McpServerConfig"/>, <see cref="AgentOptions"/> and <see cref="AgentModelConfig"/>, so nothing the
+    /// configuration binder would drop, empty, misread, or ignore goes unreported. Every key must name a setting. A
+    /// single-valued setting must be a single value that converts to its type (an enum takes one of its names, a
+    /// <see cref="TimeSpan"/> a value such as <c>00:00:10</c>). A list must be a true array, with keys 0, 1, 2, ... and valid elements. A
     /// map must be an object of valid values, and an object, such as a server entry, is checked the same way. An
     /// object switched off with a valid <c>"Enabled": false</c> is ignored apart from that flag, as
     /// <see cref="Validate"/> ignores disabled servers. Values of string settings are never echoed, since some are
@@ -252,8 +311,8 @@ public static partial class ToolAgentConfigValidator
 
     /// <summary>
     /// Returns problems that binding <paramref name="section"/> into <paramref name="bound"/> caused without an error,
-    /// once <see cref="ValidateShape"/> has passed: every enabled server entry, and every entry of its lists, must have
-    /// been bound.
+    /// once <see cref="ValidateShape"/> has passed: every enabled server entry, every entry of its lists, and every
+    /// entry of an enabled agent's lists (its models and always-included tools) must have been bound.
     /// </summary>
     public static IReadOnlyList<string> ValidateBinding(IConfiguration section, ToolAgentConfig bound)
     {
@@ -297,6 +356,37 @@ public static partial class ToolAgentConfigValidator
             }
         }
 
+        // The binder drops a list entry it cannot read, for example a model whose MaxToolRounds is "two". A missing
+        // model leaves its id unserved, or with AllowUnlistedModels forwards the id upstream as if it were a model name.
+        // A switched-off agent is not bound, so there is nothing to compare.
+        var agent = section.GetSection(nameof(ToolAgentConfig.Agent));
+        if (!IsSwitchedOff(agent) && bound.Agent is { } agentOptions)
+        {
+            foreach (var (list, boundEntries) in new[]
+                     {
+                         (nameof(AgentOptions.Models), agentOptions.Models?.Count ?? 0),
+                         (nameof(AgentOptions.AlwaysIncludeTools), agentOptions.AlwaysIncludeTools?.Count ?? 0)
+                     })
+            {
+                var configured = agent.GetSection(list).GetChildren().Count();
+                if (configured != boundEntries)
+                    errors.Add($"Agent.{list}: {configured} entries are configured but {boundEntries} could be read; check each entry's values");
+            }
+        }
+
+        return errors;
+    }
+
+    /// <summary>
+    /// Checks the settings of an agent switched off with <c>"Enabled": false</c>, which <see cref="ValidateShape"/>
+    /// skips, the way they would be checked with the agent on. The binder never reads them, so what this finds is
+    /// reported without failing the plugin (see <see cref="ToolAgentConfig.DisabledAgentProblems"/>).
+    /// </summary>
+    internal static IReadOnlyList<string> ValidateDisabledAgentShape(IConfigurationSection agent)
+    {
+        ArgumentNullException.ThrowIfNull(agent);
+        var errors = new List<string>();
+        CheckSettings(agent, typeof(AgentOptions), nameof(ToolAgentConfig.Agent), errors);
         return errors;
     }
 
@@ -306,16 +396,23 @@ public static partial class ToolAgentConfigValidator
     // case-insensitively as the binder matches keys.
     private static readonly ConcurrentDictionary<Type, Dictionary<string, PropertyInfo>> Settings = new();
 
+    private static Dictionary<string, PropertyInfo> SettingsOf(Type type) => Settings.GetOrAdd(type, static t => t
+        .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+        .Where(p => p.GetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0)
+        .ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase));
+
     private static void CheckObject(IConfiguration node, Type type, string? path, List<string> errors)
     {
-        var settings = Settings.GetOrAdd(type, static t => t
-            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(p => p.GetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0)
-            .ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase));
-
-        if (settings.TryGetValue(EnabledKey, out var enabled) && enabled.PropertyType == typeof(bool) && IsSwitchedOff(node))
+        if (SettingsOf(type).TryGetValue(EnabledKey, out var enabled) && enabled.PropertyType == typeof(bool) && IsSwitchedOff(node))
             return;
 
+        CheckSettings(node, type, path, errors);
+    }
+
+    // Every key of node must name a setting of type, with a value of that setting's shape.
+    private static void CheckSettings(IConfiguration node, Type type, string? path, List<string> errors)
+    {
+        var settings = SettingsOf(type);
         foreach (var child in node.GetChildren())
         {
             var childPath = path is null ? child.Key : $"{path}.{child.Key}";
@@ -347,7 +444,8 @@ public static partial class ToolAgentConfigValidator
 
             foreach (var item in items)
             {
-                var name = IsSingleValuedType(elementType) ? null : item[nameof(McpServerConfig.Name)];
+                // Entries are labelled by what identifies them: a server's Name, a model's Id.
+                var name = IsSingleValuedType(elementType) ? null : item[nameof(McpServerConfig.Name)] ?? item[nameof(AgentModelConfig.Id)];
                 CheckValue(item, elementType, string.IsNullOrWhiteSpace(name) ? $"{path}[{item.Key}]" : $"{path}['{name}']", errors);
             }
 
@@ -392,9 +490,13 @@ public static partial class ToolAgentConfigValidator
             }
             else if (!ConvertsFrom(type, value))
             {
-                errors.Add(type == typeof(bool) ? $"{path}: '{value}' must be true or false"
-                    : type == typeof(int) ? $"{path}: '{value}' must be a whole number"
-                    : $"{path}: '{value}' is not a valid {type.Name}");
+                // An optional setting (int?, double?) converts as its underlying type and is named after it.
+                var target = Nullable.GetUnderlyingType(type) ?? type;
+                errors.Add(target == typeof(bool) ? $"{path}: '{value}' must be true or false"
+                    : target == typeof(int) ? $"{path}: '{value}' must be a whole number"
+                    : target == typeof(double) ? $"{path}: '{value}' must be a number"
+                    : target == typeof(TimeSpan) ? $"{path}: '{value}' must be a time span such as 00:00:10"
+                    : $"{path}: '{value}' is not a valid {target.Name}");
             }
 
             return;
@@ -410,7 +512,7 @@ public static partial class ToolAgentConfigValidator
     }
 
     // True when the section holds a valid "Enabled": false.
-    private static bool IsSwitchedOff(IConfiguration node)
+    internal static bool IsSwitchedOff(IConfiguration node)
     {
         var enabled = node.GetSection(EnabledKey);
         return !enabled.GetChildren().Any() && bool.TryParse(enabled.Value, out var on) && !on;
@@ -429,8 +531,9 @@ public static partial class ToolAgentConfigValidator
         return indexes.Count == 0 || (indexes.Min() == 0 && indexes.Max() == indexes.Count - 1);
     }
 
+    // TimeSpan is a struct the binder converts from one string (Agent.StreamKeepAliveInterval), not an object.
     private static bool IsSingleValuedType(Type type) =>
-        type == typeof(string) || type.IsPrimitive || type.IsEnum || type == typeof(decimal) ||
+        type == typeof(string) || type.IsPrimitive || type.IsEnum || type == typeof(decimal) || type == typeof(TimeSpan) ||
         Nullable.GetUnderlyingType(type) is not null;
 
     private static Type? ListElementType(Type type) =>

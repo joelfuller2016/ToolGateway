@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
@@ -76,26 +77,41 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
             [Key(2, "Name")] = "draft", // switched off, so only its Enabled flag is checked
             [Key(2, "Enabled")] = "false",
             [Key(2, "Transport")] = "StreamableHttp",
-            [Key(2, "Unknown:0")] = "anything"
+            [Key(2, "Unknown:0")] = "anything",
+            [$"{Section}:Agent:InferenceBaseUrl"] = "http://localhost:5256/v1",
+            [$"{Section}:Agent:Models:0:Id"] = "local-agent",
+            [$"{Section}:Agent:Models:0:InferenceModel"] = "ollama/gpt-oss:20b",
+            [$"{Section}:Agent:Models:0:MaxToolRounds"] = "3",
+            [$"{Section}:Agent:DefaultModelId"] = "local-agent",
+            [$"{Section}:Agent:AlwaysIncludeTools:0"] = "time__get_current_time",
+            [$"{Section}:Agent:StreamKeepAliveInterval"] = "00:00:10",
+            [$"{Section}:Agent:ToolRoundTemperature"] = "0.5"
         });
         var validErrors = ToolAgentConfigValidator.Validate(valid);
         Check(validErrors.Count == 0, $"Valid in-memory settings reported errors: [{string.Join("; ", validErrors)}]");
         Check(valid.McpServers.Count >= 2 && valid.McpServers[0].IncludeTools.SequenceEqual(["get_current_time"]) &&
               valid.McpServers[1].Transport == McpTransportKind.Http && valid.McpServers[1].Headers["Authorization"] == "Bearer token",
             "Valid in-memory settings did not bind as configured");
+        Check(valid.Agent is { StreamKeepAliveInterval.TotalSeconds: 10, ToolRoundTemperature: 0.5, DefaultModelId: "local-agent" } &&
+              valid.Agent.Models is [{ Id: "local-agent", MaxToolRounds: 3 }] && valid.Agent.AlwaysIncludeTools.SequenceEqual(["time__get_current_time"]),
+            "Valid agent settings did not bind as configured");
 
         var validJson = BindJson("""
             {"Plugins":{"ToolAgent":{"enabled":true,"ToolCallTimeoutSeconds":30,"McpServers":[
               {"name":"time","command":"mcp-server-time","arguments":[],"includeTools":["get_current_time"]},
               {"Name":"remote","Transport":"Http","Url":"https://mcp.example.com/mcp","Headers":{"Authorization":"Bearer token"}},
               {"Name":"draft","Enabled":false,"Transport":"StreamableHttp","Unknown":1}
-            ]}}}
+            ],"Agent":{"Models":[{"Id":"local-agent","InferenceModel":"ollama/gpt-oss:20b","MaxToolRounds":3}],
+              "DefaultModelId":"local-agent","StreamKeepAliveInterval":"00:00:10","ToolRoundTemperature":0.5}}}}
             """);
         var validJsonErrors = ToolAgentConfigValidator.Validate(validJson);
         Check(validJsonErrors.Count == 0, $"Valid JSON settings reported errors: [{string.Join("; ", validJsonErrors)}]");
         Check(validJson.ToolCallTimeoutSeconds == 30 && validJson.McpServers.Count == 2 &&
               validJson.McpServers[0].IncludeTools.SequenceEqual(["get_current_time"]) && validJson.McpServers[0].Arguments.Count == 0,
             "Valid JSON settings did not bind as configured");
+        Check(validJson.Agent is { StreamKeepAliveInterval.TotalSeconds: 10, ToolRoundTemperature: 0.5 } &&
+              validJson.Agent.Models is [{ Id: "local-agent", MaxToolRounds: 3 }],
+            "Valid JSON agent settings did not bind as configured");
         var validPlugin = new ToolAgentPlugin(NullLogger<ToolAgentPlugin>.Instance);
         await validPlugin.InitializeAsync(validJson, ct);
         Check(validPlugin.Status == PluginStatus.Ready, $"Valid settings left the plugin {validPlugin.Status}");
@@ -119,6 +135,38 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
                 "The disabled plugin's malformed HealthCheckTimeoutSeconds was not recorded");
         }
 
+        // --- A disabled agent with a value the binder cannot convert ------------------------------------------
+        // Its settings are never read, so the host starts, the plugin and the tools API keep working, and the
+        // problem is logged as a warning.
+        ToolAgentConfig? disabledAgent = null;
+        try
+        {
+            disabledAgent = BindJson("""
+                {"Plugins":{"ToolAgent":{"McpServers":[{"Name":"time","Command":"mcp-server-time"}],
+                  "Agent":{"Enabled":false,"StreamKeepAliveInterval":"10s"}}}}
+                """);
+        }
+        catch (Exception ex)
+        {
+            errors.Add($"Resolving the options threw {ex.GetType().Name} for a disabled agent's malformed value: {ex.Message}");
+        }
+
+        if (disabledAgent is not null)
+        {
+            var disabledAgentErrors = ToolAgentConfigValidator.Validate(disabledAgent);
+            Check(disabledAgentErrors.Count == 0, $"A disabled agent's malformed value failed the configuration: [{string.Join("; ", disabledAgentErrors)}]");
+            Check(!disabledAgent.Agent.Enabled && disabledAgent.McpServers is [{ Name: "time" }],
+                "With a disabled agent's malformed value, the agent was on or the MCP servers did not bind");
+            var logger = new ListLogger<ToolAgentPlugin>();
+            var agentOffPlugin = new ToolAgentPlugin(logger);
+            await agentOffPlugin.InitializeAsync(disabledAgent, ct);
+            Check(agentOffPlugin.Status == PluginStatus.Ready,
+                $"A disabled agent's malformed value left the plugin {agentOffPlugin.Status}, so the tools API would answer 503");
+            Check(logger.Entries.Any(e => e.Level == LogLevel.Warning &&
+                                          e.Message.Contains("Agent.StreamKeepAliveInterval: '10s' must be a time span", StringComparison.Ordinal)),
+                $"The disabled agent's malformed value was not reported as a warning: [{string.Join(" | ", logger.Entries.Select(e => $"{e.Level}: {e.Message}"))}]");
+        }
+
         // --- Backstop: entries that did not survive binding are caught by the counts --------------------------
         var raw = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -138,6 +186,32 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
         };
         Check(Has(ToolAgentConfigValidator.ValidateBinding(raw, lostFilter), "McpServers['a']: IncludeTools has 2 entries configured but 1 could be read"),
             "An include filter entry missing after binding was not reported");
+
+        var rawAgent = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [$"{Section}:Agent:Models:0:Id"] = "small",
+            [$"{Section}:Agent:Models:0:InferenceModel"] = "a",
+            [$"{Section}:Agent:Models:1:Id"] = "large",
+            [$"{Section}:Agent:Models:1:InferenceModel"] = "b",
+            [$"{Section}:Agent:AlwaysIncludeTools:0"] = "time__get_current_time"
+        }).Build().GetSection(Section);
+        var lostModel = new ToolAgentConfig
+        {
+            Agent = new() { Models = [new() { Id = "small", InferenceModel = "a" }], AlwaysIncludeTools = ["time__get_current_time"] }
+        };
+        Check(Has(ToolAgentConfigValidator.ValidateBinding(rawAgent, lostModel), "Agent.Models: 2 entries are configured but 1 could be read"),
+            "A model entry missing after binding was not reported");
+        var lostTool = new ToolAgentConfig { Agent = new() { Models = [new() { Id = "small", InferenceModel = "a" }, new() { Id = "large", InferenceModel = "b" }] } };
+        Check(Has(ToolAgentConfigValidator.ValidateBinding(rawAgent, lostTool), "Agent.AlwaysIncludeTools: 1 entries are configured but 0 could be read"),
+            "An always-included tool missing after binding was not reported");
+        var switchedOff = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [$"{Section}:Agent:Enabled"] = "false",
+            [$"{Section}:Agent:Models:0:Id"] = "small",
+            [$"{Section}:Agent:Models:1:Id"] = "large"
+        }).Build().GetSection(Section);
+        Check(ToolAgentConfigValidator.ValidateBinding(switchedOff, new ToolAgentConfig { Agent = new() { Enabled = false } }).Count == 0,
+            "A switched-off agent, which is not bound, was compared with its configured models");
 
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
@@ -188,6 +262,22 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
         yield return ("Headers as a list", Http(("Headers:0", "Authorization: Bearer " + SecretValue)), "McpServers['remote'].Headers: must be an object of names and values, not a list");
         yield return ("Headers value as an object", Http(("Headers:Authorization:Scheme", "Bearer")), "McpServers['remote'].Headers.Authorization: must be a single value");
         yield return ("unknown server setting", Stdio(("IncludeTool:0", "get_current_time")), "McpServers['time'].IncludeTool: unknown setting");
+
+        // The agent's settings are part of the section's shape while the agent is enabled (the default).
+        yield return ("agent keep-alive not a time span", Plugin(("Agent:StreamKeepAliveInterval", "10s")), "Agent.StreamKeepAliveInterval: '10s' must be a time span such as 00:00:10");
+        yield return ("agent temperature not a number", Plugin(("Agent:ToolRoundTemperature", "warm")), "Agent.ToolRoundTemperature: 'warm' must be a number");
+        // These convert, so the shape check passes them; the agent validator must not.
+        yield return ("agent temperature NaN", Plugin(("Agent:ToolRoundTemperature", "NaN")), "must be a finite number between 0 and 2");
+        yield return ("agent temperature infinite", Plugin(("Agent:ToolRoundTemperature", "Infinity")), "must be a finite number between 0 and 2");
+        yield return ("unknown agent setting", Plugin(("Agent:MaxTools", "4")), "Agent.MaxTools: unknown setting");
+        yield return ("agent Models as a single value", Plugin(("Agent:Models", "local-agent")), "Agent.Models: must be a list, not a single value");
+        yield return ("unknown model setting", Plugin(("Agent:Models:0:Id", "m"), ("Agent:Models:0:InferenceModel", "x"), ("Agent:Models:0:Rounds", "2")),
+            "Agent.Models['m'].Rounds: unknown setting");
+        // The binder would drop this model entry without an error.
+        yield return ("model MaxToolRounds not a number",
+            Plugin(("Agent:Models:0:Id", "m"), ("Agent:Models:0:InferenceModel", "x"), ("Agent:Models:0:MaxToolRounds", "two")),
+            "Agent.Models['m'].MaxToolRounds: 'two' must be a whole number");
+        yield return ("model entry as a single value", Plugin(("Agent:Models:0", "local-agent")), "Agent.Models[0]: must be an object, not a single value");
     }
 
     // The same misreadings as JSON produces them, as in appsettings.json.
@@ -216,5 +306,18 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
     {
         using var services = new ServiceCollection().AddToolAgentConfig(configuration.GetSection(Section)).BuildServiceProvider();
         return services.GetRequiredService<IOptions<ToolAgentConfig>>().Value;
+    }
+
+    /// <summary>Logger that keeps what was logged, so the test can check what the plugin reports.</summary>
+    private sealed class ListLogger<T> : ILogger<T>
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception)));
     }
 }

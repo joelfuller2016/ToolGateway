@@ -227,6 +227,14 @@ builder.Services.AddSingleton<ToolRegistry>();
 // single IncludeTools value as an empty list; the plugin reports those as configuration errors.
 builder.Services.AddToolAgentConfig(builder.Configuration.GetSection("Plugins:ToolAgent"));
 
+// Tool Agent chat-completions agent (inference, embeddings-based tool selection, tool loop)
+builder.Services.AddHttpClient(ToolGateway.Plugins.ToolAgent.Agent.OpenAiChatInference.HttpClientName);
+builder.Services.AddHttpClient(ToolGateway.Plugins.ToolAgent.Agent.OllamaEmbeddingClient.HttpClientName);
+builder.Services.AddSingleton<ToolGateway.Plugins.ToolAgent.Agent.IChatInference, ToolGateway.Plugins.ToolAgent.Agent.OpenAiChatInference>();
+builder.Services.AddSingleton<ToolGateway.Plugins.ToolAgent.Agent.IEmbeddingClient, ToolGateway.Plugins.ToolAgent.Agent.OllamaEmbeddingClient>();
+builder.Services.AddSingleton<ToolGateway.Plugins.ToolAgent.Agent.ToolSelector>();
+builder.Services.AddSingleton<ToolGateway.Plugins.ToolAgent.Agent.AgentLoop>();
+
 // ---------------------------------------------------------------------------
 // Health checks
 // ---------------------------------------------------------------------------
