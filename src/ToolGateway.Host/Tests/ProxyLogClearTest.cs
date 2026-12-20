@@ -10,13 +10,13 @@ namespace ToolGateway.Host.Tests;
 /// </summary>
 public sealed class ProxyLogClearTest : IPluginTest<ProxyGatewayMarker>
 {
-    private readonly IConfiguration _configuration;
     private readonly ProxyLogService _logService;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public ProxyLogClearTest(IConfiguration configuration, ProxyLogService logService)
+    public ProxyLogClearTest(ProxyLogService logService, IHttpClientFactory httpClientFactory)
     {
-        _configuration = configuration;
         _logService = logService;
+        _httpClientFactory = httpClientFactory;
     }
 
     public string TestName => "proxy-log-clear";
@@ -27,9 +27,9 @@ public sealed class ProxyLogClearTest : IPluginTest<ProxyGatewayMarker>
     public async Task<TestResult> RunAsync(CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
-        var baseUrl = GetBaseUrl();
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(5);
 
         try
         {
@@ -52,7 +52,7 @@ public sealed class ProxyLogClearTest : IPluginTest<ProxyGatewayMarker>
             }
 
             // Clear via API
-            var response = await client.DeleteAsync($"{baseUrl}/api/proxy/logs", ct);
+            var response = await client.DeleteAsync("/api/proxy/logs", ct);
             if (!response.IsSuccessStatusCode)
             {
                 sw.Stop();
@@ -79,11 +79,5 @@ public sealed class ProxyLogClearTest : IPluginTest<ProxyGatewayMarker>
             return new TestResult(false, TestName, PluginName, Category,
                 $"Log clear test failed: {ex.Message}", sw.Elapsed, ex.Message);
         }
-    }
-
-    private string GetBaseUrl()
-    {
-        var urls = _configuration["urls"] ?? "http://localhost:5234";
-        return urls.Split(';').First().Trim();
     }
 }

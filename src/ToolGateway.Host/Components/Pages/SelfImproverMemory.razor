@@ -2,7 +2,6 @@
 @rendermode InteractiveServer
 @using ToolGateway.Host.Services
 @inject IHttpClientFactory HttpClientFactory
-@inject NavigationManager Nav
 
 <PageTitle>ToolGateway - Self-Improver Memory</PageTitle>
 <SelfImproverNav />
@@ -184,8 +183,7 @@ else
 
         try
         {
-            var baseUri = Nav.BaseUri.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(30);
 
             var queryParams = new List<string> { "limit=100" };
@@ -194,7 +192,7 @@ else
             if (!string.IsNullOrWhiteSpace(_filterKey))
                 queryParams.Add($"key={Uri.EscapeDataString(_filterKey)}");
 
-            var url = $"{baseUri}/api/self-improver/memory?{string.Join("&", queryParams)}";
+            var url = $"/api/self-improver/memory?{string.Join("&", queryParams)}";
             var response = await client.GetAsync(url);
 
             if (response.IsSuccessStatusCode)
@@ -254,11 +252,10 @@ else
 
         try
         {
-            var baseUri = Nav.BaseUri.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(15);
 
-            var response = await client.DeleteAsync($"{baseUri}/api/self-improver/memory/{id}");
+            var response = await client.DeleteAsync($"/api/self-improver/memory/{id}");
 
             if (response.IsSuccessStatusCode)
             {

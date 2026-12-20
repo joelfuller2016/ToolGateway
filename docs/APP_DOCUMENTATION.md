@@ -529,8 +529,19 @@ graph LR
 ## 10. Authentication
 
 ToolGateway authenticates every endpoint. Configuration lives in the `Auth` section of
-`appsettings.json` and is validated at startup — an invalid section (malformed hash, unknown
-scope, duplicate key name, JWT authority without audience) stops the host instead of running open.
+`appsettings.json` and is validated at startup; an invalid section stops the host instead of
+running open. That covers malformed hashes, unknown scopes, duplicate key names or key hashes, a
+JWT authority without an audience, and any setting with the wrong shape:
+
+- an explicit null where true or false belongs (`"Enabled": null` would otherwise turn
+  authentication off);
+- a list or an object where a single value belongs (`"Enabled": [false]`);
+- a value that cannot be converted (an invalid `ExpiresAt`);
+- an object or a list given as one string, such as a JSON value in a single `Auth__Jwt` or
+  `Auth__ApiKeys` environment variable (set each property separately instead, for example
+  `Auth__Jwt__Authority`).
+
+A null for an optional setting (`Jwt:Authority`, `ExpiresAt`) or an empty key list means "not set".
 
 ### Credentials
 
@@ -538,6 +549,7 @@ scope, duplicate key name, JWT authority without audience) stops the host instea
 |------------|----------------|-------------------|
 | Gateway API key (`tgk_…`) | `X-API-Key: tgk_…` or `Authorization: Bearer tgk_…` | SHA-256 hashes in `Auth:ApiKeys` (constant-time compare) |
 | OAuth 2.0 / OIDC access token (JWT) | `Authorization: Bearer <jwt>` | `Auth:Jwt:Authority` discovery + `Auth:Jwt:Audience` |
+| Account worker key (account mode only) | `Authorization: Bearer <worker key>` | The worker's `TOOLGATEWAY_ACCOUNT_KEY` (SHA-256, constant-time compare) |
 
 Scopes: `gateway.admin` (satisfies every scope), `tools.invoke`, `chat`. JWT scopes are read
 from `scope` (space-delimited) or `scp` claims.
@@ -547,12 +559,20 @@ from `scope` (space-delimited) or `scp` claims.
 | Surface | Requirement |
 |---------|-------------|
 | `/health/live` | Anonymous |
+| `/mcp` (mapped only when `Mcp:ApiKey` is set) | The `Mcp:ApiKey` bearer, checked first; exempt from the rule below |
 | Everything else (`/api/*`, plugin routes, `/proxy/*`, `/health`, `/openapi`, dashboard) | `gateway.admin`, **or** a direct local caller |
+
+The `Mcp:ApiKey` bearer is not a gateway credential and opens no other route. `/mcp` needs none:
+its own key is checked before gateway authentication runs, and gateway authorization exempts the
+endpoint, so an MCP client sends only that bearer. In account mode `Mcp:ApiKey` is the worker key.
 
 A *direct local caller* must satisfy all of: loopback remote address, a loopback `Host` header
 (`localhost`, `127.0.0.1`, `[::1]`), no forwarding headers (`X-Forwarded-For`, `Forwarded`,
-`X-Real-IP`, …), and no credentials on the request. A request that presents an invalid key is
-rejected even from localhost.
+`X-Real-IP`, …), and no gateway credential on the request: no `X-API-Key`, no
+`Authorization: Bearer tgk_…`, and, when `Auth:Jwt` is configured, no bearer token at all. An
+`Authorization` header meant for a proxied backend (Basic, or a bearer token while JWT is off) does
+not count, so local tools can send a backend's own credential through `/proxy`. A request that
+presents an invalid gateway credential is rejected even from localhost.
 
 `Auth:TrustLoopbackForInternal` **defaults to `false`** in code. The shipped `appsettings.json`
 turns it on for local development, and the host logs a warning at startup whenever it is on.
@@ -560,8 +580,41 @@ The `Host` header and missing forwarding headers are client-influenced, so a rev
 rewrites `Host` to `localhost` and strips forwarding headers could make remote traffic look
 local. Set it to `false` on any exposed deployment.
 
+Dashboard pages and the built-in self-tests call the gateway's own API from the server through one
+named HTTP client, `ToolGateway.Self` (`GatewayHttpClients.Self` in `ToolGateway.Contracts`). That
+client's requests to the gateway's own loopback address and port carry a random credential that the
+gateway creates at each start (never stored, logged, or shown) and that grants `gateway.admin`; the
+gateway accepts it only from direct local connections. No other client carries it: not the default
+`HttpClient`, not other named clients, and not the proxy's forwarded requests. The self client follows
+no redirects, so the credential cannot travel on to another host. It goes in `Authorization: Bearer`,
+or in `X-API-Key` when the request already carries an `Authorization` header for a proxied backend
+(an API Tester request with the backend's own credential); a gateway credential the caller set is
+sent unchanged. The pages send paths relative to the client's base address, the gateway's own
+loopback address, so their calls work with `TrustLoopbackForInternal` off whichever address or
+hostname the browser used to open the dashboard (the gateway must listen on a loopback or wildcard
+address). Use the self client only for the gateway's calls to itself, never to fetch a URL that a
+caller or a model supplied.
+
+The self client's base address comes from the gateway's own listeners, in this order:
+
+1. an explicitly bound loopback listener, HTTP before HTTPS;
+2. an HTTP wildcard listener, reached as `127.0.0.1`;
+3. an HTTPS wildcard listener, reached as `localhost`, the name development certificates cover.
+
+None of these works for HTTPS on a wildcard address with a certificate issued only for the
+machine's name. In that case either add a plain HTTP loopback listener such as
+`http://127.0.0.1:5235`, which is then preferred, or set `Auth:SelfCallBaseAddress` to a loopback URL
+on one of the gateway's ports whose name the certificate covers, such as `https://localhost:5001`.
+Certificate validation is never turned off.
+
 Proxy logs (`GET /api/proxy/logs`) store `[REDACTED]` in place of `Authorization`,
 `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`, `Cookie`, and `Set-Cookie` header values.
+
+Proxied requests never carry the gateway credential: `/proxy/{name}/…` removes `X-API-Key`, and
+removes `Authorization` when the gateway authenticated with it (a `tgk_` key, or the OAuth token when
+`Auth:Jwt` is configured), before the backend's `DefaultHeaders` are applied. Put a backend's own
+credential in its `DefaultHeaders`; an `Authorization` header sent for the backend alongside
+`X-API-Key`, or by a direct local caller, is forwarded unchanged.
 
 > **Tunnels and reverse proxies connect from loopback.** Tailscale Funnel/Serve, Cloudflare
 > Tunnel, and nginx all reach the gateway from `127.0.0.1`, and Funnel does not guarantee
@@ -573,6 +626,17 @@ Proxy logs (`GET /api/proxy/logs`) store `[REDACTED]` in place of `Authorization
 > tailscale funnel --bg --set-path /v1 http://127.0.0.1:5234/v1
 > ```
 
+### Account workers
+
+An account worker ([account-mode.md](account-mode.md)) keeps gateway authentication on. It replaces
+every inherited setting, so it has no API keys, no OAuth settings, and `TrustLoopbackForInternal`
+off: every caller of a worker connects over loopback. Its only credential is its worker key, which
+the account portal sends as `Authorization: Bearer` and which the worker's own middleware checks
+first, together with the worker's route filter. Gateway authentication then accepts the same key,
+which need not start with `tgk_`, as the principal `account-portal` (`account:<account id>`) with
+`gateway.admin`, bounded by that route filter. Like every gateway credential, `/proxy` would never
+forward it, and account workers refuse `/proxy` in any case.
+
 ### Minting an API key
 
 ```bash
@@ -580,15 +644,33 @@ cd src/ToolGateway.Host
 dotnet run -- generate-api-key --name workstation --scopes chat,tools.invoke --expires-days 90
 ```
 
-The command prints the plaintext key once and a JSON entry for `Auth:ApiKeys`. Store the key
-in the client; store only the entry (hash) in configuration — preferably user secrets or
-environment variables rather than a committed file:
+The command prints the plaintext key once, then the `Auth:ApiKeys` entry for it: `Name`,
+`KeyHash`, `Scopes`, `Enabled` and, with `--expires-days`, `ExpiresAt`. Keep the key only in the
+client. Put every field of the entry in configuration, preferably environment variables or user
+secrets rather than a committed file; each key needs its own index (`0`, `1`, …). Environment
+variables work without any setup (PowerShell shown; use `export` in bash):
+
+```powershell
+$env:Auth__ApiKeys__0__Name = "workstation"
+$env:Auth__ApiKeys__0__KeyHash = "<KeyHash from the output>"
+$env:Auth__ApiKeys__0__Scopes__0 = "chat"
+$env:Auth__ApiKeys__0__Scopes__1 = "tools.invoke"
+$env:Auth__ApiKeys__0__ExpiresAt = "<ExpiresAt from the output>"
+```
+
+User secrets need a one-time `dotnet user-secrets init` in `src/ToolGateway.Host`, which adds a
+`UserSecretsId` to the project, and are loaded only in the Development environment. Then set the
+same keys, for example `dotnet user-secrets set "Auth:ApiKeys:0:KeyHash" "<KeyHash from the output>"`.
+
+The bundled discovery clients in `clients/` call `/api/discovery`, an internal endpoint, so their key
+needs the `gateway.admin` scope; a `chat` or `tools.invoke` key gets 403 there, even from localhost:
 
 ```bash
-dotnet user-secrets set "Auth:ApiKeys:0:Name" "workstation"
-dotnet user-secrets set "Auth:ApiKeys:0:KeyHash" "<64-hex hash>"
-dotnet user-secrets set "Auth:ApiKeys:0:Scopes:0" "chat"
+dotnet run -- generate-api-key --name discovery-client --scopes gateway.admin --expires-days 90
 ```
+
+Give that key to the client in `TOOLGATEWAY_API_KEY`, or as the `apiKey` (.NET) or `api_key`
+(Python) argument; the clients send it as `X-API-Key`.
 
 ### OAuth / OIDC
 
@@ -605,6 +687,11 @@ dotnet user-secrets set "Auth:ApiKeys:0:Scopes:0" "chat"
 Any OIDC provider that issues JWT access tokens (Entra ID, Auth0, Keycloak, Authentik, Okta)
 works. Grant the scopes above to client applications in the identity provider.
 
-`Auth:Jwt` is applied once at startup. `appsettings.json` reloads are validated, and a reload
-that adds, removes, or changes `Auth:Jwt` fails validation so authentication fails closed until
-the gateway is restarted with the new settings. API key changes still apply without a restart.
+`Auth:Enabled` and `Auth:Jwt` are applied once at startup, because the authorization policies and
+JWT bearer validation cannot be rebuilt at runtime. `appsettings.json` reloads are validated: a
+reload that changes either setting, or that is otherwise invalid (for example a malformed key hash,
+a setting with the wrong shape, or a value that cannot be converted, such as a non-boolean
+`Auth:Enabled`), is rejected. While a rejected configuration is in place, every protected request is denied with
+401/403 (including JWT-authenticated requests and hosts that started with auth disabled) until the
+gateway is restarted or the previous values are restored; `/health/live` stays available. Valid API
+key changes apply without a restart.

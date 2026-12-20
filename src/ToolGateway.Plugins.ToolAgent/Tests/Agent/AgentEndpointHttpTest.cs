@@ -107,9 +107,79 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
                 var lastChunk = JsonNode.Parse(dataLines[1]);
                 Check(S(firstChunk?["object"]) == "chat.completion.chunk" && S(firstChunk?["choices"]?[0]?["delta"]?["content"]) == "Streamed answer.",
                     "2: first chunk lacks the answer delta");
-                Check(S(lastChunk?["choices"]?[0]?["finish_reason"]) == "stop" && lastChunk?["usage"] is JsonObject,
-                    "2: final chunk lacks finish_reason or usage");
+                Check(S(lastChunk?["choices"]?[0]?["finish_reason"]) == "stop", "2: final chunk lacks finish_reason");
+                Check(dataLines.Take(2).All(l => JsonNode.Parse(l) is JsonObject chunk && !chunk.ContainsKey("usage")),
+                    $"2: a chunk carried usage although stream_options.include_usage was not set: [{string.Join(" | ", dataLines)}]");
             }
+
+            // 2b. stream_options.include_usage: the usage arrives in one more chunk with no choices, as OpenAI sends it
+            inference.Then(FakeChatInference.Text("Counted answer.", promptTokens: 12, completionTokens: 4));
+            var (status2b, body2b, _) = await PostAsync(client,
+                """{"model":"agent-small","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"Say something"}]}""", ct);
+            var usageLines = body2b.Split('\n').Where(l => l.StartsWith("data: ", StringComparison.Ordinal)).Select(l => l[6..]).ToList();
+            Check(status2b == 200 && usageLines.Count == 4 && usageLines[^1] == "[DONE]", $"2b: SSE data lines were [{string.Join(" | ", usageLines)}]");
+            if (usageLines.Count == 4)
+            {
+                var chunks = usageLines.Take(3).Select(l => JsonNode.Parse(l)!.AsObject()).ToList();
+                Check(chunks.Take(2).All(c => c.ContainsKey("usage") && c["usage"] is null) && S(chunks[1]["choices"]?[0]?["finish_reason"]) == "stop",
+                    $"2b: the answer and finish chunks must carry \"usage\": null: [{string.Join(" | ", usageLines)}]");
+                Check(chunks[2]["choices"] is JsonArray { Count: 0 } &&
+                      chunks[2]["usage"]?["prompt_tokens"]?.GetValue<long>() == 12 &&
+                      chunks[2]["usage"]?["completion_tokens"]?.GetValue<long>() == 4 &&
+                      chunks[2]["usage"]?["total_tokens"]?.GetValue<long>() == 16,
+                    $"2b: the usage chunk was {usageLines[2]}");
+            }
+
+            // 2c. A refusal (null content) stays a refusal when streamed, as it does in a JSON response
+            static JsonObject Refusal()
+            {
+                var refusal = FakeChatInference.Text("unused");
+                refusal["choices"]![0]!["message"] = new JsonObject
+                {
+                    ["role"] = "assistant",
+                    ["content"] = null,
+                    ["refusal"] = "I can't help with that."
+                };
+                return refusal;
+            }
+
+            inference.Then(Refusal()).Then(Refusal());
+            var (status2c, body2c, _) = await PostAsync(client,
+                """{"model":"agent-small","stream":true,"messages":[{"role":"user","content":"Help me with something unsafe"}]}""", ct);
+            var refusalDelta = body2c.Split('\n')
+                .Where(l => l.StartsWith("data: {", StringComparison.Ordinal))
+                .Select(l => JsonNode.Parse(l[6..])?["choices"]?[0]?["delta"])
+                .FirstOrDefault();
+            Check(status2c == 200 && S(refusalDelta?["refusal"]) == "I can't help with that." && refusalDelta?["content"] is null,
+                $"2c: the streamed answer delta was {refusalDelta?.ToJsonString() ?? "missing"}, expected the refusal with null content");
+            var (status2d, body2d, _) = await PostAsync(client,
+                """{"model":"agent-small","messages":[{"role":"user","content":"Help me with something unsafe"}]}""", ct);
+            Check(status2d == 200 && S(JsonNode.Parse(body2d)?["choices"]?[0]?["message"]?["refusal"]) == "I can't help with that.",
+                $"2c: the JSON refusal response was {body2d}");
+
+            // 2e. Token log probabilities stay with the answer when streamed, as they do in a JSON response
+            static JsonObject WithLogprobs()
+            {
+                var answer = FakeChatInference.Text("Hi.");
+                answer["choices"]![0]!["logprobs"] = JsonNode.Parse(
+                    """{"content":[{"token":"Hi.","logprob":-0.25,"bytes":[72,105,46],"top_logprobs":[]}],"refusal":null}""");
+                return answer;
+            }
+
+            inference.Then(WithLogprobs()).Then(WithLogprobs());
+            var (status2e, body2e, _) = await PostAsync(client,
+                """{"model":"agent-small","stream":true,"logprobs":true,"messages":[{"role":"user","content":"Say hi"}]}""", ct);
+            var streamedLogprobs = body2e.Split('\n')
+                .Where(l => l.StartsWith("data: {", StringComparison.Ordinal))
+                .Select(l => JsonNode.Parse(l[6..])?["choices"]?[0]?["logprobs"])
+                .FirstOrDefault(p => p is not null);
+            Check(status2e == 200 && S(streamedLogprobs?["content"]?[0]?["token"]) == "Hi." &&
+                  inference.Requests[^1]["logprobs"]?.GetValue<bool>() == true,
+                $"2e: the streamed log probabilities were {streamedLogprobs?.ToJsonString() ?? "missing"} (stream {body2e})");
+            var (status2f, body2f, _) = await PostAsync(client,
+                """{"model":"agent-small","logprobs":true,"messages":[{"role":"user","content":"Say hi"}]}""", ct);
+            Check(status2f == 200 && S(JsonNode.Parse(body2f)?["choices"]?[0]?["logprobs"]?["content"]?[0]?["token"]) == "Hi.",
+                $"2e: the JSON response lost its log probabilities: {body2f}");
 
             // 3. Passthrough stream when the client brings its own tools
             const string upstreamSse = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
@@ -129,9 +199,54 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
                 "3: passthrough request was not rewritten to the inference model with client tools intact");
             Check(upstreamRequestContent.Disposed, "3: the upstream request message was not disposed with the passthrough response");
 
+            // 3b. The legacy function_call "none" opts out of function calling: passed through, no gateway tools offered
+            var passthroughCalls = 0;
+            inference.RawResponder = _ =>
+            {
+                passthroughCalls++;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(FakeChatInference.Text("No tools used.").ToJsonString(), Encoding.UTF8, "application/json")
+                };
+            };
+            var beforeLegacy = inference.Requests.Count;
+            var (status3b, body3b, _) = await PostAsync(client,
+                """{"model":"agent-small","function_call":"none","messages":[{"role":"user","content":"Weather in Oslo?"}]}""", ct);
+            var legacyUpstream = inference.Requests.Skip(beforeLegacy).ToList();
+            Check(status3b == 200 && passthroughCalls == 1 && legacyUpstream.Count == 1 &&
+                  !legacyUpstream[0].ContainsKey("tools") && S(legacyUpstream[0]["function_call"]) == "none",
+                $"3b: function_call 'none' was not passed through without gateway tools (status {status3b}, passthrough calls {passthroughCalls}, " +
+                $"upstream requests [{string.Join(" | ", legacyUpstream.Select(r => r.ToJsonString()))}], body {body3b})");
+
+            // 3c. Client tools in the wrong shape are a 400: no inference call, and no gateway tool runs in their place
+            var beforeMalformed = (Requests: inference.Requests.Count, Calls: source.Calls.Count);
+            var (status3c, body3c, _) = await PostAsync(client,
+                """{"model":"agent-small","tools":{},"messages":[{"role":"user","content":"Weather in Oslo?"}]}""", ct);
+            Check(status3c == 400 && ErrorType(body3c) == "invalid_request_error" &&
+                  inference.Requests.Count == beforeMalformed.Requests && source.Calls.Count == beforeMalformed.Calls,
+                $"3c: 'tools': {{}} returned status {status3c}, body {body3c}, with {inference.Requests.Count - beforeMalformed.Requests} " +
+                $"inference request(s) and {source.Calls.Count - beforeMalformed.Calls} tool call(s)");
+
+            // 3d. A supplied model that is not a string is a 400; the default model stands in only for an omitted one
+            var beforeBadModel = inference.Requests.Count;
+            var (status3d, body3d, _) = await PostAsync(client, """{"model":42,"messages":[{"role":"user","content":"hi"}]}""", ct);
+            Check(status3d == 400 && ErrorType(body3d) == "invalid_request_error" && inference.Requests.Count == beforeBadModel,
+                $"3d: 'model': 42 returned status {status3d}, body {body3d}, with {inference.Requests.Count - beforeBadModel} inference request(s)");
+
             // 4. Invalid JSON
             var (status4, body4, _) = await PostAsync(client, "{not json", ct);
             Check(status4 == 400 && ErrorType(body4) == "invalid_request_error", $"4: status {status4}, body {body4}");
+
+            // 4b. Duplicate properties, at the top level or nested, are invalid JSON too
+            foreach (var duplicate in new[]
+                     {
+                         """{"model":"agent-small","messages":[{"role":"user","content":"hi"}],"messages":[{"role":"user","content":"again"}]}""",
+                         """{"model":"agent-small","messages":[{"role":"user","role":"system","content":"hi"}]}"""
+                     })
+            {
+                var (status4b, body4b, _) = await PostAsync(client, duplicate, ct);
+                Check(status4b == 400 && ErrorType(body4b) == "invalid_request_error", $"4b: {duplicate} returned status {status4b}, body '{body4b}'");
+            }
 
             // 5. Unknown model
             var (status5, body5, _) = await PostAsync(client, """{"model":"nope","messages":[{"role":"user","content":"hi"}]}""", ct);

@@ -19,6 +19,11 @@ Usage:
 
     # Use with fallback (tries discovery, falls back to direct URL)
     url = gateway.get_url("flaresolverr", fallback="http://localhost:8191")
+
+    # A gateway that requires credentials: pass a gateway API key (tgk_...) with the gateway.admin
+    # scope, which discovery needs, or set TOOLGATEWAY_API_KEY. It is sent as X-API-Key; without
+    # one, requests are sent as before.
+    keyed = GatewayClient(api_key="tgk_...")
 """
 
 import os
@@ -51,9 +56,20 @@ class Service:
 
 
 class GatewayClient:
-    def __init__(self, gateway_url: str = GATEWAY_URL, timeout: int = 3):
+    def __init__(self, gateway_url: str = GATEWAY_URL, timeout: int = 3, api_key: Optional[str] = None):
+        """Create a client.
+
+        Args:
+            gateway_url: Gateway address (default: TOOLGATEWAY_URL, then http://localhost:5234).
+            timeout: Request timeout in seconds.
+            api_key: Optional gateway API key (tgk_...) with the gateway.admin scope, which discovery needs;
+                sent as X-API-Key (default: TOOLGATEWAY_API_KEY). Needed when the gateway does not trust local
+                callers or the client runs on another machine.
+        """
         self.gateway_url = gateway_url.rstrip("/")
         self.timeout = timeout
+        key = (api_key if api_key is not None else os.environ.get("TOOLGATEWAY_API_KEY", "")).strip()
+        self._headers = {"X-API-Key": key} if key else {}
         self._cache: dict[str, Service] = {}
 
     def discover(self, tag: str = None, service_type: str = None) -> list[Service]:
@@ -68,6 +84,7 @@ class GatewayClient:
             resp = requests.get(
                 f"{self.gateway_url}/api/discovery",
                 params=params,
+                headers=self._headers,
                 timeout=self.timeout,
             )
             resp.raise_for_status()
@@ -104,6 +121,7 @@ class GatewayClient:
         try:
             resp = requests.get(
                 f"{self.gateway_url}/api/discovery/lookup/{service_type}",
+                headers=self._headers,
                 timeout=self.timeout,
             )
             if resp.status_code == 404:

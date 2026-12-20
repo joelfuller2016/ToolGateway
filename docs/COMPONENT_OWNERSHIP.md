@@ -6,9 +6,11 @@ Decision for review issue #100, dated 2026-09-13.
 
 A remote OpenAI-compatible client submits a task to ToolGateway's authenticated
 `/v1/chat/completions`. Unless the request brings its own non-empty `tools` or
-`functions` array or sets `tool_choice` to `"none"`, ToolGateway runs it in agent
-mode: it selects tools and runs the model/tool loop on the Dell. A request that
-does either is passed through to the inference endpoint instead; ToolGateway
+`functions` array or sets `tool_choice` or the legacy `function_call` to
+`"none"`, ToolGateway runs it in agent mode: it selects tools and runs the
+model/tool loop on the Dell. A `tools` or `functions` value that is not an
+array is rejected with `invalid_request_error`. A request that does any of
+these is passed through to the inference endpoint instead; ToolGateway
 runs no tool loop for it and returns any tool calls to the client to execute
 (`AgentLoop.Prepare` in `src/ToolGateway.Plugins.ToolAgent/Agent/AgentLoop.cs`).
 In both modes ToolGateway's inference client calls ZeroRouter's private `/v1`
