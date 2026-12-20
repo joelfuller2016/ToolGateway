@@ -1,5 +1,6 @@
 import contextlib
 import hashlib
+import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -28,17 +29,18 @@ def fake_agent(state):
         def handle_request(self, post=False):
             if self.headers.get("Authorization") != "Bearer tgk_fixture":
                 self.send_response(401); self.end_headers(); return
-            status, content_type = 200, "application/json"
+            status, content_type, stream = 200, "application/json", False
             if post:
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 state["requests"].append(request)
-                if request["stream"] and state.get("truncate"):
+                stream = request["stream"]
+                if stream and state.get("truncate"):
                     # Announce a 256-byte chunk, send part of it, and let the server close the connection.
                     self.send_response(200); self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
                     self.wfile.write(b"100\r\ndata: "); return
                 model, finish = state.get("model", request["model"]), state.get("finish", "stop")
                 trace = state.get("trace") or {"inference_calls": 2, "calls": [{"name": "gateway__gateway_status", "is_error": False}] if state["tool"] else []}
-                if request["stream"]:
+                if stream:
                     content_type = "text/event-stream"
                     chunks = [{"model": model, "choices": [{"delta": {"role": "assistant", "content": "Ready"}, "finish_reason": None}]},
                               {"model": model, "choices": [{"delta": {}, "finish_reason": finish}], "tool_trace": trace}]
@@ -47,8 +49,13 @@ def fake_agent(state):
                     body = json.dumps({"model": model, "choices": [{"message": {"content": "Ready"}, "finish_reason": finish}], "tool_trace": trace})
             else:
                 body = json.dumps({"data": [{"id": "dell-gpt-oss"}, {"id": "dell-qwen"}]})
-            self.send_response(status); self.send_header("Content-Type", content_type); self.end_headers()
-            self.wfile.write(body.encode())
+            data = body.encode()
+            self.send_response(status); self.send_header("Content-Type", content_type)
+            # Streams end when the connection closes, unless a test announces more bytes than it sends.
+            if not stream or state.get("short"):
+                self.send_header("Content-Length", str(10_000 if stream else len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
         def do_GET(self):
             self.handle_request()
@@ -262,6 +269,10 @@ class CandidateTests(unittest.TestCase):
         self.assertTrue(report["passed"])
         self.assertEqual([["gateway__gateway_status"]] * 2,
                          [check["executed_tools"] for check in report["checks"] if check["check"].startswith("agent_")])
+
+    def test_http_verifier_rejects_a_body_shorter_than_its_content_length(self):
+        with fake_agent({"tool": True, "requests": [], "short": True}) as base, self.assertRaises(http.client.IncompleteRead):
+            verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)
 
     def test_cli_reports_an_interrupted_chunked_response(self):
         with tempfile.TemporaryDirectory() as folder, fake_agent({"tool": True, "requests": [], "truncate": True}) as base:

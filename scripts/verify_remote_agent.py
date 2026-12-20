@@ -102,6 +102,10 @@ def verify(base, token, model, timeout, generate=False, expected_tool="gateway__
             data = response.read(2_000_001)
             if len(data) > 2_000_000:
                 raise ValueError("Response exceeds verification limit")
+            # read(amt) returns a short body without raising when a fixed-length response closes early.
+            length = response.headers.get("Content-Length")
+            if length is not None and not response.headers.get("Transfer-Encoding") and len(data) != int(length):
+                raise http.client.IncompleteRead(data, int(length) - len(data))
             return response.status, data.decode(), round(time.monotonic() - started, 3)
 
     for name, credential in [("missing_token", None), ("wrong_token", "tgk_invalid")]:
