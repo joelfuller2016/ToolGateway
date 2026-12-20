@@ -282,6 +282,16 @@ class CatalogImportTests(unittest.TestCase):
                                           "two": {"command": "server", "cwd": folder, "args": ["read"]}}})["Plugins"]["ToolAgent"]["McpServers"]
         self.assertEqual([(entry["WorkingDirectory"], entry["Arguments"]) for entry in catalog], [(alias, ["Read"]), (folder, ["read"])])
 
+    def test_stdio_duplicates_ignore_pathext_extensions(self):
+        # cmd.exe finds npx as npx.cmd and uvx as uvx.exe through PATHEXT, so each pair would start the same program.
+        for first, second in [("npx", "npx.cmd"), ("uvx", "UVX.EXE"), ("C:\\Tools\\server", "c:/tools/server.com"), ("run", "run.bat")]:
+            with self.subTest(first=first, second=second), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"one": {"command": first}, "two": {"command": second}}})
+        # Other extensions and other names stay distinct, and each command keeps its spelling.
+        catalog = convert({"mcpServers": {"one": {"command": "npx.cmd"}, "two": {"command": "npx.ps1"}, "three": {"command": "npm"}}})[
+            "Plugins"]["ToolAgent"]["McpServers"]
+        self.assertEqual([entry["Command"] for entry in catalog], ["npx.cmd", "npx.ps1", "npm"])
+
     def test_disabled_entries_do_not_start(self):
         self.assertEqual(convert({"mcpServers": {"inactive": {"disabled": True}}})["Plugins"]["ToolAgent"]["McpServers"], [])
 

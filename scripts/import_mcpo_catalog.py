@@ -158,6 +158,8 @@ def connection_identity(item):
         for key in ("Command", "WorkingDirectory"):
             if key in item:
                 identity[key] = ntpath.normcase(ntpath.normpath(item[key]))
+        # cmd.exe finds npx as npx.cmd and uvx as uvx.exe through PATHEXT, so such an extension does not distinguish.
+        identity["Command"] = re.sub(r"\.(?:com|exe|bat|cmd)$", "", identity["Command"])
     return json.dumps(identity, sort_keys=True)
 
 
