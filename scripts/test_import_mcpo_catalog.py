@@ -153,6 +153,17 @@ class CatalogImportTests(unittest.TestCase):
             "McpServers"][0]
         self.assertEqual(local["Environment"], {"ProgramFiles(x86)": "x"})
 
+    def test_accept_encoding_must_be_identity(self):
+        # HTTPX decompresses gzip for mcpo, but the SDK's HttpClient does not, so a compressed reply would be unreadable.
+        for value in ["gzip", "gzip, deflate", "br", "*", ""]:
+            with self.subTest(value=value), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"remote": streamable("https://example.com/mcp", headers={"Accept-Encoding": value})}})
+        for value in ["identity", "Identity"]:
+            with self.subTest(value=value):
+                entry = convert({"mcpServers": {"remote": streamable("https://example.com/mcp", headers={"accept-encoding": value})}})[
+                    "Plugins"]["ToolAgent"]["McpServers"][0]
+                self.assertEqual(entry["Headers"], {"accept-encoding": value})
+
     def test_duplicate_aliases_and_conflicting_filters_fail(self):
         with self.assertRaises(ValueError):
             convert({"mcpServers": {"one": {"command": "server"}, "two": {"command": "server"}}})

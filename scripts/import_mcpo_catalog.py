@@ -275,6 +275,9 @@ def header_map(value):
         # .NET sends a CR or LF raw, which injects header lines, and fails a request with a non-ASCII value.
         if any(not (" " <= character <= "~" or character == "\t") for character in text):
             raise CatalogError("Header values must be visible ASCII characters, spaces or tabs")
+        # HTTPX decompresses responses for mcpo; the SDK's HttpClient does not, so a compressed reply would be unreadable.
+        if name.casefold() == "accept-encoding" and text.strip().casefold() != "identity":
+            raise CatalogError("Accept-Encoding may only be identity, as ToolAgent's HTTP client does not decompress responses")
     return headers
 
 
