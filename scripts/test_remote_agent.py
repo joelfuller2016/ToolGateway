@@ -418,6 +418,19 @@ class CandidateTests(unittest.TestCase):
             with self.subTest(chunks=chunks), self.assertRaises(ValueError):
                 extract_stream(stream(*chunks))
 
+    def test_stream_rejects_malformed_deltas(self):
+        content = {"id": "chatcmpl-1", "choices": [{"index": 0, "delta": {"content": "Ready"}, "finish_reason": None}]}
+        stream = lambda final: ("".join("data: " + json.dumps(chunk) + "\n\n" for chunk in [content, {"id": "chatcmpl-1", "choices": [final]}])
+                                + "data: [DONE]\n\n")
+        for final in [{"index": 0, "finish_reason": "stop"}, {"index": 0, "delta": None, "finish_reason": "stop"},
+                      *({"index": 0, "delta": {"content": value}, "finish_reason": "stop"} for value in [False, 0, []])]:
+            with self.subTest(final=final), self.assertRaises(ValueError):
+                extract_stream(stream(final))
+        for delta in [{}, {"content": None}, {"role": "assistant", "content": ""}]:
+            with self.subTest(delta=delta):
+                result = extract_stream(stream({"index": 0, "delta": delta, "finish_reason": "stop"}))
+                self.assertEqual("Ready", result["choices"][0]["message"]["content"])
+
     def test_http_verifier_requires_executed_tool_and_final_answer(self):
         state = {"tool": True, "requests": []}
         with fake_agent(state) as base:

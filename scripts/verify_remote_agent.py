@@ -66,7 +66,11 @@ def extract_stream(body):
     choices = [single_choice(chunk) for chunk in chunks]
     if any(choice.get("finish_reason") is not None for choice in choices[:-1]):
         raise ValueError("Stream finished before its last chunk")
-    content = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
+    # AgentEndpoints.Chunk() always sends a delta object, even an empty one; its content is text or absent.
+    if any(not isinstance(choice.get("delta"), dict) or not isinstance(choice["delta"].get("content"), (str, type(None)))
+           for choice in choices):
+        raise ValueError("Each stream choice must carry a delta with text content")
+    content = "".join(choice["delta"].get("content") or "" for choice in choices)
     trace = next((chunk["tool_trace"] for chunk in reversed(chunks) if "tool_trace" in chunk), {})
     return {"model": model, "tool_trace": trace,
             "choices": [{"index": 0, "message": {"content": content}, "finish_reason": choices[-1].get("finish_reason")}]}

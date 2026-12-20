@@ -92,8 +92,9 @@ a tool without executing it. Each response must use the media type that was aske
 streaming call (parameters such as `charset` are allowed). SSE must arrive as
 complete `data:` events separated by blank lines and end with exactly one `[DONE]`;
 keep-alive comments are allowed. Every chunk must carry the same completion `id` and
-exactly one choice, index 0, and only the final chunk may carry the finish reason, so
-an answer is never assembled from different completions or choices. Redirects are
+exactly one choice, index 0, whose `delta` is an object with text or no `content`, and
+only the final chunk may carry the finish reason, so an answer is never assembled from
+different completions or choices or from malformed deltas. Redirects are
 disabled.
 Optional `--report <new-file>` writes token-free status, timing and tool names, and
 `uses_https` from the base URL's parsed scheme (so `HTTPS://` counts); it does not log
