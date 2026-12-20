@@ -11,6 +11,7 @@ public interface IToolSource : IAsyncDisposable
     string Name { get; }
 
     /// <summary>Lists the tools this source exposes (after any source-level filtering).</summary>
+    /// <param name="ct">Fires at the listing timeout, when the registry stops waiting; honoring it ends the work too.</param>
     Task<IReadOnlyList<SourceTool>> ListToolsAsync(CancellationToken ct);
 
     /// <summary>Invokes a tool by its source-local name.</summary>

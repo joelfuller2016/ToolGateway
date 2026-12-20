@@ -19,6 +19,10 @@ internal static class AgentEndpoints
 {
     private const string UnavailableMessage = "The tool agent is not available.";
 
+    // Duplicate properties fail the parse, so they get the invalid-JSON 400. Otherwise JsonObject accepts them and
+    // throws ArgumentException when the object is first read, which turned such a request into a 500.
+    private static readonly JsonDocumentOptions RequestJsonOptions = new() { AllowDuplicateProperties = false };
+
     public static void Map(IEndpointRouteBuilder routes, Func<PluginStatus> pluginStatus)
     {
         ArgumentNullException.ThrowIfNull(routes);
@@ -75,7 +79,7 @@ internal static class AgentEndpoints
         JsonObject? request;
         try
         {
-            request = await JsonNode.ParseAsync(http.Request.Body, cancellationToken: ct).ConfigureAwait(false) as JsonObject;
+            request = await JsonNode.ParseAsync(http.Request.Body, documentOptions: RequestJsonOptions, cancellationToken: ct).ConfigureAwait(false) as JsonObject;
         }
         catch (JsonException ex)
         {
@@ -211,32 +215,64 @@ internal static class AgentEndpoints
         }
 
         var response = result.Response;
-        var finishReason = AgentLoop.GetString(((response["choices"] as JsonArray)?[0] as JsonObject)?["finish_reason"]) ?? "stop";
+        var finalChoice = (response["choices"] as JsonArray)?[0] as JsonObject;
+        var finishReason = AgentLoop.GetString(finalChoice?["finish_reason"]) ?? "stop";
+        var includeUsage = preparation.IncludeUsage;
 
-        await WriteDataAsync(http, Chunk(response, new JsonObject { ["role"] = "assistant", ["content"] = result.Content }, null), ct).ConfigureAwait(false);
+        var answer = new JsonObject { ["role"] = "assistant", ["content"] = result.Content };
+        // A refusal comes with null content; streamed as content alone it would read as an empty answer.
+        if (AgentLoop.GetString(AgentLoop.FirstMessage(response)?["refusal"]) is { } refusal)
+        {
+            answer["refusal"] = refusal;
+            if (result.Content.Length == 0)
+                answer["content"] = null;
+        }
 
-        var last = Chunk(response, new JsonObject(), finishReason);
-        if (response["usage"] is { } usage)
-            last["usage"] = usage.DeepClone();
+        // Token log probabilities the client asked for (logprobs is forwarded to inference) travel with the answer, as
+        // they do in a JSON response; the whole answer is one delta, so they all go on its chunk.
+        await WriteDataAsync(http, Chunk(response, Choice(answer, null, finalChoice?["logprobs"]), includeUsage), ct).ConfigureAwait(false);
+
+        var last = Chunk(response, Choice(new JsonObject(), finishReason), includeUsage);
         if (response["tool_trace"] is { } trace)
             last["tool_trace"] = trace.DeepClone();
         await WriteDataAsync(http, last, ct).ConfigureAwait(false);
+
+        // As OpenAI streams with stream_options.include_usage: one more chunk, with an empty choices array, carries the
+        // usage of the whole request (every inference call of the run). Without the option no chunk carries usage.
+        if (includeUsage)
+        {
+            var usage = Chunk(response, new JsonArray(), includeUsage: false);
+            usage["usage"] = response["usage"]?.DeepClone();
+            await WriteDataAsync(http, usage, ct).ConfigureAwait(false);
+        }
+
         await WriteRawAsync(http, "data: [DONE]\n\n", ct).ConfigureAwait(false);
     }
 
-    private static JsonObject Chunk(JsonObject response, JsonObject delta, string? finishReason) => new()
+    // With include_usage, OpenAI sends "usage": null on every chunk except the final usage chunk.
+    private static JsonObject Chunk(JsonObject response, JsonArray choices, bool includeUsage)
     {
-        ["id"] = response["id"]?.DeepClone(),
-        ["object"] = "chat.completion.chunk",
-        ["created"] = response["created"]?.DeepClone(),
-        ["model"] = response["model"]?.DeepClone(),
-        ["choices"] = new JsonArray(new JsonObject
+        var chunk = new JsonObject
         {
-            ["index"] = 0,
-            ["delta"] = delta,
-            ["finish_reason"] = finishReason
-        })
-    };
+            ["id"] = response["id"]?.DeepClone(),
+            ["object"] = "chat.completion.chunk",
+            ["created"] = response["created"]?.DeepClone(),
+            ["model"] = response["model"]?.DeepClone(),
+            ["choices"] = choices
+        };
+        if (includeUsage)
+            chunk["usage"] = null;
+        return chunk;
+    }
+
+    private static JsonArray Choice(JsonObject delta, string? finishReason, JsonNode? logprobs = null)
+    {
+        var choice = new JsonObject { ["index"] = 0, ["delta"] = delta };
+        if (logprobs is not null)
+            choice["logprobs"] = logprobs.DeepClone();
+        choice["finish_reason"] = finishReason;
+        return new JsonArray(choice);
+    }
 
     private static Task WriteDataAsync(HttpContext http, JsonObject payload, CancellationToken ct) =>
         WriteRawAsync(http, $"data: {payload.ToJsonString()}\n\n", ct);
