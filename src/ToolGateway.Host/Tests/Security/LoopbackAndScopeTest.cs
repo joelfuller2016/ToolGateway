@@ -137,6 +137,20 @@ public sealed class LoopbackAndScopeTest : IPluginTest<ProxyGatewayMarker>
         Check(invalid.Any(e => e.Contains("https", StringComparison.Ordinal)), "Non-https authority not reported");
         Check(invalid.Any(e => e.Contains("Audience", StringComparison.Ordinal)), "Missing audience not reported");
 
+        // The JWT authority must be an http or https URL even when HTTPS metadata is not required: "localhost:8443"
+        // parses as an absolute URI with the scheme "localhost", which the metadata client cannot fetch.
+        IReadOnlyList<string> AuthorityErrors(string authority, bool requireHttps) => GatewayAuthExtensions.Validate(new GatewayAuthOptions
+        {
+            Jwt = new JwtOptions { Authority = authority, Audience = "toolgateway", RequireHttpsMetadata = requireHttps }
+        });
+        foreach (var authority in new[] { "localhost:8443", "ftp://idp.local/", "file:///C:/idp" })
+        {
+            Check(AuthorityErrors(authority, requireHttps: false).Any(e => e.Contains("http or https", StringComparison.Ordinal)),
+                $"JWT authority '{authority}' was accepted with RequireHttpsMetadata=false");
+        }
+        Check(AuthorityErrors("http://idp.local/", requireHttps: false).Count == 0, "An http authority was rejected although RequireHttpsMetadata is false");
+        Check(AuthorityErrors("https://idp.local/", requireHttps: true).Count == 0, "An https authority was rejected");
+
         // --- Reload validation: Auth:Enabled and Auth:Jwt changes require a restart ---
         var enabledValidator = new GatewayAuthOptionsValidator(true, null);
         Check(enabledValidator.Validate(null, new GatewayAuthOptions { Enabled = true }).Succeeded, "Unchanged Enabled=true was rejected on reload");

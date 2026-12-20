@@ -208,6 +208,8 @@ public static class GatewayAuthExtensions
             var authority = jwt.Authority.Trim();
             if (!Uri.TryCreate(authority, UriKind.Absolute, out var uri))
                 errors.Add("Jwt.Authority must be an absolute URL");
+            else if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+                errors.Add("Jwt.Authority must be an http or https URL (for example https://login.example.com/)");
             else if (jwt.RequireHttpsMetadata && uri.Scheme != Uri.UriSchemeHttps)
                 errors.Add("Jwt.Authority must use https unless RequireHttpsMetadata is false");
 
