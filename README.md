@@ -24,7 +24,7 @@ The MCP endpoint exposes three read-only tools:
 | Tool | Result |
 | --- | --- |
 | `gateway_status` | Service status, UTC time, registered plugin count |
-| `gateway_plugins` | Plugin metadata and actual lifecycle status |
+| `gateway_plugins` | Plugin metadata, configured `enabled` flag and lifecycle status (`Disabled` when configuration disables the plugin) |
 | `gateway_instructions` | Instructions for one registered plugin |
 
 Registration does not mean a plugin is installed or enabled. These tools do not
