@@ -33,6 +33,7 @@ def fake_agent(state):
             if post:
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 state["requests"].append(request)
+                state.setdefault("accept", []).append(self.headers.get("Accept"))
                 stream = request["stream"]
                 if stream and state.get("truncate"):
                     # Announce a 256-byte chunk, send part of it, and let the server close the connection.
@@ -41,7 +42,7 @@ def fake_agent(state):
                 model, finish = state.get("model", request["model"]), state.get("finish", "stop")
                 trace = state.get("trace") or {"inference_calls": 2, "calls": [{"name": "gateway__gateway_status", "is_error": False}] if state["tool"] else []}
                 if stream:
-                    content_type = "text/event-stream"
+                    content_type = state.get("sse_type", "text/event-stream")
                     chunks = [{"model": model, "choices": [{"delta": {"role": "assistant", "content": "Ready"}, "finish_reason": None}]},
                               {"model": model, "choices": [{"delta": {}, "finish_reason": finish}], "tool_trace": trace}]
                     body = "".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n"
@@ -269,6 +270,14 @@ class CandidateTests(unittest.TestCase):
         self.assertTrue(report["passed"])
         self.assertEqual([["gateway__gateway_status"]] * 2,
                          [check["executed_tools"] for check in report["checks"] if check["check"].startswith("agent_")])
+
+    def test_http_verifier_requests_and_requires_the_sse_media_type(self):
+        state = {"tool": True, "requests": [], "sse_type": "application/json"}
+        with fake_agent(state) as base:
+            self.assertEqual({"agent_json": True, "agent_sse": False}, agent_checks(verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)))
+            state["sse_type"] = "Text/Event-Stream; charset=utf-8"
+            self.assertTrue(verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)["passed"])
+        self.assertEqual(["application/json", "text/event-stream"] * 2, state["accept"])
 
     def test_http_verifier_rejects_a_body_shorter_than_its_content_length(self):
         with fake_agent({"tool": True, "requests": [], "short": True}) as base, self.assertRaises(http.client.IncompleteRead):

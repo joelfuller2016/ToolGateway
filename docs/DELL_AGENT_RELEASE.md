@@ -65,8 +65,10 @@ a content filter fails. Trace fields must have the agent's types (an integer inf
 count, string tool names and boolean error flags), and executed tools must have valid
 gateway tool names before they are counted or reported. It rejects missing/wrong
 tokens, malformed/truncated SSE, and results that only describe a tool without
-executing it. SSE must arrive as complete `data:` events separated by blank lines and
-end with exactly one `[DONE]`; keep-alive comments are allowed. Redirects are disabled.
+executing it. The streaming call asks for `text/event-stream`, and the response must
+use that media type (parameters such as `charset` are allowed). SSE must arrive as
+complete `data:` events separated by blank lines and end with exactly one `[DONE]`;
+keep-alive comments are allowed. Redirects are disabled.
 Optional `--report <new-file>` writes token-free status, timing and tool names; it does
 not log prompts, outputs or tool arguments. A connection or HTTP protocol failure, such
 as a chunked response cut off mid-chunk or a body shorter than its `Content-Length`,

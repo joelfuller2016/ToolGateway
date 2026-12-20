@@ -87,8 +87,8 @@ def verify(base, token, model, timeout, generate=False, expected_tool="gateway__
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     checks = []
 
-    def request(path, credential, body=None):
-        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+    def request(path, credential, body=None, accept="application/json"):
+        headers = {"Accept": accept, "Content-Type": "application/json"}
         if credential:
             headers["Authorization"] = "Bearer " + credential
         req = urllib.request.Request(base + path, headers=headers,
@@ -106,20 +106,22 @@ def verify(base, token, model, timeout, generate=False, expected_tool="gateway__
             length = response.headers.get("Content-Length")
             if length is not None and not response.headers.get("Transfer-Encoding") and len(data) != int(length):
                 raise http.client.IncompleteRead(data, int(length) - len(data))
-            return response.status, data.decode(), round(time.monotonic() - started, 3)
+            # get_content_type() drops parameters such as charset and lowercases the media type.
+            return response.status, data.decode(), round(time.monotonic() - started, 3), response.headers.get_content_type()
 
     for name, credential in [("missing_token", None), ("wrong_token", "tgk_invalid")]:
-        status, _, elapsed = request("/models", credential)
+        status, _, elapsed, _ = request("/models", credential)
         checks.append({"check": name, "passed": status == 401, "status": status, "seconds": elapsed})
-    status, body, elapsed = request("/models", token)
+    status, body, elapsed, _ = request("/models", token)
     models = json.loads(body).get("data", []) if status == 200 else []
     checks.append({"check": "authenticated_model", "passed": status == 200 and any(m.get("id") == model for m in models),
                    "status": status, "seconds": elapsed})
     if generate and all(check["passed"] for check in checks):
         for stream in [False, True]:
-            status, body, elapsed = request("/chat/completions", token, {
+            status, body, elapsed, media_type = request("/chat/completions", token, {
                 "model": model, "stream": stream, "tool_trace": True,
-                "messages": [{"role": "user", "content": f"Call {expected_tool} and report the current gateway status using its result."}]})
+                "messages": [{"role": "user", "content": f"Call {expected_tool} and report the current gateway status using its result."}]},
+                "text/event-stream" if stream else "application/json")
             passed, inference_calls, executed = False, None, []
             try:
                 if status == 200:
@@ -127,7 +129,8 @@ def verify(base, token, model, timeout, generate=False, expected_tool="gateway__
                     choice = result["choices"][0]
                     content = choice["message"].get("content")
                     inference_calls, executed = trace_summary(result.get("tool_trace"))
-                    passed = (result.get("model") == model and choice.get("finish_reason") == "stop"
+                    passed = ((media_type == "text/event-stream" or not stream)
+                              and result.get("model") == model and choice.get("finish_reason") == "stop"
                               and isinstance(content, str) and bool(content.strip())
                               and expected_tool in executed and inference_calls >= 2)
             except (ValueError, KeyError, IndexError, TypeError, AttributeError):
