@@ -174,11 +174,9 @@ class CatalogImportTests(unittest.TestCase):
                 self.assertEqual(len(catalog), 2)
 
     def test_http_duplicates_compare_the_request_target_dotnet_sends(self):
-        # .NET's Uri removes dot segments, decodes escaped unreserved characters, escapes other characters as UTF-8
-        # and turns a path backslash into "/"; HttpClient sends no fragment.
-        aliases = [("https://example.org/mcp", alias) for alias in [
-            "https://example.org/archive/../mcp", "https://example.org/%6dcp", "https://example.org/mcp#alpha",
-            "https://example.org/./mcp", "https://example.org/a/%2E%2E/mcp", "https://example.org/x\\..\\mcp"]]
+        # .NET's Uri decodes escaped unreserved characters and escapes other characters as UTF-8; HttpClient sends no
+        # fragment. (Dot segments and backslashes, which it also rewrites, are refused outright.)
+        aliases = [("https://example.org/mcp", alias) for alias in ["https://example.org/%6dcp", "https://example.org/mcp#alpha"]]
         for first, second in aliases + [("https://example.org/mcp?x=m", "https://example.org/mcp?x=%6D"),
                                         ("https://example.org/caf\u00e9", "https://example.org/caf%c3%a9")]:
             with self.subTest(first=first, second=second), self.assertRaises(CatalogError):
@@ -193,6 +191,19 @@ class CatalogImportTests(unittest.TestCase):
         for url in ["https://example.org/100%", "https://example.org/a%zz/%61", "https://example.org/mcp?q=%4"]:
             with self.subTest(url=url), self.assertRaises(CatalogError):
                 convert({"mcpServers": {"one": {"url": url}}})
+
+    def test_http_paths_mean_the_same_to_httpx_and_dotnet(self):
+        # mcpo's HTTPX sends %2E escapes and backslashes as written and drops the trailing slash when it removes a final
+        # "..", while .NET's Uri decodes %2E, removes dot segments and reads "\" as "/".
+        for path in ["/a/%2E%2E/mcp", "/a/%2e/mcp", "/a/.%2E/mcp", "/a/../mcp", "/./mcp", "/a/b/..", "/a/.", "/x\\mcp"]:
+            with self.subTest(path=path), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"remote": {"url": "https://example.org" + path}}})
+        # Other escapes, dots inside a segment and anything in the query mean the same to both.
+        for path in ["/a%2Eb/mcp", "/.../mcp", "/..a/mcp", "/.well-known/mcp", "/%6dcp", "/mcp?next=../x", "/mcp?q=a\\b"]:
+            with self.subTest(path=path):
+                entry = convert({"mcpServers": {"remote": {"url": "https://example.org" + path}}})["Plugins"]["ToolAgent"][
+                    "McpServers"][0]
+                self.assertEqual(entry["Url"], "https://example.org" + path)
 
     def test_stdio_duplicates_ignore_environment_name_case(self):
         # Windows, where ToolGateway runs, reads environment names without regard to case.

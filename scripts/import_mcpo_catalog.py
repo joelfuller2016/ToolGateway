@@ -26,6 +26,7 @@ NETLOC = re.compile(rf"(?:\[(?P<ipv6>[0-9A-Fa-f:.]+)\]|(?P<host>{LABEL}(?:\.{LAB
 UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")
 VERBATIM = UNRESERVED | frozenset("!$&'()*+,;=:@/?[]")
 ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
+DOT_SEGMENT = re.compile(r"(?:\.|%2[Ee]){1,2}")
 # .NET's request headers accept only RFC 9110 token names and refuse content headers. The SDK sets Accept and the
 # MCP headers itself (Mcp-Param-* too).
 HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
@@ -187,6 +188,10 @@ def http_endpoint(url):
         parsed = urlsplit(url)
     except ValueError:
         raise CatalogError("HTTP URL is malformed") from None
+    # mcpo's HTTPX sends %2E escapes and backslashes as written and drops the trailing slash when it removes a final
+    # "..", while .NET's Uri decodes %2E, removes dot segments and reads "\" as "/": the request would change endpoint.
+    if "\\" in parsed.path or any(DOT_SEGMENT.fullmatch(segment) for segment in parsed.path.split("/")):
+        raise CatalogError("HTTP URL paths must not contain backslashes or . or .. segments, escaped or not")
     endpoint = NETLOC.fullmatch(parsed.netloc)
     if parsed.scheme not in DEFAULT_PORTS or not endpoint:
         raise CatalogError("Use an HTTP(S) URL with a plain ASCII host name or IP address and no embedded credentials")
@@ -203,21 +208,8 @@ def http_endpoint(url):
     # ToolAgent allows plain http only to loopback hosts, and a single invalid server stops the whole plugin.
     if parsed.scheme == "http" and not is_loopback(host):
         raise CatalogError("Plain http is allowed only for localhost, 127.x.x.x or [::1]; use https")
-    # HttpClient sends no fragment.
-    return parsed.scheme, host, port, request_path(parsed.path), as_sent(parsed.query)
-
-
-def request_path(path):
-    """The path .NET's Uri requests: a backslash read as "/", escapes as in as_sent, "." and ".." segments removed."""
-    segments, kept = as_sent(path.replace("\\", "/")).split("/")[1:], []
-    for index, segment in enumerate(segments):
-        if segment == "..":
-            kept = kept[:-1]
-        elif segment != ".":
-            kept.append(segment)
-        if segment in (".", "..") and index == len(segments) - 1:
-            kept.append("")
-    return "/" + "/".join(kept)
+    # HttpClient sends no fragment; .NET requests "/" for an empty path.
+    return parsed.scheme, host, port, as_sent(parsed.path) or "/", as_sent(parsed.query)
 
 
 def as_sent(text):
