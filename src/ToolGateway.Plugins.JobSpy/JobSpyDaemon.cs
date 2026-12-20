@@ -5,6 +5,7 @@ using CliWrap.Buffered;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using ToolGateway.Contracts;
 
 namespace ToolGateway.Plugins.JobSpy;
 
@@ -78,9 +79,9 @@ public sealed class JobSpyDaemon : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!_config.DaemonAutoStart)
+        if (!PluginAutoStart.ShouldStart(_config.Enabled, _config.DaemonAutoStart))
         {
-            _logger.LogInformation("JobSpy daemon auto-start is disabled, skipping");
+            _logger.LogInformation("JobSpy daemon auto-start is disabled (plugin disabled or DaemonAutoStart off), skipping");
             return;
         }
 

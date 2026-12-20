@@ -2,9 +2,11 @@
 
 Job discovery is optional on an LLM server. JobSpy is the selected discovery adapter;
 its default site is Indeed, with additional sites selected explicitly in one scrape
-request. All job/resume plugins and their independent daemon/container startup flags
-ship disabled. Enable only the component needed for the requested operation after
-installing and checking its dependencies.
+request. All job/resume plugins and their daemon/container startup flags ship
+disabled. A disabled plugin has no routes or health checks, its daemon or container
+does not start whatever its startup flag says, and the test runner reports its tests
+other than Unit tests as skipped. Enable only the component needed for the requested
+operation after installing and checking its dependencies.
 
 This table records the interfaces present in this repository. A backend description
 does not establish that its operations are callable through ToolGateway or MCP.
