@@ -164,6 +164,7 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
             return values;
         }
 
+        yield return ("the section as a single value", new Dictionary<string, string?> { [Section] = "on" }, $"{Section}: must be an object of Tool Agent settings");
         yield return ("plugin Enabled as a list", Plugin(("Enabled:0", "false")), "Enabled: must be a single value");
         yield return ("plugin timeout as a list", Plugin(("ToolCallTimeoutSeconds:0", "5")), "ToolCallTimeoutSeconds: must be a single value");
         yield return ("plugin timeout not a number", Plugin(("HealthCheckTimeoutSeconds", "3s")), "HealthCheckTimeoutSeconds: '3s' must be a whole number");

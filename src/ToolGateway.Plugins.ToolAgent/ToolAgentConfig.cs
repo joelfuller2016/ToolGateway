@@ -238,6 +238,14 @@ public static partial class ToolAgentConfigValidator
     {
         ArgumentNullException.ThrowIfNull(section);
         var errors = new List<string>();
+
+        // A single value for the whole section (for example Plugins__ToolAgent=on) binds as all defaults.
+        if (section is IConfigurationSection { Value.Length: > 0 } root)
+        {
+            errors.Add($"{root.Path}: must be an object of Tool Agent settings, not a single value");
+            return errors;
+        }
+
         CheckObject(section, typeof(ToolAgentConfig), null, errors);
         return errors;
     }
