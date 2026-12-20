@@ -59,6 +59,13 @@ public sealed class ToolAgentConfig : IPluginConfig
     /// <see cref="ToolAgentConfigValidator.Validate"/> reports them. Internal, so the binder never reads or writes it.
     /// </summary>
     internal IReadOnlyList<string> BindingErrors { get; set; } = [];
+
+    /// <summary>
+    /// Problems in the settings of an agent switched off with <c>"Enabled": false</c>. Those settings are not bound
+    /// or used, so the problems do not fail the plugin (and with it the tools API); the plugin logs them as warnings,
+    /// to be fixed before the agent is switched on. Internal, so the binder never reads or writes it.
+    /// </summary>
+    internal IReadOnlyList<string> DisabledAgentProblems { get; set; } = [];
 }
 
 /// <summary>Registers <see cref="ToolAgentConfig"/> with dependency injection.</summary>
@@ -89,14 +96,15 @@ public static class ToolAgentConfigRegistration
     /// Program.cs resolves the options before plugins are initialized, so letting that escape would stop the whole
     /// gateway even with this plugin disabled. The failure becomes a configuration error instead (the shape check
     /// normally names it already), and <see cref="ToolAgentConfig.Enabled"/> is read on its own so a disabled plugin
-    /// stays disabled.
+    /// stays disabled. The agent is bound apart from the rest (see <see cref="BindAgent"/>), so a bad agent value can
+    /// neither stop the binding of the MCP settings nor, while the agent is switched off, fail the plugin.
     /// </remarks>
     internal static void Bind(IConfiguration section, ToolAgentConfig config)
     {
         var errors = new List<string>(ToolAgentConfigValidator.ValidateShape(section));
         try
         {
-            section.Bind(config);
+            WithoutAgent(section).Bind(config);
         }
         catch (InvalidOperationException ex)
         {
@@ -105,9 +113,48 @@ public static class ToolAgentConfigRegistration
             config.Enabled = !bool.TryParse(section[nameof(ToolAgentConfig.Enabled)], out var enabled) || enabled;
         }
 
+        BindAgent(section.GetSection(nameof(ToolAgentConfig.Agent)), config, errors);
+
         if (errors.Count == 0)
             errors.AddRange(ToolAgentConfigValidator.ValidateBinding(section, config));
         config.BindingErrors = errors;
+    }
+
+    /// <summary>
+    /// Binds the agent's settings. An agent switched off with a valid <c>"Enabled": false</c> is not bound at all, as
+    /// its settings are never read: what is wrong with them goes to <see cref="ToolAgentConfig.DisabledAgentProblems"/>
+    /// instead of failing the plugin. An agent that is on gets the treatment of every other setting: a value the binder
+    /// cannot convert is a configuration error.
+    /// </summary>
+    private static void BindAgent(IConfigurationSection agent, ToolAgentConfig config, List<string> errors)
+    {
+        if (ToolAgentConfigValidator.IsSwitchedOff(agent))
+        {
+            config.Agent = new AgentOptions { Enabled = false };
+            config.DisabledAgentProblems = ToolAgentConfigValidator.ValidateDisabledAgentShape(agent);
+            return;
+        }
+
+        try
+        {
+            agent.Bind(config.Agent);
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (errors.Count == 0)
+                errors.Add(ex.Message);
+        }
+    }
+
+    // The section's keys and values without the Agent subtree, which the binder reads as it reads the section itself.
+    private static IConfiguration WithoutAgent(IConfiguration section)
+    {
+        const string agent = nameof(ToolAgentConfig.Agent);
+        return new ConfigurationBuilder()
+            .AddInMemoryCollection(section.AsEnumerable(makePathsRelative: true).Where(entry =>
+                !entry.Key.Equals(agent, StringComparison.OrdinalIgnoreCase) &&
+                !entry.Key.StartsWith(agent + ConfigurationPath.KeyDelimiter, StringComparison.OrdinalIgnoreCase)))
+            .Build();
     }
 }
 
@@ -312,22 +359,42 @@ public static partial class ToolAgentConfigValidator
         return errors;
     }
 
+    /// <summary>
+    /// Checks the settings of an agent switched off with <c>"Enabled": false</c>, which <see cref="ValidateShape"/>
+    /// skips, the way they would be checked with the agent on. The binder never reads them, so what this finds is
+    /// reported without failing the plugin (see <see cref="ToolAgentConfig.DisabledAgentProblems"/>).
+    /// </summary>
+    internal static IReadOnlyList<string> ValidateDisabledAgentShape(IConfigurationSection agent)
+    {
+        ArgumentNullException.ThrowIfNull(agent);
+        var errors = new List<string>();
+        CheckSettings(agent, typeof(AgentOptions), nameof(ToolAgentConfig.Agent), errors);
+        return errors;
+    }
+
     private const string EnabledKey = "Enabled";
 
     // The settings the binder reads from a section bound to type: public, readable instance properties, matched
     // case-insensitively as the binder matches keys.
     private static readonly ConcurrentDictionary<Type, Dictionary<string, PropertyInfo>> Settings = new();
 
+    private static Dictionary<string, PropertyInfo> SettingsOf(Type type) => Settings.GetOrAdd(type, static t => t
+        .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+        .Where(p => p.GetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0)
+        .ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase));
+
     private static void CheckObject(IConfiguration node, Type type, string? path, List<string> errors)
     {
-        var settings = Settings.GetOrAdd(type, static t => t
-            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(p => p.GetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0)
-            .ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase));
-
-        if (settings.TryGetValue(EnabledKey, out var enabled) && enabled.PropertyType == typeof(bool) && IsSwitchedOff(node))
+        if (SettingsOf(type).TryGetValue(EnabledKey, out var enabled) && enabled.PropertyType == typeof(bool) && IsSwitchedOff(node))
             return;
 
+        CheckSettings(node, type, path, errors);
+    }
+
+    // Every key of node must name a setting of type, with a value of that setting's shape.
+    private static void CheckSettings(IConfiguration node, Type type, string? path, List<string> errors)
+    {
+        var settings = SettingsOf(type);
         foreach (var child in node.GetChildren())
         {
             var childPath = path is null ? child.Key : $"{path}.{child.Key}";
@@ -427,7 +494,7 @@ public static partial class ToolAgentConfigValidator
     }
 
     // True when the section holds a valid "Enabled": false.
-    private static bool IsSwitchedOff(IConfiguration node)
+    internal static bool IsSwitchedOff(IConfiguration node)
     {
         var enabled = node.GetSection(EnabledKey);
         return !enabled.GetChildren().Any() && bool.TryParse(enabled.Value, out var on) && !on;

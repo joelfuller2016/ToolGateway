@@ -46,6 +46,14 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
             return Task.CompletedTask;
         }
 
+        // A disabled agent's settings are never read, so their problems leave the tools API running.
+        if (config.DisabledAgentProblems.Count > 0)
+        {
+            Logger.LogWarning(
+                "Tool Agent: the disabled agent has invalid settings, which are ignored while it is off and will fail the plugin once it is on: {Problems}",
+                string.Join("; ", config.DisabledAgentProblems));
+        }
+
         return base.InitializeAsync(config, ct);
     }
 

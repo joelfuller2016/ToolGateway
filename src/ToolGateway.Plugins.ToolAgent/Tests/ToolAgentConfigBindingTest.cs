@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
@@ -134,6 +135,38 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
                 "The disabled plugin's malformed HealthCheckTimeoutSeconds was not recorded");
         }
 
+        // --- A disabled agent with a value the binder cannot convert ------------------------------------------
+        // Its settings are never read, so the host starts, the plugin and the tools API keep working, and the
+        // problem is logged as a warning.
+        ToolAgentConfig? disabledAgent = null;
+        try
+        {
+            disabledAgent = BindJson("""
+                {"Plugins":{"ToolAgent":{"McpServers":[{"Name":"time","Command":"mcp-server-time"}],
+                  "Agent":{"Enabled":false,"StreamKeepAliveInterval":"10s"}}}}
+                """);
+        }
+        catch (Exception ex)
+        {
+            errors.Add($"Resolving the options threw {ex.GetType().Name} for a disabled agent's malformed value: {ex.Message}");
+        }
+
+        if (disabledAgent is not null)
+        {
+            var disabledAgentErrors = ToolAgentConfigValidator.Validate(disabledAgent);
+            Check(disabledAgentErrors.Count == 0, $"A disabled agent's malformed value failed the configuration: [{string.Join("; ", disabledAgentErrors)}]");
+            Check(!disabledAgent.Agent.Enabled && disabledAgent.McpServers is [{ Name: "time" }],
+                "With a disabled agent's malformed value, the agent was on or the MCP servers did not bind");
+            var logger = new ListLogger<ToolAgentPlugin>();
+            var agentOffPlugin = new ToolAgentPlugin(logger);
+            await agentOffPlugin.InitializeAsync(disabledAgent, ct);
+            Check(agentOffPlugin.Status == PluginStatus.Ready,
+                $"A disabled agent's malformed value left the plugin {agentOffPlugin.Status}, so the tools API would answer 503");
+            Check(logger.Entries.Any(e => e.Level == LogLevel.Warning &&
+                                          e.Message.Contains("Agent.StreamKeepAliveInterval: '10s' must be a time span", StringComparison.Ordinal)),
+                $"The disabled agent's malformed value was not reported as a warning: [{string.Join(" | ", logger.Entries.Select(e => $"{e.Level}: {e.Message}"))}]");
+        }
+
         // --- Backstop: entries that did not survive binding are caught by the counts --------------------------
         var raw = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -239,5 +272,18 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
     {
         using var services = new ServiceCollection().AddToolAgentConfig(configuration.GetSection(Section)).BuildServiceProvider();
         return services.GetRequiredService<IOptions<ToolAgentConfig>>().Value;
+    }
+
+    /// <summary>Logger that keeps what was logged, so the test can check what the plugin reports.</summary>
+    private sealed class ListLogger<T> : ILogger<T>
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception)));
     }
 }
