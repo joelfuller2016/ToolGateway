@@ -56,6 +56,15 @@ def convert_source(name, source):
         raise CatalogError("Each server must be an object")
     if source.get("disabled", False) is True:
         return None
+    # mcpo can sign in with OAuth and forward caller headers, but ToolAgent sends only the static Headers,
+    # so a converted entry would connect differently. Those credentials must be migrated by hand.
+    if source.get("oauth"):
+        raise CatalogError("mcpo OAuth sign-in cannot be migrated; set up the backend credential by hand")
+    forwarding = source.get("client_header_forwarding")
+    if forwarding and (not isinstance(forwarding, dict) or not isinstance(forwarding.get("enabled", False), bool)):
+        raise CatalogError("client_header_forwarding must be an object with a true or false enabled flag")
+    if forwarding and forwarding.get("enabled"):
+        raise CatalogError("Client header forwarding cannot be migrated; ToolGateway does not forward caller headers")
     if "command" in source and "url" in source:
         raise CatalogError("Choose command or URL for each server")
     item = {"Name": name, "Enabled": True}

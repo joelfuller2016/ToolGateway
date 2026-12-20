@@ -55,6 +55,20 @@ class CatalogImportTests(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(CatalogError):
                 convert({"mcpServers": {"remote": {"url": url}}})
 
+    def test_authentication_the_catalog_cannot_carry_is_rejected(self):
+        remote = {"type": "streamable-http", "url": "https://example.com/mcp"}
+        for source in [{**remote, "oauth": {"server_url": "https://example.com"}},
+                       {"command": "server", "oauth": {"server_url": "https://example.com"}},
+                       {**remote, "client_header_forwarding": {"enabled": True, "whitelist": ["X-User-*"]}},
+                       {**remote, "client_header_forwarding": {"enabled": "yes"}},
+                       {**remote, "client_header_forwarding": "on"}]:
+            with self.subTest(source=source), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"remote": source}})
+        # Empty or switched-off settings change nothing in mcpo either.
+        for source in [{**remote, "oauth": {}}, {**remote, "client_header_forwarding": {"enabled": False}}]:
+            with self.subTest(source=source):
+                self.assertEqual(len(convert({"mcpServers": {"remote": source}})["Plugins"]["ToolAgent"]["McpServers"]), 1)
+
     def test_duplicate_aliases_and_conflicting_filters_fail(self):
         with self.assertRaises(ValueError):
             convert({"mcpServers": {"one": {"command": "server"}, "two": {"command": "server"}}})
