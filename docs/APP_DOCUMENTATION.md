@@ -595,8 +595,10 @@ dotnet run -- generate-api-key --name workstation --scopes chat,tools.invoke --e
 ```
 
 The command prints the plaintext key once and a JSON entry for `Auth:ApiKeys`. Store the key
-in the client; store only the entry (hash) in configuration — preferably user secrets or
-environment variables rather than a committed file:
+in the client (the bundled discovery clients in `clients/` read it from `TOOLGATEWAY_API_KEY`, or
+take it as the `apiKey` / `api_key` argument, and send it as `X-API-Key`); store only the entry
+(hash) in configuration — preferably user secrets or environment variables rather than a
+committed file:
 
 ```bash
 dotnet user-secrets set "Auth:ApiKeys:0:Name" "workstation"
