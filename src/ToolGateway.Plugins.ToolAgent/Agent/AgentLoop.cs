@@ -227,13 +227,15 @@ public sealed class AgentLoop
                     : "A content filter stopped the model while it was requesting a tool (finish_reason 'content_filter'), so no tool was run.");
             }
 
+            // The tool-call turn is replayed as the model sent it, with only its tool calls normalized: providers can
+            // require their own fields on it (DeepSeek's thinking mode needs reasoning_content on the follow-up).
             var calls = NormalizeToolCalls(rawCalls);
-            messages.Add(new JsonObject
-            {
-                ["role"] = "assistant",
-                ["content"] = message["content"]?.DeepClone(),
-                ["tool_calls"] = calls.DeepClone()
-            });
+            var turn = (JsonObject)message.DeepClone();
+            turn["role"] = "assistant";
+            if (!turn.ContainsKey("content"))
+                turn["content"] = null;
+            turn["tool_calls"] = calls.DeepClone();
+            messages.Add(turn);
 
             for (var i = 0; i < calls.Count; i++)
             {

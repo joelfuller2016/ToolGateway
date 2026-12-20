@@ -81,6 +81,27 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
             Check(S(finalChoice?["finish_reason"]) == "stop", "A: finish_reason was not 'stop'");
         }
 
+        // --- A2. The tool-call turn is replayed with the model's own fields; only its tool calls are normalized ---
+        await using (var h = Harness.Create())
+        {
+            var withReasoning = FakeChatInference.ToolCalls((null, "weather__get_weather", """{"city":"Oslo"}"""));
+            var upstreamTurn = (JsonObject)withReasoning["choices"]![0]!["message"]!;
+            upstreamTurn["reasoning_content"] = "The user wants the weather in Oslo, so I call the weather tool.";
+            upstreamTurn["provider_state"] = new JsonObject { ["signature"] = "sig-123" };
+            h.Inference.Then(withReasoning).Then(FakeChatInference.Text("Sunny in Oslo."));
+            var request = Json("""{"model":"agent-small","messages":[{"role":"user","content":"What is the weather in Oslo?"}]}""");
+            await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+
+            var replayed = h.Inference.Requests.Count == 2
+                ? ((JsonArray)h.Inference.Requests[1]["messages"]!).OfType<JsonObject>().FirstOrDefault(m => S(m["role"]) == "assistant")
+                : null;
+            Check(S(replayed?["reasoning_content"]) == "The user wants the weather in Oslo, so I call the weather tool." &&
+                  S(replayed?["provider_state"]?["signature"]) == "sig-123",
+                $"A2: the replayed tool-call turn lost the model's own fields: {replayed?.ToJsonString() ?? "no follow-up request"}");
+            Check(S((replayed?["tool_calls"] as JsonArray)?[0]?["id"]) is { Length: > 0 },
+                $"A2: the replayed tool call was not normalized (no id): {replayed?.ToJsonString() ?? "no follow-up request"}");
+        }
+
         // --- B. Invalid calls get corrective errors; tools withheld past the budget ---
         await using (var h = Harness.Create(o => o.MaxInvalidToolCalls = 1))
         {
