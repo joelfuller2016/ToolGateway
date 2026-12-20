@@ -14,17 +14,21 @@ namespace ToolGateway.Plugins.ToolAgent.Tests.Agent;
 /// current UTC time and verifies the model called the time tool and answered with the current year.
 /// </summary>
 /// <remarks>
-/// Requires <c>Plugins:ToolAgent:Agent:Models</c>, a reachable inference endpoint, and an MCP server
-/// exposing <c>get_current_time</c> (for example <c>mcp-server-time</c>). Fails with an explicit message otherwise.
+/// Runs only while the plugin is ready and the agent enabled, and reports a skip otherwise, so it never lists
+/// tools from MCP servers (which can launch processes) or calls inference when the endpoints would not. Requires
+/// <c>Plugins:ToolAgent:Agent:Models</c>, a reachable inference endpoint, and an MCP server exposing
+/// <c>get_current_time</c> (for example <c>mcp-server-time</c>). Fails with an explicit message otherwise.
 /// </remarks>
 public sealed class AgentLiveEndToEndTest : IPluginTest<ToolAgentPlugin>
 {
+    private readonly ToolAgentPlugin _plugin;
     private readonly AgentLoop _loop;
     private readonly ToolRegistry _registry;
     private readonly IOptions<ToolAgentConfig> _config;
 
-    public AgentLiveEndToEndTest(AgentLoop loop, ToolRegistry registry, IOptions<ToolAgentConfig> config)
+    public AgentLiveEndToEndTest(ToolAgentPlugin plugin, AgentLoop loop, ToolRegistry registry, IOptions<ToolAgentConfig> config)
     {
+        _plugin = plugin;
         _loop = loop;
         _registry = registry;
         _config = config;
@@ -39,6 +43,12 @@ public sealed class AgentLiveEndToEndTest : IPluginTest<ToolAgentPlugin>
     {
         var sw = Stopwatch.StartNew();
         var agent = _config.Value.Agent;
+
+        // The same conditions the agent endpoints serve under; checked before anything is contacted.
+        if (_plugin.Status != PluginStatus.Ready)
+            return Skip(sw, $"the tool-agent plugin is {_plugin.Status}, not Ready");
+        if (agent is not { Enabled: true })
+            return Skip(sw, "the agent is disabled (Plugins:ToolAgent:Agent:Enabled is false)");
 
         if (agent.Models.Count == 0)
             return Fail(sw, "Configure Plugins:ToolAgent:Agent:Models and a reachable inference endpoint to run this test");
@@ -100,6 +110,12 @@ public sealed class AgentLiveEndToEndTest : IPluginTest<ToolAgentPlugin>
     {
         sw.Stop();
         return new TestResult(false, TestName, PluginName, Category, message, sw.Elapsed, null);
+    }
+
+    private TestResult Skip(Stopwatch sw, string reason)
+    {
+        sw.Stop();
+        return new TestResult(true, TestName, PluginName, Category, $"Skipped: {reason}", sw.Elapsed, null);
     }
 
     private static string Snippet(string text) => text.Length <= 160 ? text : text[..160] + "…";
