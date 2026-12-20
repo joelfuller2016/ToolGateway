@@ -53,10 +53,12 @@ to execute two real tool loops, one JSON and one SSE; add `--model dell-qwen` to
 Qwen. The verifier requires a successful tool trace, at least two inference calls and
 a nonempty final answer from the requested model: both the JSON and SSE responses must
 name that model and finish with `stop`, so a generation cut off by its length limit or
-a content filter fails. It rejects missing/wrong tokens, malformed/truncated SSE,
-and results that only describe a tool without executing it. SSE must arrive as
-complete `data:` events separated by blank lines and end with exactly one `[DONE]`;
-keep-alive comments are allowed. Redirects are disabled.
+a content filter fails. Trace fields must have the agent's types (an integer inference
+count, string tool names and boolean error flags), and executed tools must have valid
+gateway tool names before they are counted or reported. It rejects missing/wrong
+tokens, malformed/truncated SSE, and results that only describe a tool without
+executing it. SSE must arrive as complete `data:` events separated by blank lines and
+end with exactly one `[DONE]`; keep-alive comments are allowed. Redirects are disabled.
 Optional `--report <new-file>` writes token-free status, timing and tool names; it does
 not log prompts, outputs or tool arguments. Default socket timeout is 960 seconds;
 the agent has a 900-second total deadline and 600 seconds per completion.

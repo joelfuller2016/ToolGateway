@@ -3,10 +3,13 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")  # the gateway's tool naming rule
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -65,6 +68,19 @@ def extract_stream(body):
             "tool_trace": trace}
 
 
+def trace_summary(trace):
+    """Return the inference count and executed tool names of a trace whose fields have the agent's types."""
+    if not isinstance(trace, dict) or type(trace.get("inference_calls")) is not int or not isinstance(trace.get("calls"), list):
+        raise ValueError("Invalid tool trace")
+    if any(not isinstance(call, dict) or not isinstance(call.get("name"), str) or type(call.get("is_error")) is not bool
+           for call in trace["calls"]):
+        raise ValueError("Invalid tool trace entry")
+    executed = [call["name"] for call in trace["calls"] if not call["is_error"]]
+    if any(not TOOL_NAME.fullmatch(name) for name in executed):
+        raise ValueError("Invalid executed tool name")
+    return trace["inference_calls"], executed
+
+
 def verify(base, token, model, timeout, generate=False, expected_tool="gateway__gateway_status"):
     base = validate_base(base)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
@@ -99,29 +115,20 @@ def verify(base, token, model, timeout, generate=False, expected_tool="gateway__
             status, body, elapsed = request("/chat/completions", token, {
                 "model": model, "stream": stream, "tool_trace": True,
                 "messages": [{"role": "user", "content": f"Call {expected_tool} and report the current gateway status using its result."}]})
-            content, trace = "", {}
+            passed, inference_calls, executed = False, None, []
             try:
                 if status == 200:
                     result = extract_stream(body) if stream else json.loads(body)
-                    if result.get("model") != model:
-                        raise ValueError("Completion names another model")
-                    if result["choices"][0].get("finish_reason") != "stop":
-                        raise ValueError("Completion ended before its final answer")
-                    content = result["choices"][0]["message"].get("content") or ""
-                    trace = result.get("tool_trace", {})
-                if not isinstance(content, str) or not isinstance(trace, dict) or not isinstance(trace.get("calls", []), list):
-                    raise ValueError("Invalid completion or trace structure")
-                calls = trace.get("calls", [])
-                if any(not isinstance(call, dict) for call in calls):
-                    raise ValueError("Invalid tool trace entry")
-                executed = any(call.get("name") == expected_tool and call.get("is_error") is False for call in calls)
-                passed = bool(content.strip()) and executed and trace.get("inference_calls", 0) >= 2
+                    choice = result["choices"][0]
+                    content = choice["message"].get("content")
+                    inference_calls, executed = trace_summary(result.get("tool_trace"))
+                    passed = (result.get("model") == model and choice.get("finish_reason") == "stop"
+                              and isinstance(content, str) and bool(content.strip())
+                              and expected_tool in executed and inference_calls >= 2)
             except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-                passed = False
-                trace = {}
+                passed, inference_calls, executed = False, None, []
             checks.append({"check": "agent_sse" if stream else "agent_json", "passed": passed, "status": status,
-                           "seconds": elapsed, "inference_calls": trace.get("inference_calls"),
-                           "executed_tools": [call.get("name") for call in trace.get("calls", []) if call.get("is_error") is False]})
+                           "seconds": elapsed, "inference_calls": inference_calls, "executed_tools": executed})
     return {"base_url": base, "model": model, "generation_requested": generate, "checks": checks,
             "passed": all(check["passed"] for check in checks), "uses_https": base.startswith("https://")}
 

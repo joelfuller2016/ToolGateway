@@ -29,7 +29,7 @@ def fake_agent(state):
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 state["requests"].append(request)
                 model, finish = state.get("model", request["model"]), state.get("finish", "stop")
-                trace = {"inference_calls": 2, "calls": [{"name": "gateway__gateway_status", "is_error": False}] if state["tool"] else []}
+                trace = state.get("trace") or {"inference_calls": 2, "calls": [{"name": "gateway__gateway_status", "is_error": False}] if state["tool"] else []}
                 if request["stream"]:
                     content_type = "text/event-stream"
                     chunks = [{"model": model, "choices": [{"delta": {"role": "assistant", "content": "Ready"}, "finish_reason": None}]},
@@ -152,6 +152,24 @@ class CandidateTests(unittest.TestCase):
                  'data: {"choices":[{"delta":{"content":" more"},"finish_reason":null}]}\n\ndata: [DONE]\n\n')
         with self.assertRaises(ValueError):
             extract_stream(early)
+
+    def test_http_verifier_rejects_malformed_trace_fields_and_keeps_them_out_of_reports(self):
+        status, state = {"name": "gateway__gateway_status", "is_error": False}, {"tool": True, "requests": []}
+        with fake_agent(state) as base:
+            for trace in [{"inference_calls": 2.25, "calls": [status]},
+                          {"inference_calls": 2, "calls": [status, {"name": {"arguments": "fixture-arguments"}, "is_error": False}]},
+                          {"inference_calls": 2, "calls": [status, {"name": "fixture arguments", "is_error": False}]},
+                          {"inference_calls": 2, "calls": [status, {"name": "gateway__gateway_plugins", "is_error": "false"}]}]:
+                state["trace"] = trace
+                with self.subTest(trace=trace):
+                    report = verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)
+                    self.assertEqual({"agent_json": False, "agent_sse": False}, agent_checks(report))
+                    self.assertNotIn("fixture", json.dumps(report))
+            state["trace"] = {"inference_calls": 2, "calls": [{"name": "functions.gateway_status", "is_error": True}, status]}
+            report = verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)
+        self.assertTrue(report["passed"])
+        self.assertEqual([["gateway__gateway_status"]] * 2,
+                         [check["executed_tools"] for check in report["checks"] if check["check"].startswith("agent_")])
 
 
 if __name__ == "__main__":
