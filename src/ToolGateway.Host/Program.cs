@@ -32,7 +32,18 @@ using ToolGateway.Plugins.JobOps;
 using ToolGateway.Plugins.JobOps.HealthChecks;
 using ToolGateway.Plugins.RxResume;
 using ToolGateway.Plugins.RxResume.HealthChecks;
+using ToolGateway.Host.Security;
 using Yarp.ReverseProxy.Forwarder;
+
+// ---------------------------------------------------------------------------
+// CLI: mint an API key without starting the host
+//   dotnet run -- generate-api-key --name <client> --scopes chat,tools.invoke
+// ---------------------------------------------------------------------------
+if (ApiKeyCommand.IsInvocation(args))
+{
+    Environment.ExitCode = ApiKeyCommand.Run(args, Console.Out, Console.Error);
+    return;
+}
 
 var builder = WebApplication.CreateBuilder(args);
 var accountMode = AccountMode.Configure(builder);
@@ -59,6 +70,13 @@ builder.Services.AddRazorComponents()
 // OpenAPI
 // ---------------------------------------------------------------------------
 builder.Services.AddOpenApi();
+
+// ---------------------------------------------------------------------------
+// Authentication & authorization (API keys + optional OAuth JWT bearer)
+// Fails startup if the Auth section is invalid. An account worker also accepts
+// its worker key, the credential its own middleware requires on every request.
+// ---------------------------------------------------------------------------
+builder.Services.AddGatewayAuth(builder.Configuration, accountMode);
 
 // ---------------------------------------------------------------------------
 // Core gateway services
@@ -94,6 +112,8 @@ builder.Services.AddSingleton<ProxyApiRegistry>();
 builder.Services.AddSingleton<ProxyLogService>();
 builder.Services.AddHttpForwarder();
 builder.Services.AddHttpClient();
+// A plain client with the gateway's base address; it carries no credential. The gateway's own authenticated
+// calls to its API use GatewayHttpClients.Self, registered by AddGatewayAuth.
 builder.Services.AddHttpClient("ToolGateway", client =>
 {
     var urls = builder.Configuration["urls"] ?? "http://localhost:5234";
@@ -487,13 +507,19 @@ if (!app.Environment.IsDevelopment())
     app.UseHsts();
 }
 
+app.UseStaticFiles();
+
+// Authentication must run before authorization and before antiforgery/endpoint execution.
+app.UseAuthentication();
+app.UseAuthorization();
+
 // Proxy logging middleware captures request/response bodies for /proxy/* routes.
-// Placed after exception handler so unhandled errors get a proper error page.
+// Placed after authorization so rejected (401/403) requests never have their bodies captured,
+// and after the exception handler so unhandled errors still get a proper error page.
 app.UseMiddleware<ProxyLoggingMiddleware>();
 
-app.UseStaticFiles();
 app.UseAntiforgery();
-app.MapOpenApi();
+app.MapOpenApi().RequireAuthorization(GatewayScopes.InternalPolicy);
 
 // ---------------------------------------------------------------------------
 // Initialize proxy registry
@@ -513,7 +539,7 @@ app.MapHealthChecks("/health");
 app.MapHealthChecks("/health/live", new HealthCheckOptions
 {
     Predicate = _ => false // Liveness probe: just checks the process is up.
-});
+}).AllowAnonymous(); // Reveals nothing but process liveness; safe for external probes.
 app.MapHealthChecks("/health/ready");
 app.MapHealthChecks("/health/plugins", new HealthCheckOptions
 {
@@ -934,6 +960,7 @@ app.Map("/proxy/{apiName}/{**catchAll}", async (
     HttpContext httpContext,
     IHttpForwarder forwarder,
     ProxyApiRegistry registry,
+    GatewayCredentialFilter credentialFilter,
     string apiName,
     string? catchAll) =>
 {
@@ -966,8 +993,8 @@ app.Map("/proxy/{apiName}/{**catchAll}", async (
         httpContext.Request.Path = remainder.HasValue ? remainder : "/";
     }
 
-    // Custom transformer injects default headers on the outgoing request
-    var transformer = new ProxyHttpTransformer(apiName, apiConfig.DefaultHeaders);
+    // Custom transformer drops the gateway's own credential and injects default headers on the outgoing request
+    var transformer = new ProxyHttpTransformer(apiName, apiConfig.DefaultHeaders, credentialFilter);
 
     var error = await forwarder.SendAsync(httpContext, apiConfig.BaseUrl.TrimEnd('/'),
         proxyHttpClient, requestConfig, transformer);

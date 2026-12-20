@@ -13,9 +13,9 @@ namespace ToolGateway.Host.Tests;
 /// </summary>
 public sealed class ProxyCrudEndpointTest : IPluginTest<ProxyGatewayMarker>
 {
-    private readonly IConfiguration _configuration;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public ProxyCrudEndpointTest(IConfiguration configuration) => _configuration = configuration;
+    public ProxyCrudEndpointTest(IHttpClientFactory httpClientFactory) => _httpClientFactory = httpClientFactory;
 
     public string TestName => "proxy-crud-endpoints";
     public string Description => "Tests POST, GET, DELETE /api/proxy/apis with a temporary test entry";
@@ -26,10 +26,10 @@ public sealed class ProxyCrudEndpointTest : IPluginTest<ProxyGatewayMarker>
     {
         var sw = Stopwatch.StartNew();
         var errors = new List<string>();
-        var baseUrl = GetBaseUrl();
         var testApiName = $"__test-{Guid.NewGuid():N}__";
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(5);
 
         try
         {
@@ -44,22 +44,22 @@ public sealed class ProxyCrudEndpointTest : IPluginTest<ProxyGatewayMarker>
                 DefaultHeaders = new Dictionary<string, string>()
             };
 
-            var createResponse = await client.PostAsJsonAsync($"{baseUrl}/api/proxy/apis", payload, ct);
+            var createResponse = await client.PostAsJsonAsync("/api/proxy/apis", payload, ct);
             if (!createResponse.IsSuccessStatusCode)
                 errors.Add($"POST /api/proxy/apis returned {(int)createResponse.StatusCode}");
 
             // READ — GET /api/proxy/apis/{name}
-            var getResponse = await client.GetAsync($"{baseUrl}/api/proxy/apis/{testApiName}", ct);
+            var getResponse = await client.GetAsync($"/api/proxy/apis/{testApiName}", ct);
             if (!getResponse.IsSuccessStatusCode)
                 errors.Add($"GET /api/proxy/apis/{testApiName} returned {(int)getResponse.StatusCode}");
 
             // DELETE — DELETE /api/proxy/apis/{name}
-            var deleteResponse = await client.DeleteAsync($"{baseUrl}/api/proxy/apis/{testApiName}", ct);
+            var deleteResponse = await client.DeleteAsync($"/api/proxy/apis/{testApiName}", ct);
             if (!deleteResponse.IsSuccessStatusCode)
                 errors.Add($"DELETE /api/proxy/apis/{testApiName} returned {(int)deleteResponse.StatusCode}");
 
             // VERIFY DELETED — should 404
-            var verifyResponse = await client.GetAsync($"{baseUrl}/api/proxy/apis/{testApiName}", ct);
+            var verifyResponse = await client.GetAsync($"/api/proxy/apis/{testApiName}", ct);
             if (verifyResponse.StatusCode != HttpStatusCode.NotFound)
                 errors.Add($"After delete, GET returned {(int)verifyResponse.StatusCode} (expected 404)");
         }
@@ -68,7 +68,7 @@ public sealed class ProxyCrudEndpointTest : IPluginTest<ProxyGatewayMarker>
             errors.Add($"CRUD test failed: {ex.Message}");
 
             // Cleanup attempt
-            try { await client.DeleteAsync($"{baseUrl}/api/proxy/apis/{testApiName}", ct); }
+            try { await client.DeleteAsync($"/api/proxy/apis/{testApiName}", ct); }
             catch { /* best effort */ }
         }
 
@@ -84,11 +84,5 @@ public sealed class ProxyCrudEndpointTest : IPluginTest<ProxyGatewayMarker>
         return new TestResult(true, TestName, PluginName, Category,
             "Proxy CRUD cycle passed: create → read → delete → verify-deleted",
             sw.Elapsed, null);
-    }
-
-    private string GetBaseUrl()
-    {
-        var urls = _configuration["urls"] ?? "http://localhost:5234";
-        return urls.Split(';').First().Trim();
     }
 }

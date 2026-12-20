@@ -47,7 +47,11 @@ public sealed class AccountMode(string id, string directory, string accessKey)
             ["AllowedHosts"] = "127.0.0.1;localhost",
             ["Mcp:ApiKey"] = key,
             ["Logging:LogLevel:Default"] = "Warning",
-            ["AccountMode:Id"] = id
+            ["AccountMode:Id"] = id,
+            // Gateway authentication stays on and accepts this worker's key (ApiKeyAuthenticationHandler). It never
+            // trusts loopback callers: every caller of a worker connects over loopback.
+            ["Auth:Enabled"] = "true",
+            ["Auth:TrustLoopbackForInternal"] = "false"
         };
         foreach (var plugin in new[] { "OpenCli", "FlareSolverr", "JobSpy", "ResumeMatcherAI", "AiCounsel",
                      "JobSync", "LinkedInJobsScraper", "LinkedInMcp", "LinkedInEasyApply", "JobFunnel",
@@ -66,22 +70,32 @@ public sealed class AccountMode(string id, string directory, string accessKey)
     }
 
     /// <summary>
-    /// Whether a worker key is an RFC 6750 bearer token (b64token) that the header parser in <see cref="Use"/>
-    /// hands back unchanged. Any other key would pass startup, then fail every request with 401.
+    /// Whether a worker key is an RFC 6750 bearer token (b64token) that the header parser in
+    /// <see cref="IsWorkerAuthorization"/> hands back unchanged. Any other key would pass startup, then fail every
+    /// request with 401.
     /// </summary>
     private static bool BearerKeyUsable(string key) =>
         Regex.IsMatch(key, @"\A[A-Za-z0-9._~+/-]+=*\z") &&
         AuthenticationHeaderValue.TryParse("Bearer " + key, out var header) && header.Parameter == key;
+
+    /// <summary>
+    /// Whether an <c>Authorization</c> header value carries this worker's key as a bearer token. The worker's own check
+    /// in <see cref="Use"/> and gateway authentication (<see cref="ToolGateway.Host.Security.ApiKeyAuthenticationHandler"/>)
+    /// both call it, so the two read the key from a request the same way.
+    /// </summary>
+    public bool IsWorkerAuthorization(string? authorization)
+    {
+        var token = AuthenticationHeaderValue.TryParse(authorization, out var header) &&
+            header.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) ? header.Parameter?.Trim() ?? "" : "";
+        return CryptographicOperations.FixedTimeEquals(SHA256.HashData(Encoding.UTF8.GetBytes(token)), _keyHash);
+    }
 
     /// <summary>Authenticate every worker request and expose the restricted account surface.</summary>
     public void Use(WebApplication app)
     {
         app.Use(async (context, next) =>
         {
-            var token = AuthenticationHeaderValue.TryParse(context.Request.Headers.Authorization.ToString(), out var header) &&
-                header.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) ? header.Parameter?.Trim() ?? "" : "";
-            var received = SHA256.HashData(Encoding.UTF8.GetBytes(token));
-            if (!CryptographicOperations.FixedTimeEquals(received, _keyHash))
+            if (!IsWorkerAuthorization(context.Request.Headers.Authorization.ToString()))
             {
                 context.Response.StatusCode = 401;
                 return;

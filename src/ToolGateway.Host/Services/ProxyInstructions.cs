@@ -109,7 +109,11 @@ public static class ProxyInstructions
                 - Content-Type: application/json
 
                 Default headers are only added if the client request does not
-                already include that header. Client headers always take precedence.
+                already include that header. Client headers always take precedence,
+                except the gateway's own credential: X-API-Key, and an Authorization
+                header the gateway authenticated with (a tgk_ key, or an OAuth token
+                when Auth:Jwt is configured), are removed before forwarding, so the
+                backend's default credential applies instead.
 
                 Configure default headers in the API Proxy Config page or in
                 appsettings.json:
