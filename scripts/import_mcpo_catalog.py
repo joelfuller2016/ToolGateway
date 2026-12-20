@@ -167,6 +167,10 @@ def is_loopback(host):
 def string_map(value):
     if not isinstance(value, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in value.items()):
         raise CatalogError("Environment and headers must map strings to strings")
+    # ASP.NET configuration keys ignore case (a case-only duplicate stops the file from loading) and ':' separates
+    # sections, so such names would not reach ToolAgent as written. casefold covers every .NET case-insensitive pair.
+    if len({key.casefold() for key in value}) != len(value) or any(not key or ":" in key for key in value):
+        raise CatalogError("Environment and header names must be nonempty, unique ignoring case and free of ':'")
     return dict(value)
 
 

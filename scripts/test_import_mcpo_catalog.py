@@ -91,6 +91,13 @@ class CatalogImportTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(len(convert({"mcpServers": {"remote": source}})["Plugins"]["ToolAgent"]["McpServers"]), 1)
 
+    def test_header_and_environment_names_survive_aspnet_configuration(self):
+        # The JSON configuration provider throws on keys that differ only in case and reads ':' as a section path.
+        for field, source in [("headers", {"url": "https://example.com/mcp"}), ("env", {"command": "server"})]:
+            for names in [{"X-Test": "1", "x-test": "2"}, {"\u03c3": "1", "\u03c2": "2"}, {"A:B": "1"}, {"": "1"}]:
+                with self.subTest(field=field, names=names), self.assertRaises(CatalogError):
+                    convert({"mcpServers": {"bad": {**source, field: names}}})
+
     def test_duplicate_aliases_and_conflicting_filters_fail(self):
         with self.assertRaises(ValueError):
             convert({"mcpServers": {"one": {"command": "server"}, "two": {"command": "server"}}})
