@@ -155,6 +155,43 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
             Check(result.InferenceCalls == 3 && result.Content == "Oslo and Bergen are sunny.", $"C: result was '{result.Content}' after {result.InferenceCalls} calls");
         }
 
+        // --- C2. A forced final answer that only requests more tools is an inference error, not an empty answer ---
+        await using (var h = Harness.Create(o => o.MaxToolRounds = 1))
+        {
+            h.Inference
+                .Then(FakeChatInference.ToolCalls(("f1", "weather__get_weather", """{"city":"Oslo"}""")))
+                .Then(FakeChatInference.ToolCalls(("f2", "weather__get_weather", """{"city":"Bergen"}""")));
+            var request = Json("""{"model":"agent-small","messages":[{"role":"user","content":"Weather in Oslo and Bergen?"}]}""");
+            try
+            {
+                var result = await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+                errors.Add($"C2: a forced final answer with only tool calls was returned as content '{result.Content}' " +
+                           $"with finish_reason '{S(result.Response["choices"]?[0]?["finish_reason"])}'");
+            }
+            catch (InferenceException ex)
+            {
+                Check(ex.Message.Contains("tool budget was exhausted", StringComparison.Ordinal), $"C2: error was '{ex.Message}'");
+            }
+
+            Check(h.Source.Calls.Count == 1, $"C2: expected only the first round's call to run, got {h.Source.Calls.Count}");
+        }
+
+        // A forced final answer that has text alongside stray tool calls keeps the text and drops the calls.
+        await using (var h = Harness.Create(o => o.MaxToolRounds = 1))
+        {
+            var answerWithCalls = FakeChatInference.ToolCalls(("g2", "weather__get_weather", """{"city":"Bergen"}"""));
+            answerWithCalls["choices"]![0]!["message"]!["content"] = "Oslo is sunny.";
+            h.Inference
+                .Then(FakeChatInference.ToolCalls(("g1", "weather__get_weather", """{"city":"Oslo"}""")))
+                .Then(answerWithCalls);
+            var request = Json("""{"model":"agent-small","messages":[{"role":"user","content":"Weather in Oslo and Bergen?"}]}""");
+            var result = await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+            var choice = result.Response["choices"]?[0];
+            Check(result.Content == "Oslo is sunny." && (choice?["message"] as JsonObject)?.ContainsKey("tool_calls") == false &&
+                  S(choice?["finish_reason"]) == "stop",
+                $"C2: a forced final answer with text was not returned as that text: {result.Response.ToJsonString()}");
+        }
+
         // --- D. Missing ids are generated; calls beyond the per-step cap are skipped ---
         await using (var h = Harness.Create(o => o.MaxToolCallsPerRound = 1))
         {

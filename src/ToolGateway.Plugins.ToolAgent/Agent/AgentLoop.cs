@@ -244,6 +244,17 @@ public sealed class AgentLoop
             messages.Add(new JsonObject { ["role"] = "user", ["content"] = BudgetExhaustedPrompt });
             final = await CompleteAsync(request, preparation, messages, null, usage, ct).ConfigureAwait(false);
             inferenceCalls++;
+
+            // A model that ignores the prompt can answer with another tool request and nothing else. Its calls are
+            // removed from the response, so returning it would look like a completed answer with no content.
+            var forced = FirstMessage(final)!;
+            if (forced["tool_calls"] is JsonArray { Count: > 0 } &&
+                string.IsNullOrWhiteSpace(ContentText(forced["content"])) &&
+                string.IsNullOrWhiteSpace(GetString(forced["refusal"])))
+            {
+                throw new InferenceException(
+                    "The model requested more tools after the tool budget was exhausted and gave no answer.");
+            }
         }
 
         return BuildResult(final, preparation, usage, trace, inferenceCalls, selection);
