@@ -238,6 +238,9 @@ public sealed class ToolRegistry : IAsyncDisposable
         if (!forceRefresh && snapshot is not null && snapshot.ExpiresAt > _timeProvider.GetUtcNow())
             return snapshot;
 
+        // A caller that has already given up does not start a refresh it would never wait for.
+        ct.ThrowIfCancellationRequested();
+
         // A refresh in flight is joined even by a forced refresh, since it is listing the sources now, so concurrent
         // callers cause one fan-out instead of re-listing every source once per caller.
         TaskCompletionSource<CatalogSnapshot>? started = null;
