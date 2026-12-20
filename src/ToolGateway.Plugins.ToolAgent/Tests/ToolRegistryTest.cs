@@ -88,6 +88,39 @@ public sealed class ToolRegistryTest : IPluginTest<ToolAgentPlugin>
         Check(catalog.Tools.Single(t => t.OriginalName == "get_weather").Name == "weather__get_weather",
             "The already-valid name get_weather did not keep its exact qualified name");
 
+        // --- Names stay bound to their tool across refreshes ------------------
+        // A server that first lists only get.weather and later adds get_weather must not move the first advertised name.
+        var evolving = new FakeToolSource("weather", [new SourceTool("get.weather", "Dotted", default)]);
+        await using (var stable = new ToolRegistry([evolving], config, NullLogger<ToolRegistry>.Instance, clock))
+        {
+            var firstName = (await stable.GetCatalogAsync(false, ct)).Tools.Single().Name;
+            evolving.Tools = [.. evolving.Tools, new SourceTool("get_weather", "Plain", default)];
+            var refreshed = await stable.GetCatalogAsync(true, ct);
+            Check(refreshed.Tools.Single(t => t.OriginalName == "get.weather").Name == firstName,
+                $"get.weather moved from '{firstName}' when get_weather appeared");
+            Check(refreshed.Tools.Single(t => t.OriginalName == "get_weather").Name == "weather__get_weather" &&
+                  firstName != "weather__get_weather", $"get_weather did not get its own plain name (get.weather is '{firstName}')");
+            await stable.InvokeAsync(firstName, Json("{}"), ct);
+            Check(evolving.Calls.LastOrDefault().Tool == "get.weather",
+                $"After the refresh '{firstName}' called '{evolving.Calls.LastOrDefault().Tool}' instead of get.weather");
+        }
+
+        // Two different tools that still map to one name are both withheld; a tool listed twice is one tool.
+        var hashedName = ToolNaming.Qualify("clash", "get.weather");
+        var clashing = new FakeToolSource("clash",
+        [
+            new SourceTool("get.weather", null, default),
+            new SourceTool(hashedName["clash__".Length..], null, default),
+            new SourceTool("other", null, default),
+            new SourceTool("other", null, default)
+        ]);
+        await using (var clashRegistry = new ToolRegistry([clashing], config, NullLogger<ToolRegistry>.Instance, clock))
+        {
+            var clashNames = (await clashRegistry.GetCatalogAsync(false, ct)).Tools.Select(t => t.Name).ToList();
+            Check(clashNames.SequenceEqual(["clash__other"]),
+                $"Expected only clash__other when two tools share '{hashedName}', got [{string.Join(", ", clashNames)}]");
+        }
+
         // --- Caching ----------------------------------------------------------
         var listsBefore = weather.ListCount;
         await registry.GetCatalogAsync(false, ct);

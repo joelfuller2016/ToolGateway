@@ -295,27 +295,26 @@ public sealed class ToolRegistry : IAsyncDisposable
         {
             var exposed = 0;
 
-            // Tools whose names are already valid claim their exact qualified name first, so a tool
-            // named "get_weather" is never displaced by "get.weather" (which sanitizes to the same
-            // name) and models calling the obvious name reach the obvious tool.
-            var ordered = tools
-                .OrderBy(t => ToolNaming.IsValid(t.Name) ? 0 : 1)
-                .ThenBy(t => t.Name, StringComparer.Ordinal);
+            // A gateway name depends only on the source and the tool's own name (see ToolNaming.Qualify), so it keeps
+            // calling the same tool across refreshes. If two different tools still map to one name, neither is
+            // exposed: which one won would depend on the other tools listed at the time.
+            var claims = tools
+                .Where(t => !string.IsNullOrWhiteSpace(t.Name))
+                .GroupBy(t => ToolNaming.Qualify(source.Name, t.Name), StringComparer.Ordinal)
+                .OrderBy(g => g.Key, StringComparer.Ordinal);
 
-            foreach (var tool in ordered)
+            foreach (var claim in claims)
             {
-                if (string.IsNullOrWhiteSpace(tool.Name))
-                    continue;
-
-                var name = ToolNaming.Qualify(source.Name, tool.Name);
-                if (entries.ContainsKey(name))
-                    name = ToolNaming.Disambiguate(name, $"{source.Name}/{tool.Name}");
-                if (entries.ContainsKey(name))
+                var name = claim.Key;
+                var claimants = claim.DistinctBy(t => t.Name, StringComparer.Ordinal).ToList(); // a repeated listing is one tool
+                if (claimants.Count > 1 || entries.ContainsKey(name))
                 {
-                    _logger.LogWarning("Skipping tool {Tool} from {Source}: name collision", tool.Name, source.Name);
+                    _logger.LogWarning("Skipping tool(s) {Tools} from {Source}: they map to the gateway name {Name} more than once",
+                        string.Join(", ", claimants.Select(t => t.Name)), source.Name, name);
                     continue;
                 }
 
+                var tool = claimants[0];
                 var descriptor = new ToolDescriptor(
                     name,
                     source.Name,

@@ -17,25 +17,26 @@ public static class ToolNaming
 
     private const int HashSuffixLength = 8;
 
-    /// <summary>Returns <c>source__tool</c>, sanitized and shortened with a stable hash when too long.</summary>
+    /// <summary>
+    /// Returns <c>source__tool</c>. A name that is already valid keeps that plain form; a name that has to be
+    /// sanitized or shortened gets a short stable hash of the original <c>source/tool</c> pair instead.
+    /// </summary>
+    /// <remarks>
+    /// The result depends only on the source and the tool's own name, never on the other tools listed with it,
+    /// so an advertised name keeps calling the same tool after a refresh: <c>get.weather</c> is always
+    /// <c>weather__get_weather_&lt;hash&gt;</c> and can never take over (or lose) <c>weather__get_weather</c>.
+    /// </remarks>
     public static string Qualify(string source, string tool)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(tool);
 
-        var name = Sanitize(source) + Separator + Sanitize(tool);
-        return name.Length <= MaxLength ? name : WithHashSuffix(name, $"{source}/{tool}");
-    }
-
-    /// <summary>
-    /// Returns a variant of <paramref name="name"/> that is distinct from colliding names by appending
-    /// a stable hash of <paramref name="identity"/> (for example <c>source/originalTool</c>).
-    /// </summary>
-    public static string Disambiguate(string name, string identity)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        ArgumentException.ThrowIfNullOrWhiteSpace(identity);
-        return WithHashSuffix(name, identity);
+        var sanitizedSource = Sanitize(source);
+        var sanitizedTool = Sanitize(tool);
+        var name = sanitizedSource + Separator + sanitizedTool;
+        var changed = !string.Equals(sanitizedSource, source, StringComparison.Ordinal) ||
+                      !string.Equals(sanitizedTool, tool, StringComparison.Ordinal);
+        return changed || name.Length > MaxLength ? WithHashSuffix(name, $"{source}/{tool}") : name;
     }
 
     /// <summary>True when <paramref name="name"/> is a valid OpenAI-compatible function name.</summary>
@@ -52,6 +53,7 @@ public static class ToolNaming
 
     private static bool IsAllowed(char c) => char.IsAsciiLetterOrDigit(c) || c is '_' or '-';
 
+    // Shortens first, then appends the hash, so the result always fits MaxLength.
     private static string WithHashSuffix(string name, string identity)
     {
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..HashSuffixLength];

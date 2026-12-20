@@ -28,15 +28,23 @@ public sealed class ToolNamingAndConfigTest : IPluginTest<ToolAgentPlugin>
 
         // --- Naming -----------------------------------------------------------
         Check(ToolNaming.Qualify("github", "search_code") == "github__search_code", "Simple name not qualified as source__tool");
-        Check(ToolNaming.Qualify("fs", "read file.v2") == "fs__read_file_v2", "Disallowed characters not replaced with underscores");
+
+        // A name that needs sanitizing keeps its readable form plus a hash of the original, so it never equals
+        // (and can never take over) the plain name of another tool.
+        var sanitized = ToolNaming.Qualify("fs", "read file.v2");
+        Check(sanitized.StartsWith("fs__read_file_v2_", StringComparison.Ordinal) && sanitized.Length == "fs__read_file_v2_".Length + 8 &&
+              ToolNaming.IsValid(sanitized), $"Sanitized name did not get an identity hash: '{sanitized}'");
+        Check(sanitized == ToolNaming.Qualify("fs", "read file.v2"), "Sanitized name is not stable");
+        Check(sanitized != ToolNaming.Qualify("fs", "read.file v2"), "Two originals that sanitize alike got the same name");
+        Check(ToolNaming.Qualify("fs", "read_file_v2") == "fs__read_file_v2", "An already-valid name was given a hash suffix");
 
         var longName = ToolNaming.Qualify("server", new string('a', 100));
         Check(longName.Length == ToolNaming.MaxLength && ToolNaming.IsValid(longName), $"Long name not shortened to 64 valid chars ({longName.Length})");
         Check(longName == ToolNaming.Qualify("server", new string('a', 100)), "Long name shortening is not stable");
         Check(longName != ToolNaming.Qualify("server", new string('a', 99) + "b"), "Different long names collided after shortening");
-
-        var disambiguated = ToolNaming.Disambiguate("fs__read_file", "fs/read.file");
-        Check(disambiguated != "fs__read_file" && ToolNaming.IsValid(disambiguated), "Disambiguated name is not distinct and valid");
+        var longDotted = ToolNaming.Qualify("server", new string('a', 100) + ".x");
+        Check(longDotted.Length == ToolNaming.MaxLength && ToolNaming.IsValid(longDotted) && longDotted != longName,
+            $"Long sanitized name is not a distinct 64-char valid name ('{longDotted}')");
 
         Check(!ToolNaming.IsValid(""), "Empty name reported valid");
         Check(!ToolNaming.IsValid(new string('a', 65)), "65-char name reported valid");
