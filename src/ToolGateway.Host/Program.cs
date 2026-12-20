@@ -653,13 +653,16 @@ api.MapPost("/proxy/apis", async (ProxyApiConfig config, ProxyApiRegistry reg) =
     if (!Uri.TryCreate(config.BaseUrl, UriKind.Absolute, out var uri) ||
         (uri.Scheme != "http" && uri.Scheme != "https"))
         return Results.BadRequest(new { Error = "BaseUrl must be a valid http or https URL." });
-    if (accountMode is not null) config.Enabled = false;
-    await reg.AddOrUpdateAsync(config);
+    if (accountMode is null)
+        await reg.AddOrUpdateAsync(config);
+    else if (await accountMode.SaveConnectionAsync(reg, config) is { } refused)
+        return Results.BadRequest(new { Error = refused });
     return Results.Ok(config);
 });
 
 api.MapDelete("/proxy/apis/{name}", async (string name, ProxyApiRegistry reg) =>
-    await reg.RemoveAsync(name) ? Results.Ok() : Results.NotFound());
+    await (accountMode is null ? reg.RemoveAsync(name) : accountMode.DeleteConnectionAsync(reg, name))
+        ? Results.Ok() : Results.NotFound());
 
 api.MapGet("/proxy/logs", (ProxyLogService logs, string? apiName) =>
     Results.Ok(apiName is not null ? logs.GetByApi(apiName) : logs.GetAll()));

@@ -202,6 +202,19 @@ def main() -> None:
                     assert isinstance(row, dict) and row[field] == name, f"GET {path} did not return the saved {field}"
                     alice.request(path, method="DELETE")
                     alice.request(path, expected=404)
+            # Connections are looked up ignoring case: a second spelling of a saved name is refused, the saved
+            # spelling still updates, and a delete in any letter case removes the stored row, not just the cache.
+            alice.request("/api/proxy/apis", {"name": "Work", "baseUrl": "https://example.test"}, "POST")
+            error = alice.request("/api/proxy/apis", {"name": "work", "baseUrl": "https://example.test"}, "POST",
+                                  expected=400)["error"]
+            assert "letter case" in error, error
+            alice.request("/api/proxy/apis", {"name": "Work", "baseUrl": "https://example.test/v2"}, "POST")
+            assert [api["name"] for api in alice.request("/api/proxy/apis") if api["name"].lower() == "work"] == ["Work"]
+            assert alice.request("/api/proxy/apis/work")["baseUrl"] == "https://example.test/v2"
+            alice.request("/api/proxy/apis/work", method="DELETE")
+            alice.request("/api/proxy/apis/Work", expected=404)
+            with closing(sqlite3.connect(alice.directory / "toolgateway.sqlite")) as db:
+                assert db.execute("SELECT COUNT(*) FROM ProxyApiSettings WHERE lower(Name) = 'work'").fetchone()[0] == 0
             alice.request("/api/settings", key=bob.key, expected=401)
             bob.request("/api/settings", key=alice.key, expected=401)
 
@@ -224,8 +237,9 @@ def main() -> None:
             with closing(sqlite3.connect(database)) as db:
                 db.executemany("INSERT INTO AppSettings (Key, Value, Category, LastModified) "
                                "VALUES (?, 'imported', 'Personal', '2026-01-01 00:00:00')", [(key,) for key in unroutable])
-                db.execute("INSERT INTO ProxyApiSettings (Name, BaseUrl, Enabled, TimeoutSeconds, DefaultHeadersJson, "
-                           "TagsJson) VALUES ('QA (50%)', 'https://example.test', 1, 30, '{}', '[]')")
+                db.executemany("INSERT INTO ProxyApiSettings (Name, BaseUrl, Enabled, TimeoutSeconds, DefaultHeadersJson, "
+                               "TagsJson) VALUES (?, 'https://example.test', 1, 30, '{}', '[]')",
+                               [("QA (50%)",), ("Team-Wiki",), ("team-wiki",)])
                 db.commit()
             log = alice.directory / "test-host.log"
             start = log.stat().st_size
@@ -238,12 +252,14 @@ def main() -> None:
                 raise AssertionError("A database with unroutable names must fail startup")
             failure = log.read_bytes()[start:].decode("utf-8", "replace")
             for expected in ["2 setting keys cannot contain", "1 setting key must not be 'categories'",
-                             "1 connection name cannot contain"]:
+                             "1 connection name cannot contain", "2 connection names must not differ only in letter case"]:
                 assert expected in failure, failure
-            assert not any(name in failure for name in [*unroutable, "QA (50%)"]), "Startup errors must not show stored names"
+            assert not any(name in failure for name in [*unroutable, "QA (50%)", "Team-Wiki", "team-wiki"]), \
+                "Startup errors must not show stored names"
             with closing(sqlite3.connect(database)) as db:
                 db.executemany("DELETE FROM AppSettings WHERE Key = ?", [(key,) for key in unroutable])
                 db.execute("UPDATE ProxyApiSettings SET Name = 'qa-50-percent' WHERE Name = 'QA (50%)'")
+                db.execute("UPDATE ProxyApiSettings SET Name = 'team-wiki-2' WHERE Name = 'team-wiki'")
                 db.commit()
             restarted = Worker(alice.directory, assembly)
             workers.append(restarted)
@@ -251,6 +267,9 @@ def main() -> None:
             # The imported connection was stored enabled; account mode reports and keeps it disabled.
             assert restarted.request("/api/proxy/apis/qa-50-percent")["enabled"] is False
             assert all(api["enabled"] is False for api in restarted.request("/api/proxy/apis"))
+            # Both formerly colliding connections are separate and readable after the restart.
+            assert [restarted.request("/api/proxy/apis/" + name)["name"] for name in ["Team-Wiki", "team-wiki-2"]] == \
+                ["Team-Wiki", "team-wiki-2"]
             with closing(sqlite3.connect(database)) as db:
                 assert db.execute("SELECT COUNT(*) FROM ProxyApiSettings WHERE Enabled <> 0").fetchone()[0] == 0
             print("PASS: real account workers, authentication, independent databases and caches, inherited configuration rejection, host route denial, routable saved names, imported database checks, MCP, and persistence")

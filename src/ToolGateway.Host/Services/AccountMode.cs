@@ -17,6 +17,7 @@ public sealed class AccountMode(string id, string directory, string accessKey)
     public string DirectoryPath { get; } = directory;
     public string DatabasePath => Path.Combine(DirectoryPath, "toolgateway.sqlite");
     private readonly byte[] _keyHash = SHA256.HashData(Encoding.UTF8.GetBytes(accessKey));
+    private readonly SemaphoreSlim _connectionWrites = new(1, 1);
 
     /// <summary>Validate the private worker identity and replace inherited host configuration.</summary>
     public static AccountMode? Configure(WebApplicationBuilder builder)
@@ -151,8 +152,13 @@ public sealed class AccountMode(string id, string directory, string accessKey)
     /// </summary>
     public static string? StoredNamesError(IEnumerable<string> settingKeys, IEnumerable<string> connectionNames)
     {
+        var connections = connectionNames.ToList();
+        var collisions = connections.GroupBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .Where(spellings => spellings.Count() > 1)
+            .SelectMany(spellings => spellings.Select(_ => (Noun: "connection name", Rule: (string?)CaseCollisionRule)));
         var broken = settingKeys.Select(key => (Noun: "setting key", Rule: IdentifierRuleBroken("/api/settings", key)))
-            .Concat(connectionNames.Select(name => (Noun: "connection name", Rule: IdentifierRuleBroken("/api/proxy/apis", name))))
+            .Concat(connections.Select(name => (Noun: "connection name", Rule: IdentifierRuleBroken("/api/proxy/apis", name))))
+            .Concat(collisions)
             .Where(row => row.Rule is not null)
             .GroupBy(row => row)
             .Select(group => $"{group.Count()} {group.Key.Noun}{(group.Count() == 1 ? "" : "s")} {group.Key.Rule}")
@@ -161,5 +167,50 @@ public sealed class AccountMode(string id, string directory, string accessKey)
             : "The account database holds names the account portal and worker could not read or delete: " +
               string.Join("; ", broken) +
               ". Rename or delete those rows with the single-user host or a SQLite tool, then start the worker again.";
+    }
+
+    /// <summary>
+    /// ProxyApiRegistry caches connections by name ignoring case, so two names that differ only in letter case
+    /// would hide one another. Account workers refuse the second spelling when it is saved or found in a database.
+    /// </summary>
+    public const string CaseCollisionRule = "must not differ only in letter case from another connection name";
+
+    /// <summary>
+    /// Save an account connection, always disabled, unless a different spelling of its name is stored; returns
+    /// the 400 message for a refused name. Writes are serialized, so two spellings cannot both pass the check.
+    /// </summary>
+    public async Task<string?> SaveConnectionAsync(ProxyApiRegistry registry, ProxyApiConfig config)
+    {
+        // Account mode never forwards proxy traffic.
+        config.Enabled = false;
+        await _connectionWrites.WaitAsync();
+        try
+        {
+            if (registry.GetApi(config.Name) is { } stored && stored.Name != config.Name)
+                return $"Name {CaseCollisionRule}: connections are looked up ignoring case, so one of them could not be read or deleted.";
+            await registry.AddOrUpdateAsync(config);
+            return null;
+        }
+        finally
+        {
+            _connectionWrites.Release();
+        }
+    }
+
+    /// <summary>
+    /// Delete the connection that GET returns for this name, whatever its letter case, so a differently cased
+    /// delete cannot drop the cached entry and leave the stored row behind.
+    /// </summary>
+    public async Task<bool> DeleteConnectionAsync(ProxyApiRegistry registry, string name)
+    {
+        await _connectionWrites.WaitAsync();
+        try
+        {
+            return await registry.RemoveAsync(registry.GetApi(name)?.Name ?? name);
+        }
+        finally
+        {
+            _connectionWrites.Release();
+        }
     }
 }
