@@ -15,3 +15,6 @@ sqlite_mcp_server.db
 # Private account runtime and local publish/test artifacts
 /account-data/
 /artifacts/
+
+# Python catalog tooling
+scripts/__pycache__/
