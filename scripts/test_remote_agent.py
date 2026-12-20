@@ -14,7 +14,7 @@ from unittest import mock
 import run_dell_agent
 import stage_dell_agent
 from stage_dell_agent import candidate_config, publish_release, release_manifest, runtime_environment
-from verify_remote_agent import extract_stream, main, validate_base, verify
+from verify_remote_agent import extract_stream, main, uses_https, validate_base, verify
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "src/ToolGateway.Host/appsettings.json"
 
@@ -252,6 +252,10 @@ class CandidateTests(unittest.TestCase):
         for value in ["http://192.0.2.1/v1", "https://user:secret@example.com/v1", "https://example.com/v1?token=secret", "https://example.com/"]:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate_base(value)
+
+    def test_report_takes_https_from_the_parsed_scheme(self):
+        self.assertTrue(uses_https(validate_base("HTTPS://example.com/v1")))
+        self.assertFalse(uses_https(validate_base("http://127.0.0.1:5235/v1")))
 
     def test_stream_requires_done_and_rejects_error(self):
         for body in ['data: {"choices":[]}\n\n', 'data: {"error":{"type":"request_timeout"}}\n\ndata: [DONE]\n\n']:

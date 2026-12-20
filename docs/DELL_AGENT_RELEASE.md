@@ -81,8 +81,9 @@ keep-alive comments are allowed. Every chunk must carry the same completion `id`
 exactly one choice, index 0, and only the final chunk may carry the finish reason, so
 an answer is never assembled from different completions or choices. Redirects are
 disabled.
-Optional `--report <new-file>` writes token-free status, timing and tool names; it does
-not log prompts, outputs or tool arguments. The verifier creates that file before its
+Optional `--report <new-file>` writes token-free status, timing and tool names, and
+`uses_https` from the base URL's parsed scheme (so `HTTPS://` counts); it does not log
+prompts, outputs or tool arguments. The verifier creates that file before its
 first request, so an existing file or a missing folder stops it at once instead of
 after the generations, and it prints the result before writing the report. A connection or HTTP protocol failure, such
 as a chunked response cut off mid-chunk or a body shorter than its `Content-Length`,

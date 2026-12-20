@@ -153,7 +153,12 @@ def verify(base, token, model, timeout, generate=False, expected_tool="gateway__
             checks.append({"check": "agent_sse" if stream else "agent_json", "passed": passed, "status": status,
                            "seconds": elapsed, "inference_calls": inference_calls, "executed_tools": executed})
     return {"base_url": base, "model": model, "generation_requested": generate, "checks": checks,
-            "passed": all(check["passed"] for check in checks), "uses_https": base.startswith("https://")}
+            "passed": all(check["passed"] for check in checks), "uses_https": uses_https(base)}
+
+
+def uses_https(base):
+    # urlsplit() lowercases the scheme, as urllib does when it sends the request, so HTTPS:// counts.
+    return urllib.parse.urlsplit(base).scheme == "https"
 
 
 def main():
