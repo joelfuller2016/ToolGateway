@@ -41,6 +41,7 @@ public sealed class DataLocationValidationTest : IPluginTest<ProxyGatewayMarker>
             {
                 ("Database:Path empty", WithPath(""), null, "Database:Path is set but empty"),
                 ("Database:Path JSON null", Json("""{"Database":{"Path":null}}"""), null, "Database:Path is set but empty"),
+                ("Database:Path an empty list", Json("""{"Database":{"Path":[]}}"""), null, "Database:Path is set but empty"),
                 ("Database:Path whitespace", WithPath(" \t "), null, "Database:Path is set but empty"),
                 ("Database:Path relative", WithPath(Path.Combine("data", $"{Marker}.db")), null, "Database:Path must be an absolute file path"),
                 ("Database:Path with a newline", WithPath(Path.Combine(root, $"{Marker}.db") + "\n"), null, "Database:Path is not a valid file path"),

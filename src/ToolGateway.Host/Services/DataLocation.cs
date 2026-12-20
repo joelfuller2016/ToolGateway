@@ -106,24 +106,20 @@ public sealed record DataLocation(string DatabasePath, DataLocationSource Source
         if (!string.IsNullOrEmpty(section.Value))
             errors.Add($"{SectionName} is a single value rather than an object. Set {PathSetting} (environment variable {SectionName}__{PathKey}) instead.");
 
-        // A misspelled key would otherwise leave the database where it was, without a word.
+        // Path is set when it is among the section's keys, even with a null value: configuration reads a JSON null, and
+        // an empty JSON object or list, as null, and those are refused as empty. A misspelled key would otherwise leave
+        // the database where it was, without a word.
+        string? configuredPath = null;
         foreach (var child in section.GetChildren())
         {
             if (!child.Key.Equals(PathKey, StringComparison.OrdinalIgnoreCase))
                 errors.Add($"{SectionName}:{child.Key} is not a setting; the only database setting is {PathSetting}.");
-        }
-
-        var setting = section.GetSection(PathKey);
-        string? configuredPath = null;
-        if (setting.GetChildren().Any())
-            errors.Add($"{PathSetting} must be a single value, not a list or an object.");
-        else if (setting.Value is { } value)
-        {
-            // A JSON null reads as an empty value and is refused like one.
-            if (FileProblem(value) is { } problem)
+            else if (child.GetChildren().Any())
+                errors.Add($"{PathSetting} must be a single value, not a list or an object.");
+            else if (FileProblem(child.Value ?? string.Empty) is { } problem)
                 errors.Add($"{PathSetting} {problem}");
             else
-                configuredPath = Path.GetFullPath(value);
+                configuredPath = Path.GetFullPath(child.Value!);
         }
 
         if (errors.Count > 0)
