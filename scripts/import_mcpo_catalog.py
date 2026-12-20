@@ -114,7 +114,7 @@ def convert_source(name, source):
                 raise CatalogError("Stdio cwd must be a drive path such as C:\\work: a relative one would move to ToolGateway's "
                                    "folder, and cmd.exe does not start in a UNC folder")
             item["WorkingDirectory"] = source["cwd"]
-        item["Environment"] = string_map(source.get("env", {}))
+        item["Environment"] = environment_map(source.get("env", {}))
     elif "url" in source:
         http_endpoint(source["url"])
         # mcpo connects to an sse entry, and to a url without a type, with an SSE GET. The catalog has no SSE-only mode,
@@ -260,6 +260,15 @@ def string_map(value):
     if len({key.casefold() for key in value}) != len(value) or any(not key or ":" in key for key in value):
         raise CatalogError("Environment and header names must be nonempty, unique ignoring case and free of ':'")
     return dict(value)
+
+
+def environment_map(value):
+    # Windows keeps a process environment as NUL-separated name=value records: a = in a name moves the rest into the
+    # value, and a NUL stops the process from starting.
+    environment = string_map(value)
+    if any("=" in name or "\0" in name or "\0" in text for name, text in environment.items()):
+        raise CatalogError("Environment names must not contain = or NUL, and values must not contain NUL")
+    return environment
 
 
 def header_map(value):

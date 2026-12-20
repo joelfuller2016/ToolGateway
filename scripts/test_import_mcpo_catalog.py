@@ -153,6 +153,17 @@ class CatalogImportTests(unittest.TestCase):
             "McpServers"][0]
         self.assertEqual(local["Environment"], {"ProgramFiles(x86)": "x"})
 
+    def test_environment_entries_follow_windows_process_rules(self):
+        # Windows keeps a process environment as NUL-separated name=value records: SETTING=EXTRA would arrive as SETTING
+        # with the value EXTRA=value, and a NUL stops the process from starting.
+        for env in [{"SETTING=EXTRA": "value"}, {"=C:": "C:\\"}, {"NAME\u0000X": "value"}, {"NAME": "a\u0000b"}]:
+            with self.subTest(env=env), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"local": {"command": "server", "env": env}}})
+        # A value may contain = and the characters arguments may not, as cmd.exe never reads it.
+        entry = convert({"mcpServers": {"local": {"command": "server", "env": {"QUERY": "a=1&b=%2"}}}})["Plugins"]["ToolAgent"][
+            "McpServers"][0]
+        self.assertEqual(entry["Environment"], {"QUERY": "a=1&b=%2"})
+
     def test_accept_encoding_must_be_identity(self):
         # HTTPX decompresses gzip for mcpo, but the SDK's HttpClient does not, so a compressed reply would be unreadable.
         for value in ["gzip", "gzip, deflate", "br", "*", ""]:
