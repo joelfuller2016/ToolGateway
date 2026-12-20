@@ -12,21 +12,28 @@ file in the protected configuration directory**. It preserves command arguments,
 environment values, HTTP headers and tool filters without printing them: mcpo's
 `disabledTools` (or `disabled_tools`) and `exclude_tools` become `ExcludeTools`,
 and `include_tools` becomes `IncludeTools`. Output cannot be written inside a Git
-checkout or over an existing file. The script does not launch servers or change
-running services.
+checkout or over an existing file. The file is created only once the whole
+catalog serializes, and a write that fails removes it again. The script does not
+launch servers or change running services.
 
 Sources with `"disabled": true` are left out unchecked, so their names do not
 count as duplicates; the flag must be `true` or `false`. mcpo itself does not read
-`disabled`, so the summary line reports how many sources were left out.
+`disabled`, so the summary line reports how many sources were left out. As in
+mcpo, a null `cwd` or `headers` counts as omitted.
 
 The import stops, naming the entry's position and the rule but no values, rather
 than write a catalog that means something else or that ToolAgent would reject:
 
 - A URL must be `https`, or plain `http` to `localhost`, `127.x.x.x` or `[::1]`,
-  with a port of 1-65535 and a plain ASCII host name or IP address (use the `xn--`
-  form of an international name), and no credentials, spaces or control
-  characters. ToolAgent rejects other URLs, and one invalid server stops the
-  whole plugin.
+  with a port of 1-65535 and a plain ASCII host name (at most 63 characters per
+  label and 253 in all; use the `xn--` form of an international name) or IP
+  address, and no credentials, spaces, control characters or `%` outside an
+  escape. ToolAgent rejects other URLs, and one invalid server stops the whole
+  plugin.
+- A `cwd` must be an absolute path: mcpo resolved a relative one against the
+  folder it started in, ToolGateway would use its own. A source without `cwd`
+  starts in ToolGateway's working folder, so give it an absolute `cwd` if its
+  command or arguments use relative paths.
 - `type` must match the connection: none or `stdio` with a `command`; none, `sse`,
   `streamable-http` (or `streamable_http`, `streamablehttp`) or `http` with a `url`.
 - mcpo `oauth` settings and enabled `client_header_forwarding` cannot be
@@ -37,9 +44,12 @@ than write a catalog that means something else or that ToolAgent would reject:
   of `:`. ASP.NET configuration fails on names that differ only in case and reads
   `:` as a nested section.
 - No JSON object may repeat a key, and no two enabled servers may share a name
-  (ignoring case) or a connection. Connections are compared with scheme, host and
-  header names ignoring case and default ports filled in; paths, header values
-  and tool filters keep them distinct.
+  (ignoring case) or a connection. HTTP connections are compared by the request
+  .NET sends: scheme, host and header names ignoring case, default ports filled
+  in, dot segments and escaped unreserved characters resolved and no fragment.
+  Stdio connections are compared with environment names ignoring case, as
+  Windows reads them. Paths, queries, values and tool filters keep connections
+  distinct.
 
 ```powershell
 python scripts/import_mcpo_catalog.py `
