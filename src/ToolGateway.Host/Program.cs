@@ -210,8 +210,9 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<RxResumeComposeDae
 // ---------------------------------------------------------------------------
 builder.Services.AddSingleton<ToolAgentPlugin>();
 builder.Services.AddSingleton<ToolRegistry>();
-builder.Services.Configure<ToolAgentConfig>(
-    builder.Configuration.GetSection("Plugins:ToolAgent"));
+// Also checks the raw section, because the binder silently drops a server with an unknown Transport and binds a
+// single IncludeTools value as an empty list; the plugin reports those as configuration errors.
+builder.Services.AddToolAgentConfig(builder.Configuration.GetSection("Plugins:ToolAgent"));
 
 // ---------------------------------------------------------------------------
 // Health checks
