@@ -63,9 +63,18 @@ public static class GatewayAuthExtensions
         services.AddTransient<GatewaySelfCallHandler>();
         services.AddHttpClient(GatewayHttpClients.Self, (provider, client) =>
             {
-                var server = provider.GetService<IServer>();
-                if (server is not null && GatewaySelfCallHandler.LoopbackBaseAddress(GatewaySelfCallHandler.ListeningAddresses(server)) is { } baseAddress)
+                // A configured address wins; otherwise the best of the server's own loopback-reachable listeners.
+                var monitor = provider.GetRequiredService<IOptionsMonitor<GatewayAuthOptions>>();
+                if (AuthConfigurationGuardHandler.TryGetCurrent(monitor, out var current, out _) &&
+                    !string.IsNullOrWhiteSpace(current.SelfCallBaseAddress))
+                {
+                    client.BaseAddress = new Uri(current.SelfCallBaseAddress.Trim());
+                }
+                else if (provider.GetService<IServer>() is { } server &&
+                         GatewaySelfCallHandler.LoopbackBaseAddress(GatewaySelfCallHandler.ListeningAddresses(server)) is { } baseAddress)
+                {
                     client.BaseAddress = baseAddress;
+                }
             })
             // No automatic redirects, so the internal credential never follows one to another host, whichever header
             // carries it.
@@ -237,6 +246,17 @@ public static class GatewayAuthExtensions
 
             if (string.IsNullOrWhiteSpace(jwt.Audience))
                 errors.Add("Jwt.Audience is required when Jwt.Authority is set");
+        }
+
+        // The internal credential is accepted only from direct loopback connections, so its address must be loopback.
+        if (!string.IsNullOrWhiteSpace(options.SelfCallBaseAddress) &&
+            (!Uri.TryCreate(options.SelfCallBaseAddress.Trim(), UriKind.Absolute, out var self) ||
+             (self.Scheme != Uri.UriSchemeHttp && self.Scheme != Uri.UriSchemeHttps) ||
+             !LoopbackTrust.IsLoopbackHost(self.Host) ||
+             self.AbsolutePath != "/" || self.Query.Length > 0))
+        {
+            errors.Add("SelfCallBaseAddress must be an absolute http or https URL with a loopback host and no path, " +
+                       "such as https://localhost:5001");
         }
 
         return errors;

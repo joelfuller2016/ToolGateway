@@ -589,6 +589,18 @@ hostname the browser used to open the dashboard (the gateway must listen on a lo
 address). Use the self client only for the gateway's calls to itself, never to fetch a URL that a
 caller or a model supplied.
 
+The self client's base address comes from the gateway's own listeners, in this order:
+
+1. an explicitly bound loopback listener, HTTP before HTTPS;
+2. an HTTP wildcard listener, reached as `127.0.0.1`;
+3. an HTTPS wildcard listener, reached as `localhost`, the name development certificates cover.
+
+None of these works for HTTPS on a wildcard address with a certificate issued only for the
+machine's name. In that case either add a plain HTTP loopback listener such as
+`http://127.0.0.1:5235`, which is then preferred, or set `Auth:SelfCallBaseAddress` to a loopback URL
+on one of the gateway's ports whose name the certificate covers, such as `https://localhost:5001`.
+Certificate validation is never turned off.
+
 Proxy logs (`GET /api/proxy/logs`) store `[REDACTED]` in place of `Authorization`,
 `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`, `Cookie`, and `Set-Cookie` header values.
 

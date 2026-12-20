@@ -75,26 +75,49 @@ internal sealed class GatewaySelfCallHandler : DelegatingHandler
         server.Features.Get<IServerAddressesFeature>()?.Addresses ?? (IEnumerable<string>)[];
 
     /// <summary>
-    /// A base address that reaches this gateway over loopback: the first bound address on a loopback host, or on a
-    /// wildcard host (<c>0.0.0.0</c>, <c>[::]</c>), which is replaced by <c>127.0.0.1</c>. Null while no such address is
+    /// A base address that reaches this gateway over loopback, chosen from the bound addresses in this order: an
+    /// explicitly bound loopback listener (HTTP before HTTPS), then an HTTP wildcard listener (<c>0.0.0.0</c> or
+    /// <c>[::]</c>) as <c>127.0.0.1</c>, then an HTTPS wildcard listener as <c>localhost</c>, the name development
+    /// certificates cover. A certificate issued only for the machine's name fits none of these; for that case add an
+    /// HTTP loopback listener or set <see cref="GatewayAuthOptions.SelfCallBaseAddress"/>. Null while no such address is
     /// bound, for example before the server has started.
     /// </summary>
     internal static Uri? LoopbackBaseAddress(IEnumerable<string> listeningAddresses)
     {
+        Uri? best = null;
+        var bestRank = int.MaxValue;
         foreach (var address in listeningAddresses)
         {
             if (!Uri.TryCreate(address, UriKind.Absolute, out var listening) || listening.Port <= 0)
                 continue;
+
+            var https = string.Equals(listening.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+            Uri candidate;
+            int rank;
             if (LoopbackTrust.IsLoopbackHost(listening.Host))
-                return new Uri(listening.GetLeftPart(UriPartial.Authority));
-            if (IPAddress.TryParse(listening.Host.Trim('[', ']'), out var ip) &&
-                (ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any)))
             {
-                return new UriBuilder(listening.Scheme, IPAddress.Loopback.ToString(), listening.Port).Uri;
+                candidate = new Uri(listening.GetLeftPart(UriPartial.Authority));
+                rank = https ? 1 : 0;
+            }
+            else if (IPAddress.TryParse(listening.Host.Trim('[', ']'), out var ip) &&
+                     (ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any)))
+            {
+                candidate = new UriBuilder(listening.Scheme, https ? "localhost" : IPAddress.Loopback.ToString(), listening.Port).Uri;
+                rank = https ? 3 : 2;
+            }
+            else
+            {
+                continue;
+            }
+
+            if (rank < bestRank)
+            {
+                best = candidate;
+                bestRank = rank;
             }
         }
 
-        return null;
+        return best;
     }
 
     /// <summary>

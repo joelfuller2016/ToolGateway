@@ -192,12 +192,40 @@ public sealed class InternalSelfCallTest : IPluginTest<ProxyGatewayMarker>
                          ([$"http://192.168.1.20:{port}", $"http://127.0.0.1:{port}"], $"http://127.0.0.1:{port}/"),
                          ([$"http://192.168.1.20:{port}"], null),
                          (["http://127.0.0.1:0"], null),
-                         ([], null)
+                         ([], null),
+                         // HTTPS on a wildcard address comes last: an HTTP loopback or HTTP wildcard listener is
+                         // preferred even when listed later, and an explicitly bound loopback listener is preferred to
+                         // a wildcard one, HTTP before HTTPS.
+                         ([$"https://[::]:{port}", $"http://127.0.0.1:{port + 1}"], $"http://127.0.0.1:{port + 1}/"),
+                         ([$"https://[::]:{port}", $"http://[::]:{port + 1}"], $"http://127.0.0.1:{port + 1}/"),
+                         ([$"http://[::]:{port}", $"https://localhost:{port + 1}"], $"https://localhost:{port + 1}/"),
+                         ([$"https://localhost:{port}", $"http://127.0.0.1:{port + 1}"], $"http://127.0.0.1:{port + 1}/"),
+                         // Alone, an HTTPS wildcard listener is reached as localhost, the name development certificates cover.
+                         ([$"https://[::]:{port}"], $"https://localhost:{port}/"),
+                         ([$"https://0.0.0.0:{port}"], $"https://localhost:{port}/")
                      })
             {
                 var actual = GatewaySelfCallHandler.LoopbackBaseAddress(addresses)?.ToString();
                 Check(actual == expected,
                     $"LoopbackBaseAddress([{string.Join(", ", addresses)}]) was '{actual}', expected '{expected}'");
+            }
+
+            // 7. A configured Auth:SelfCallBaseAddress replaces the automatic choice: here the localhost name for the
+            //    gateway's 127.0.0.1 listener. The self client takes it from the current options and still
+            //    authenticates there.
+            ((IConfigurationBuilder)gateway.Configuration).AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Auth:SelfCallBaseAddress"] = $"http://localhost:{port}"
+            });
+            using (var configured = factory.CreateClient(GatewayHttpClients.Self))
+            {
+                configured.Timeout = TimeSpan.FromSeconds(10);
+                Check(configured.BaseAddress?.ToString() == $"http://localhost:{port}/",
+                    $"The self client's base address was '{configured.BaseAddress}' with Auth:SelfCallBaseAddress set, expected http://localhost:{port}/");
+                using var response = await configured.GetAsync("/internal", ct);
+                var principal = await response.Content.ReadAsStringAsync(ct);
+                Check(response.StatusCode == HttpStatusCode.OK && principal == GatewayInternalCredential.PrincipalName,
+                    $"A self-call through the configured base address returned {(int)response.StatusCode} as '{principal}', expected 200 as {GatewayInternalCredential.PrincipalName}");
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)

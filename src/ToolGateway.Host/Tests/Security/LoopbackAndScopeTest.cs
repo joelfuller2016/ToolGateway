@@ -151,6 +151,15 @@ public sealed class LoopbackAndScopeTest : IPluginTest<ProxyGatewayMarker>
         Check(AuthorityErrors("http://idp.local/", requireHttps: false).Count == 0, "An http authority was rejected although RequireHttpsMetadata is false");
         Check(AuthorityErrors("https://idp.local/", requireHttps: true).Count == 0, "An https authority was rejected");
 
+        // A configured self-call base address must be a loopback http or https origin: the internal credential is
+        // accepted only from direct loopback connections.
+        IReadOnlyList<string> SelfCallErrors(string address) =>
+            GatewayAuthExtensions.Validate(new GatewayAuthOptions { SelfCallBaseAddress = address });
+        foreach (var address in new[] { "https://gateway.example.com:5001", "ftp://localhost:21", "localhost:5001", "/relative", "https://localhost:5001/api" })
+            Check(SelfCallErrors(address).Any(e => e.Contains("SelfCallBaseAddress", StringComparison.Ordinal)), $"SelfCallBaseAddress '{address}' was accepted");
+        foreach (var address in new[] { "https://localhost:5001", "http://127.0.0.1:5234/", "https://[::1]:5001" })
+            Check(SelfCallErrors(address).Count == 0, $"SelfCallBaseAddress '{address}' was rejected");
+
         // --- Reload validation: Auth:Enabled and Auth:Jwt changes require a restart ---
         var enabledValidator = new GatewayAuthOptionsValidator(true, null);
         Check(enabledValidator.Validate(null, new GatewayAuthOptions { Enabled = true }).Succeeded, "Unchanged Enabled=true was rejected on reload");
