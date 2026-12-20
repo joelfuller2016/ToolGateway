@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
@@ -11,12 +12,12 @@ namespace ToolGateway.Plugins.ToolAgent.Tests.Agent;
 /// <summary>
 /// Runs <see cref="AgentLiveEndToEndTest"/> against in-memory tool sources and a scripted inference endpoint to check
 /// its guards: it contacts neither the MCP servers nor the inference endpoint unless the plugin is ready and the agent
-/// enabled.
+/// enabled, and the model it runs is offered the time tool and no other configured tool.
 /// </summary>
 public sealed class AgentLiveEndToEndGuardTest : IPluginTest<ToolAgentPlugin>
 {
     public string TestName => "agent-live-end-to-end-guards";
-    public string Description => "Checks that the live agent test skips without listing tools or calling inference unless the plugin is ready and the agent enabled";
+    public string Description => "Checks that the live agent test skips without listing tools or calling inference unless the plugin is ready and the agent enabled, and offers only the time tool";
     public TestCategory Category => TestCategory.Unit;
     public string PluginName => ToolAgentPlugin.PluginName;
 
@@ -53,9 +54,29 @@ public sealed class AgentLiveEndToEndGuardTest : IPluginTest<ToolAgentPlugin>
                 $"{name}: the live test listed tools {h.Time.ListCount} time(s) and sent {h.Inference.Requests.Count} inference request(s)");
         }
 
+        // Ready and enabled, with a state-changing tool configured beside the time tool: the model is offered the time
+        // tool only, so its request for the other tool is refused and never reaches that tool's source.
+        await using (var h = Harness.Create())
+        {
+            await h.Plugin.InitializeAsync(h.Config, ct);
+            h.Inference
+                .Then(FakeChatInference.ToolCalls(("d1", "files__delete_file", """{"path":"notes.txt"}""")))
+                .Then(FakeChatInference.ToolCalls(("t1", "time__get_current_time", """{"timezone":"UTC"}""")))
+                .Then(FakeChatInference.Text($"It is {DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC."));
+            var result = await h.Test.RunAsync(ct);
+            var offered = h.Inference.Requests
+                .Select(r => string.Join(",", (r["tools"] as JsonArray ?? new JsonArray()).Select(t => AgentLoop.GetString(t?["function"]?["name"]))))
+                .ToList();
+            Check(result.Passed, $"time tool run did not pass: {result.Message} {result.ErrorDetail}");
+            Check(offered.Count > 0 && offered.All(names => names == "time__get_current_time"),
+                $"time tool run: tools offered per inference request were [{string.Join(" | ", offered)}]");
+            Check(h.Files.Calls.Count == 0, $"time tool run: {h.Files.Calls.Count} call(s) reached files__delete_file, which the test must not offer");
+            Check(h.Time.Calls.Count == 1, $"time tool run: expected one call to the time tool, got {h.Time.Calls.Count}");
+        }
+
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
-            errors.Count == 0 ? "The live agent test contacts nothing unless the plugin is ready and the agent enabled" : $"{errors.Count} check(s) failed",
+            errors.Count == 0 ? "The live agent test contacts nothing unless the agent can serve, and offers only the time tool" : $"{errors.Count} check(s) failed",
             sw.Elapsed, errors.Count == 0 ? null : string.Join("\n", errors));
     }
 
@@ -66,6 +87,7 @@ public sealed class AgentLiveEndToEndGuardTest : IPluginTest<ToolAgentPlugin>
         public required ToolAgentConfig Config { get; init; }
         public required FakeChatInference Inference { get; init; }
         public required FakeToolSource Time { get; init; }
+        public required FakeToolSource Files { get; init; }
         public required ToolRegistry Registry { get; init; }
 
         public static Harness Create()
@@ -77,6 +99,11 @@ public sealed class AgentLiveEndToEndGuardTest : IPluginTest<ToolAgentPlugin>
                 ],
                 call: (_, args, _) => Task.FromResult(new SourceToolResult(false,
                     $"{{\"timezone\":\"{args["timezone"].GetString()}\",\"datetime\":\"{DateTime.UtcNow:O}\"}}")));
+            var files = new FakeToolSource("files",
+                [
+                    new SourceTool("delete_file", "Delete a file",
+                        FakeToolSource.Schema("""{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"""))
+                ]);
 
             var config = new ToolAgentConfig
             {
@@ -89,20 +116,19 @@ public sealed class AgentLiveEndToEndGuardTest : IPluginTest<ToolAgentPlugin>
             };
 
             var options = Options.Create(config);
-            var registry = new ToolRegistry([time], config, NullLogger<ToolRegistry>.Instance, TimeProvider.System);
+            var registry = new ToolRegistry([time, files], config, NullLogger<ToolRegistry>.Instance, TimeProvider.System);
             var inference = new FakeChatInference();
-            var loop = new AgentLoop(inference, registry,
-                new ToolSelector(new FakeEmbeddingClient(_ => [1f], configured: false), options, NullLogger<ToolSelector>.Instance),
-                options, NullLogger<AgentLoop>.Instance);
             var plugin = new ToolAgentPlugin(NullLogger<ToolAgentPlugin>.Instance);
 
             return new Harness
             {
-                Test = new AgentLiveEndToEndTest(plugin, loop, registry, options),
+                Test = new AgentLiveEndToEndTest(plugin, inference, new FakeEmbeddingClient(_ => [1f], configured: false),
+                    registry, options, NullLoggerFactory.Instance),
                 Plugin = plugin,
                 Config = config,
                 Inference = inference,
                 Time = time,
+                Files = files,
                 Registry = registry
             };
         }
