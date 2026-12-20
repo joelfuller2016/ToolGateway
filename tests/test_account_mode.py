@@ -177,15 +177,22 @@ def main() -> None:
 
             alice, bob = workers
             # A saved name must stay readable and deletable, so names the worker could not route back are refused.
-            # The literal GET /api/settings/categories wins over {key} in any ASCII letter case.
+            # The literal GET /api/settings/categories wins over {key} in any ASCII letter case, and Kestrel
+            # answers 414 to long request lines before the worker sees them.
+            limit = 4096  # AccountMode.MaxEncodedIdentifierLength, in URL-encoded bytes
+            longest = "\u00e9" * (limit // 6) + "k" * (limit % 6)  # each \u00e9 encodes to %C3%A9
+            assert len(urllib.parse.quote(longest, safe="")) == limit
             for route, field, body, refused, accepted in [
                     ("/api/settings", "key", {"value": "50", "category": "Personal"},
                      ["categories", "Categories", "CATEGORIES"], ["categor\u0131es"]),
                     ("/api/proxy/apis", "name", {"baseUrl": "https://example.test"}, [], ["categories"])]:
-                for name in ["Tax%", "QA (50%)", "a/b", "a\\b", ".", "..", "tab\tname", *refused]:
-                    alice.request(route, {field: name, **body}, "POST", expected=400)
-                    assert all(row[field] != name for row in alice.request(route)), f"{route} stored {name!r}"
-                for name in ["QA (50 percent) & tax", *accepted]:
+                for name in ["Tax%", "QA (50%)", "a/b", "a\\b", ".", "..", "tab\tname",
+                             "k" * (limit + 1), "\u00e9" * (limit // 6 + 1), *refused]:
+                    error = alice.request(route, {field: name, **body}, "POST", expected=400)["error"]
+                    assert all(row[field] != name for row in alice.request(route)), f"{route} stored {name[:40]!r}"
+                    if len(urllib.parse.quote(name, safe="")) > limit:
+                        assert f"at most {limit} bytes" in error, error
+                for name in ["QA (50 percent) & tax", longest, *accepted]:
                     path = route + "/" + urllib.parse.quote(name, safe="")
                     alice.request(route, {field: name, **body}, "POST")
                     row = alice.request(path)

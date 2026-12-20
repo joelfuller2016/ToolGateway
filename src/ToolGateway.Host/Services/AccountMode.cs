@@ -109,11 +109,22 @@ public sealed class AccountMode(string id, string directory, string accessKey)
     }
 
     /// <summary>
+    /// Longest setting key or connection name, in URL-encoded bytes. Kestrel answers 414 to request lines over
+    /// 8,192 bytes before any middleware runs, which leaves 8,158 for the name in the longest worker request,
+    /// "DELETE /api/proxy/apis/{name} HTTP/1.1". Half the line also leaves room for a portal path prefix.
+    /// </summary>
+    public const int MaxEncodedIdentifierLength = 4096;
+
+    /// <summary>
     /// Why a setting key or connection name saved under <paramref name="collection"/> could not be read and
     /// deleted again through this worker, or null when it can.
     /// </summary>
     public static string? IdentifierError(string field, string collection, string identifier)
     {
+        // Encoding never shortens a name, so a long one is refused before it is encoded.
+        if (identifier.Length > MaxEncodedIdentifierLength ||
+            Uri.EscapeDataString(identifier).Length > MaxEncodedIdentifierLength)
+            return $"{field} must be at most {MaxEncodedIdentifierLength} bytes once URL-encoded: account workers could not read or delete a longer one.";
         // ASP.NET matches the literal GET /api/settings/categories before {key}, ignoring case.
         if (collection == "/api/settings" && identifier.Equals("categories", StringComparison.OrdinalIgnoreCase))
             return $"{field} 'categories' is reserved in any letter case: GET /api/settings/categories returns the category list.";
