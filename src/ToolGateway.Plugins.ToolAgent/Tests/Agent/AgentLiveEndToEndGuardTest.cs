@@ -117,6 +117,19 @@ public sealed class AgentLiveEndToEndGuardTest : IPluginTest<ToolAgentPlugin>
             Check(h.Time.Calls.Count == 1, $"time tool run: expected one call to the time tool, got {h.Time.Calls.Count}");
         }
 
+        // An empty DefaultModelId is no default: the test runs the first configured model.
+        await using (var h = Harness.Create())
+        {
+            h.Config.Agent.DefaultModelId = "";
+            await h.Plugin.InitializeAsync(h.Config, ct);
+            h.Inference
+                .Then(FakeChatInference.ToolCalls(("t1", "time__get_current_time", """{"timezone":"UTC"}""")))
+                .Then(FakeChatInference.Text($"It is {DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC."));
+            var result = await h.Test.RunAsync(ct);
+            Check(result.Passed && h.Inference.Requests.Count > 0 && AgentLoop.GetString(h.Inference.Requests[0]["model"]) == "ollama/gpt-oss:20b",
+                $"empty default model: expected a passing run on the first model, got passed={result.Passed}: {result.Message} {result.ErrorDetail}");
+        }
+
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
             errors.Count == 0 ? "The live agent test contacts nothing unless the agent can serve, and offers only the time tool" : $"{errors.Count} check(s) failed",

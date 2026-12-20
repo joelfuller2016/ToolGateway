@@ -91,7 +91,8 @@ public sealed class AgentLiveEndToEndTest : IPluginTest<ToolAgentPlugin>
             new ToolSelector(_embeddings, _config, _loggerFactory.CreateLogger<ToolSelector>()),
             _config, _loggerFactory.CreateLogger<AgentLoop>());
 
-        var modelId = agent.DefaultModelId ?? agent.Models[0].Id;
+        // An empty DefaultModelId means no default, as the validator and the endpoints read it.
+        var modelId = string.IsNullOrWhiteSpace(agent.DefaultModelId) ? agent.Models[0].Id : agent.DefaultModelId;
         var request = new JsonObject
         {
             ["model"] = modelId,
