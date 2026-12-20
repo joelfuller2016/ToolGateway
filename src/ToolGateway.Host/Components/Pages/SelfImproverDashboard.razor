@@ -192,10 +192,18 @@
             if (setting is not null && !string.IsNullOrWhiteSpace(setting.Value))
                 zeroRouterUrl = setting.Value.TrimEnd('/');
 
-            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
+            // ZeroRouter is an external service: an ordinary client and an absolute URL, never the gateway's self client.
+            if (!ExternalServiceUrl.TryCombine(zeroRouterUrl, "/health", out var healthUrl))
+            {
+                _zeroRouterOk = false;
+                _healthInfo = "The ZeroRouter URL must be an absolute http or https URL";
+                return;
+            }
+
+            using var client = HttpClientFactory.CreateClient();
             client.Timeout = TimeSpan.FromSeconds(5);
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var response = await client.GetAsync($"{zeroRouterUrl}/health");
+            var response = await client.GetAsync(healthUrl);
             sw.Stop();
             _zeroRouterOk = response.IsSuccessStatusCode;
             _healthInfo = _zeroRouterOk ? $"{zeroRouterUrl} ({sw.ElapsedMilliseconds}ms)" : $"HTTP {(int)response.StatusCode}";

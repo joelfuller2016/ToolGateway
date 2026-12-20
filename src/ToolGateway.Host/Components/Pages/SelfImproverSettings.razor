@@ -280,11 +280,20 @@ else
         try
         {
             var url = _zeroRouterUrl.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
+
+            // ZeroRouter is an external service: an ordinary client and an absolute URL, never the gateway's self client.
+            if (!ExternalServiceUrl.TryCombine(url, "/v1/models", out var modelsUrl))
+            {
+                _connectionOk = false;
+                _connectionInfo = "The ZeroRouter URL must be an absolute http or https URL";
+                return;
+            }
+
+            using var client = HttpClientFactory.CreateClient();
             client.Timeout = TimeSpan.FromSeconds(5);
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var response = await client.GetAsync($"{url}/v1/models");
+            var response = await client.GetAsync(modelsUrl);
             sw.Stop();
 
             _connectionOk = response.IsSuccessStatusCode;
