@@ -43,8 +43,10 @@ def fake_agent(state):
                 trace = state.get("trace") or {"inference_calls": 2, "calls": [{"name": "gateway__gateway_status", "is_error": False}] if state["tool"] else []}
                 if stream:
                     content_type = state.get("sse_type", "text/event-stream")
-                    chunks = [{"model": model, "choices": [{"delta": {"role": "assistant", "content": "Ready"}, "finish_reason": None}]},
-                              {"model": model, "choices": [{"delta": {}, "finish_reason": finish}], "tool_trace": trace}]
+                    chunks = [{"id": "chatcmpl-fixture", "model": model,
+                               "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Ready"}, "finish_reason": None}]},
+                              {"id": "chatcmpl-fixture", "model": model,
+                               "choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "tool_trace": trace}]
                     body = "".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n"
                 else:
                     body = json.dumps({"model": model, "choices": [{"message": {"content": "Ready"}, "finish_reason": finish}], "tool_trace": trace})
@@ -215,7 +217,7 @@ class CandidateTests(unittest.TestCase):
                 extract_stream(body)
 
     def test_stream_requires_complete_events_and_one_terminal_done(self):
-        chunk = 'data: {"choices":[{"delta":{"content":"Ready"}}]}\n\n'
+        chunk = 'data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"Ready"}}]}\n\n'
         for body in ["data: [DONE]\n\n" + chunk, chunk.rstrip("\n") + "\ndata: [DONE]\n\n", chunk + "data: [DONE]\n",
                      chunk + "data: [DONE]", chunk + "data: [DONE]\n\n" + chunk, chunk + "data: [DONE]\n\n" * 2,
                      "event: error\n" + chunk + "data: [DONE]\n\n"]:
@@ -223,6 +225,17 @@ class CandidateTests(unittest.TestCase):
                 extract_stream(body)
         body = ": keep-alive\n\n" + chunk.replace("\n", "\r\n") + ": keep-alive\n\ndata: [DONE]\n\n: keep-alive\n\n"
         self.assertEqual("Ready", extract_stream(body)["choices"][0]["message"]["content"])
+
+    def test_stream_keeps_one_choice_and_one_completion(self):
+        content = {"id": "chatcmpl-1", "choices": [{"index": 0, "delta": {"content": "Ready"}, "finish_reason": None}]}
+        finish = {"id": "chatcmpl-1", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+        stream = lambda *chunks: "".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+        choice = extract_stream(stream(content, finish))["choices"][0]
+        self.assertEqual(("Ready", "stop"), (choice["message"]["content"], choice["finish_reason"]))
+        for chunks in [(content, {**finish, "choices": [{"index": 1, "delta": {}, "finish_reason": "stop"}]}),
+                       (content, {**finish, "id": "chatcmpl-2"}), ({**content, "id": None}, {**finish, "id": None})]:
+            with self.subTest(chunks=chunks), self.assertRaises(ValueError):
+                extract_stream(stream(*chunks))
 
     def test_http_verifier_requires_executed_tool_and_final_answer(self):
         state = {"tool": True, "requests": []}
@@ -240,7 +253,8 @@ class CandidateTests(unittest.TestCase):
         with fake_agent({"tool": True, "requests": [], "model": "dell-gpt-oss"}) as base:
             report = verify(base, "tgk_fixture", "dell-qwen", 10, True)
         self.assertEqual({"agent_json": False, "agent_sse": False}, agent_checks(report))
-        mixed = 'data: {"model":"dell-qwen","choices":[]}\n\ndata: {"model":"dell-gpt-oss","choices":[]}\n\ndata: [DONE]\n\n'
+        mixed = ('data: {"id":"chatcmpl-1","model":"dell-qwen","choices":[]}\n\n'
+                 'data: {"id":"chatcmpl-1","model":"dell-gpt-oss","choices":[]}\n\ndata: [DONE]\n\n')
         with self.assertRaises(ValueError):
             extract_stream(mixed)
 
@@ -248,8 +262,9 @@ class CandidateTests(unittest.TestCase):
         with fake_agent({"tool": True, "requests": [], "finish": "length"}) as base:
             report = verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)
         self.assertEqual({"agent_json": False, "agent_sse": False}, agent_checks(report))
-        early = ('data: {"choices":[{"delta":{"content":"Ready"},"finish_reason":"stop"}]}\n\n'
-                 'data: {"choices":[{"delta":{"content":" more"},"finish_reason":null}]}\n\ndata: [DONE]\n\n')
+        early = ('data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"Ready"},"finish_reason":"stop"}]}\n\n'
+                 'data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":" more"},"finish_reason":null}]}\n\n'
+                 'data: [DONE]\n\n')
         with self.assertRaises(ValueError):
             extract_stream(early)
 

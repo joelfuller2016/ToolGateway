@@ -59,7 +59,13 @@ def extract_stream(body):
     model = chunks[0].get("model")
     if any(chunk.get("model") != model for chunk in chunks):
         raise ValueError("Stream chunks name different models")
+    # The agent streams one completion with one choice (index 0); never stitch an answer from different ones.
+    completion = chunks[0].get("id")
+    if not isinstance(completion, str) or not completion or any(chunk.get("id") != completion for chunk in chunks):
+        raise ValueError("Stream chunks belong to different completions")
     choices = [choice for chunk in chunks for choice in chunk.get("choices", [])]
+    if any(type(choice.get("index")) is not int or choice["index"] != 0 for choice in choices):
+        raise ValueError("Stream carries a choice other than index 0")
     reasons = [choice.get("finish_reason") for choice in choices]
     if any(reason is not None for reason in reasons[:-1]):
         raise ValueError("Stream finished before its last chunk")

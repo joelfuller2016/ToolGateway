@@ -68,7 +68,9 @@ tokens, malformed/truncated SSE, and results that only describe a tool without
 executing it. The streaming call asks for `text/event-stream`, and the response must
 use that media type (parameters such as `charset` are allowed). SSE must arrive as
 complete `data:` events separated by blank lines and end with exactly one `[DONE]`;
-keep-alive comments are allowed. Redirects are disabled.
+keep-alive comments are allowed. Every chunk must carry the same completion `id` and
+only choice index 0, so an answer is never assembled from different completions or
+choices. Redirects are disabled.
 Optional `--report <new-file>` writes token-free status, timing and tool names; it does
 not log prompts, outputs or tool arguments. A connection or HTTP protocol failure, such
 as a chunked response cut off mid-chunk or a body shorter than its `Content-Length`,
