@@ -62,19 +62,25 @@ public sealed partial class SelfImproverService : IDisposable
     /// </summary>
     private async Task<string> GetSettingAsync(string key, string fallback, CancellationToken ct = default)
     {
-        if (_runtimeSettings is null || DateTime.UtcNow - _settingsLastLoaded > SettingsCacheTtl)
+        var settings = _runtimeSettings is null || DateTime.UtcNow - _settingsLastLoaded > SettingsCacheTtl
+            ? await LoadSettingsAsync(ct)
+            : _runtimeSettings;
+        return settings.TryGetValue($"SelfImprover:{key}", out var val) ? val : fallback;
+    }
+
+    /// <summary>Reloads the runtime settings from DB; if the read fails, the last loaded values stay in use.</summary>
+    private async Task<Dictionary<string, string>> LoadSettingsAsync(CancellationToken ct)
+    {
+        try
         {
-            try
-            {
-                _runtimeSettings = await _data.GetSettingsAsync(ct);
-                _settingsLastLoaded = DateTime.UtcNow;
-            }
-            catch
-            {
-                _runtimeSettings ??= new();
-            }
+            _runtimeSettings = await _data.GetSettingsAsync(ct);
+            _settingsLastLoaded = DateTime.UtcNow;
         }
-        return _runtimeSettings.TryGetValue($"SelfImprover:{key}", out var val) ? val : fallback;
+        catch
+        {
+            _runtimeSettings ??= new();
+        }
+        return _runtimeSettings;
     }
 
     private async Task<int> GetIntSettingAsync(string key, int fallback, CancellationToken ct = default)
@@ -453,14 +459,18 @@ public sealed partial class SelfImproverService : IDisposable
         if (request.Mode is not ("model_summary" or "sourced"))
             throw new InvalidOperationException("Research mode must be model_summary or sourced.");
         var sw = Stopwatch.StartNew();
-        var model = await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
-
         if (!_config.Enabled || !_config.EnableResearch)
-        {
-            return new ResearchResponse(request.Query, "Research is disabled in configuration.", [], false)
-            { Mode = request.Mode, RetrievalStatus = "disabled", SummaryKind = "none" };
-        }
+            return Disabled("Research is disabled in configuration.");
 
+        // The settings page saves the research switch at runtime. It is read fresh, not from the 30-second settings
+        // cache, so turning research off stops the next request before any retrieval or inference; startup
+        // configuration above stays a hard disable. As on the page, a saved value other than "true" means off.
+        var settings = await LoadSettingsAsync(ct);
+        if (settings.TryGetValue("SelfImprover:EnableResearch", out var enabled) &&
+            !enabled.Trim().Equals("true", StringComparison.OrdinalIgnoreCase))
+            return Disabled("Research is disabled in settings.");
+
+        var model = await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
         if (request.Mode == "sourced")
             return await ResearchFromSourcesAsync(request, model, ct);
 
@@ -523,6 +533,9 @@ public sealed partial class SelfImproverService : IDisposable
             await LogErrorAsync("research", null, null, request.Query, sw, model, ex, ct);
             throw;
         }
+
+        ResearchResponse Disabled(string message) => new(request.Query, message, [], false)
+        { Mode = request.Mode, RetrievalStatus = "disabled", SummaryKind = "none" };
     }
 
     // ────────────────────────────────────────────────────────────────────

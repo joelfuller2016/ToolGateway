@@ -62,9 +62,10 @@ public sealed class ResearchProvenanceTest : IPluginTest<SelfImproverPlugin>
 public class ResearchDataFake : DispatchProxy
 {
     public int CacheReads { get; private set; }
+    public Dictionary<string, string> Settings { get; set; } = [];
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
-        if (method!.Name == "GetSettingsAsync") return Task.FromResult(new Dictionary<string, string>());
+        if (method!.Name == "GetSettingsAsync") return Task.FromResult(new Dictionary<string, string>(Settings));
         if (method.Name == "SearchResearchAsync")
         {
             CacheReads++;
@@ -79,8 +80,9 @@ public class ResearchDataFake : DispatchProxy
 internal sealed class ResearchFetcherFake : IResearchSourceRetriever
 {
     public IReadOnlyList<RetrievedResearchDocument> Documents { get; set; } = [];
+    public int Calls { get; private set; }
     public Task<IReadOnlyList<RetrievedResearchDocument>> RetrieveAsync(IReadOnlyList<string> urls, CancellationToken ct)
-    { ct.ThrowIfCancellationRequested(); return Task.FromResult(Documents); }
+    { ct.ThrowIfCancellationRequested(); Calls++; return Task.FromResult(Documents); }
 }
 
 internal sealed class ResearchInferenceFake : HttpMessageHandler
