@@ -22,7 +22,7 @@ public sealed class ErrorHandlingTest : IPluginTest<JobSpyPlugin>
 
     public string TestName => "error-handling";
     public string Description => "Sends invalid inputs (empty search, bad site, zero results) and verifies graceful handling without unhandled exceptions";
-    public TestCategory Category => TestCategory.Unit;
+    public TestCategory Category => TestCategory.Integration;
     public string PluginName => "jobspy";
 
     public async Task<TestResult> RunAsync(CancellationToken ct)

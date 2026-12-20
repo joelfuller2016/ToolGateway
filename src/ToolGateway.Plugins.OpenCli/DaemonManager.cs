@@ -4,6 +4,7 @@ using CliWrap.Buffered;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using ToolGateway.Contracts;
 
 namespace ToolGateway.Plugins.OpenCli;
 
@@ -78,9 +79,9 @@ public sealed class DaemonManager : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!_config.DaemonAutoStart)
+        if (!PluginAutoStart.ShouldStart(_config.Enabled, _config.DaemonAutoStart))
         {
-            _logger.LogInformation("Daemon auto-start is disabled, skipping");
+            _logger.LogInformation("Daemon auto-start is disabled (plugin disabled or DaemonAutoStart off), skipping");
             return;
         }
 

@@ -11,7 +11,14 @@ public sealed record SourceTool(string Name, string? Description, JsonElement In
 /// <summary>Raw outcome of a tool call from a source.</summary>
 /// <param name="IsError">True when the tool reported an error.</param>
 /// <param name="Text">Textual tool output.</param>
-public sealed record SourceToolResult(bool IsError, string Text);
+public sealed record SourceToolResult(bool IsError, string Text)
+{
+    /// <summary>
+    /// False when <see cref="Text"/> holds no text from the tool itself, only gateway placeholders for omitted
+    /// non-text content such as images, audio or resources.
+    /// </summary>
+    public bool HasTextContent { get; init; } = true;
+}
 
 /// <summary>A tool exposed by the gateway.</summary>
 /// <param name="Name">Gateway-unique, OpenAI-compatible function name (<c>source__tool</c>).</param>
@@ -53,7 +60,14 @@ public sealed record ToolInvocationResult(
     bool IsError,
     string Content,
     bool Truncated,
-    TimeSpan Duration);
+    TimeSpan Duration)
+{
+    /// <summary>
+    /// True when <see cref="Content"/> includes text the tool itself returned; false when it holds only gateway
+    /// placeholders for omitted non-text content, or a gateway error message.
+    /// </summary>
+    public bool HasTextContent { get; init; } = true;
+}
 
 /// <summary>Thrown when a tool name does not exist in the catalog.</summary>
 public sealed class UnknownToolException(string name)

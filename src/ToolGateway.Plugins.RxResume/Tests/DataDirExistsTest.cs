@@ -12,7 +12,7 @@ public sealed class DataDirExistsTest : IPluginTest<RxResumePlugin>
 
     public string TestName => "data-dir-exists";
     public string Description => "Verifies data directory exists, is writable, and compose file is generated";
-    public TestCategory Category => TestCategory.Unit;
+    public TestCategory Category => TestCategory.Smoke;
     public string PluginName => "rxresume";
 
     public Task<TestResult> RunAsync(CancellationToken ct)

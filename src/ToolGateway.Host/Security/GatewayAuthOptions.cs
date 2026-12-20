@@ -42,6 +42,15 @@ public sealed class GatewayAuthOptions
 
     /// <summary>Optional OAuth 2.0 / OIDC JWT bearer settings. Null or empty authority disables JWT.</summary>
     public JwtOptions? Jwt { get; set; }
+
+    /// <summary>
+    /// Optional base address for the gateway's own calls to its API (the <c>ToolGateway.Self</c> client), for listener
+    /// setups the automatic choice cannot serve, such as HTTPS on a wildcard address with a certificate that does not
+    /// cover <c>localhost</c>. It must be an absolute http or https URL with a loopback host, on one of the gateway's
+    /// own ports and with a name the certificate covers. When unset, the gateway picks an explicitly bound loopback
+    /// listener, then an HTTP wildcard listener, then an HTTPS wildcard listener.
+    /// </summary>
+    public string? SelfCallBaseAddress { get; set; }
 }
 
 /// <summary>

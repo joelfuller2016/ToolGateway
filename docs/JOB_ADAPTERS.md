@@ -2,9 +2,11 @@
 
 Job discovery is optional on an LLM server. JobSpy is the selected discovery adapter;
 its default site is Indeed, with additional sites selected explicitly in one scrape
-request. All job/resume plugins and their independent daemon/container startup flags
-ship disabled. Enable only the component needed for the requested operation after
-installing and checking its dependencies.
+request. All job/resume plugins and their daemon/container startup flags ship
+disabled. A disabled plugin has no routes or health checks, its daemon or container
+does not start whatever its startup flag says, and the test runner reports its tests
+other than Unit tests as skipped. Enable only the component needed for the requested
+operation after installing and checking its dependencies.
 
 This table records the interfaces present in this repository. A backend description
 does not establish that its operations are callable through ToolGateway or MCP.
@@ -31,7 +33,14 @@ backend. Choose an alternative explicitly after inspecting the first result.
 JobSpy responses merge matching posting URLs, direct employer URLs, known LinkedIn job
 IDs and differences limited to known tracking parameters. Every retained posting includes
 `sources`; `duplicatesRemoved` reports the count and `totalResults` is the unique count
-for that scrape. Unknown query parameters and case-sensitive paths are preserved.
+for that scrape. A merged posting is its first listing; an empty detail (company,
+description, location, salary and so on) takes the first populated value of the listings
+merged into it, and a populated value is never overwritten. Unknown query parameters and case-sensitive paths are preserved, and so
+are URL fragments, which hash-routed employer sites use to name a posting (`#/posting/2`);
+only an empty fragment or a text directive (`#:~:text=`) is ignored. A site root such as
+an employer homepage is never a posting identity, and a direct URL that one board gives
+for two different postings is a shared landing page that merges nothing in that response;
+no merge joins two different postings of one board.
 Listings without matching URL identities remain separate, even when title, employer and
 location match. Separate vacancies with similar wording must not disappear.
 

@@ -23,7 +23,11 @@ public enum HealthCheckCategory
 /// </summary>
 public enum TestCategory
 {
-    /// <summary>Isolated unit tests with no external dependencies.</summary>
+    /// <summary>
+    /// Isolated unit tests with no external dependencies: in-process code and stand-ins only, never a plugin's
+    /// daemon, container, installation or the running gateway's routes. They are the only tests of a disabled
+    /// plugin that run; the others report a skip.
+    /// </summary>
     Unit,
 
     /// <summary>Integration tests that verify interactions between components.</summary>

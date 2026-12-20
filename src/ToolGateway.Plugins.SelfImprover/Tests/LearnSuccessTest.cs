@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
 
@@ -9,7 +10,13 @@ namespace ToolGateway.Plugins.SelfImprover.Tests;
 public sealed class LearnSuccessTest : IPluginTest<SelfImproverPlugin>
 {
     private readonly IHttpClientFactory _httpClientFactory;
-    public LearnSuccessTest(IHttpClientFactory httpClientFactory) => _httpClientFactory = httpClientFactory;
+    private readonly SelfImproverConfig _config;
+
+    public LearnSuccessTest(IHttpClientFactory httpClientFactory, IOptions<SelfImproverConfig> config)
+    {
+        _httpClientFactory = httpClientFactory;
+        _config = config.Value;
+    }
 
     public string TestName => "learn-success";
     public string Description => "Reports a successful task outcome and verifies a skill is extracted and stored";
@@ -18,10 +25,13 @@ public sealed class LearnSuccessTest : IPluginTest<SelfImproverPlugin>
 
     public async Task<TestResult> RunAsync(CancellationToken ct)
     {
+        if (LiveTestGate.SkipWhenDisabled(_config, this) is { } skipped)
+            return skipped;
+
         var sw = Stopwatch.StartNew();
         try
         {
-            using var client = _httpClientFactory.CreateClient("ToolGateway");
+            using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
 
             var payload = new
             {

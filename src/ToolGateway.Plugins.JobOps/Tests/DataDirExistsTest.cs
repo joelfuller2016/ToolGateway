@@ -19,7 +19,7 @@ public sealed class DataDirExistsTest : IPluginTest<JobOpsPlugin>
 
     public string TestName => "data-dir-exists";
     public string Description => "Verifies the persistent data directory exists and is writable";
-    public TestCategory Category => TestCategory.Unit;
+    public TestCategory Category => TestCategory.Smoke;
     public string PluginName => "jobops";
 
     public Task<TestResult> RunAsync(CancellationToken ct)

@@ -88,17 +88,63 @@ public sealed class ToolRegistryTest : IPluginTest<ToolAgentPlugin>
         Check(catalog.Tools.Single(t => t.OriginalName == "get_weather").Name == "weather__get_weather",
             "The already-valid name get_weather did not keep its exact qualified name");
 
+        // --- Names stay bound to their tool across refreshes ------------------
+        // A server that first lists only get.weather and later adds get_weather must not move the first advertised name.
+        var evolving = new FakeToolSource("weather", [new SourceTool("get.weather", "Dotted", default)]);
+        await using (var stable = new ToolRegistry([evolving], config, NullLogger<ToolRegistry>.Instance, clock))
+        {
+            var firstName = (await stable.GetCatalogAsync(false, ct)).Tools.Single().Name;
+            evolving.Tools = [.. evolving.Tools, new SourceTool("get_weather", "Plain", default)];
+            var refreshed = await stable.GetCatalogAsync(true, ct);
+            Check(refreshed.Tools.Single(t => t.OriginalName == "get.weather").Name == firstName,
+                $"get.weather moved from '{firstName}' when get_weather appeared");
+            Check(refreshed.Tools.Single(t => t.OriginalName == "get_weather").Name == "weather__get_weather" &&
+                  firstName != "weather__get_weather", $"get_weather did not get its own plain name (get.weather is '{firstName}')");
+            await stable.InvokeAsync(firstName, Json("{}"), ct);
+            Check(evolving.Calls.LastOrDefault().Tool == "get.weather",
+                $"After the refresh '{firstName}' called '{evolving.Calls.LastOrDefault().Tool}' instead of get.weather");
+        }
+
+        // A tool literally named like get.weather's hashed name gets a name of its own, also when it replaces get.weather
+        // in a later listing: the name advertised for get.weather never calls it. A tool listed twice is one tool.
+        var hashedName = ToolNaming.Qualify("local", "get.weather");
+        var literalTool = hashedName["local__".Length..];
+        var replacing = new FakeToolSource("local",
+        [
+            new SourceTool("get.weather", null, default),
+            new SourceTool(literalTool, null, default),
+            new SourceTool("other", null, default),
+            new SourceTool("other", null, default)
+        ]);
+        await using (var replaceRegistry = new ToolRegistry([replacing], config, NullLogger<ToolRegistry>.Instance, clock))
+        {
+            var together = (await replaceRegistry.GetCatalogAsync(false, ct)).Tools;
+            Check(together.Count == 3 && together.Single(t => t.OriginalName == "get.weather").Name == hashedName &&
+                  together.Single(t => t.OriginalName == literalTool).Name != hashedName,
+                $"Listed together, get.weather and {literalTool} did not get distinct names: [{string.Join(", ", together.Select(t => t.Name))}]");
+
+            replacing.Tools = [new SourceTool(literalTool, null, default)];
+            var replaced = await replaceRegistry.GetCatalogAsync(true, ct);
+            Check(replaced.Tools.Single().Name != hashedName,
+                $"After {literalTool} replaced get.weather it took over get.weather's name '{hashedName}'");
+            await ExpectThrows<UnknownToolException>(() => replaceRegistry.InvokeAsync(hashedName, Json("{}"), ct),
+                "get.weather's advertised name after get.weather was replaced", errors);
+            Check(!replacing.Calls.Any(c => c.Tool == literalTool), $"get.weather's advertised name called {literalTool}");
+        }
+
         // --- Caching ----------------------------------------------------------
         var listsBefore = weather.ListCount;
+        var brokenListsBefore = broken.ListCount;
         await registry.GetCatalogAsync(false, ct);
-        Check(weather.ListCount == listsBefore, "Cached catalog re-listed sources before expiry");
-        clock.Advance(TimeSpan.FromSeconds(31)); // a failed source caps the TTL at 30s
+        Check(weather.ListCount == listsBefore && broken.ListCount == brokenListsBefore, "Cached catalog re-listed sources before expiry");
+        clock.Advance(TimeSpan.FromSeconds(31)); // a failed source is retried after 30s; a healthy one keeps its 300s
         await registry.GetCatalogAsync(false, ct);
-        Check(weather.ListCount == listsBefore + 1, "Catalog was not refreshed after the failed-source retry window");
+        Check(broken.ListCount == brokenListsBefore + 1, "The failed source was not retried after 30s");
+        Check(weather.ListCount == listsBefore, "A healthy source was re-listed because another source had failed");
         await registry.GetCatalogAsync(true, ct);
-        Check(weather.ListCount == listsBefore + 2, "forceRefresh did not re-list sources");
+        Check(weather.ListCount == listsBefore + 1, "forceRefresh did not re-list sources");
         await registry.GetCatalogAsync(true, ct);
-        Check(weather.ListCount == listsBefore + 3, "A sequential forceRefresh (same clock time) did not re-list sources");
+        Check(weather.ListCount == listsBefore + 2, "A sequential forceRefresh (same clock time) did not re-list sources");
 
         // Concurrent forced refreshes coalesce: callers waiting behind an in-flight refresh reuse its result.
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -150,6 +196,16 @@ public sealed class ToolRegistryTest : IPluginTest<ToolAgentPlugin>
         var added = await registry.InvokeAsync("weather__new_tool", Json("{}"), ct);
         Check(!added.IsError, "Newly added tool was not resolved by refreshing the catalog");
         Check(weather.ListCount == listsBeforeUnknown + 1, $"Resolving the new tool re-listed {weather.ListCount - listsBeforeUnknown} time(s), expected 1");
+
+        // Names no catalog entry can have (blank, spaces, dots) are unknown at once, even when the catalog is old enough
+        // to refresh for an unknown name.
+        clock.Advance(ToolRegistry.UnknownToolRefreshInterval + TimeSpan.FromSeconds(1));
+        var listsBeforeInvalid = weather.ListCount;
+        await ExpectThrows<UnknownToolException>(() => registry.InvokeAsync(" ", Json("{}"), ct), "Whitespace-only tool name", errors);
+        await ExpectThrows<UnknownToolException>(() => registry.InvokeAsync("", Json("{}"), ct), "Empty tool name", errors);
+        await ExpectThrows<UnknownToolException>(() => registry.InvokeAsync("weather__get.weather", Json("{}"), ct),
+            "Tool name with a character no gateway name has", errors);
+        Check(weather.ListCount == listsBeforeInvalid, "A name that cannot be a gateway name re-listed the sources");
 
         // --- Helpers and disposal --------------------------------------------
         var (small, smallTruncated) = ToolRegistry.Truncate("abc", 500);

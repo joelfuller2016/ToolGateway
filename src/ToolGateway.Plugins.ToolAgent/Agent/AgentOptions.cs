@@ -108,9 +108,9 @@ public static class AgentOptionsValidator
             errors.Add($"Agent.InferenceTimeoutSeconds {options.InferenceTimeoutSeconds} must be between 5 and 1800");
 
         if (options.MaxModelCalls is < 1 or > 21)
-            errors.Add("Agent.MaxModelCalls must be between 1 and 21");
+            errors.Add($"Agent.MaxModelCalls {options.MaxModelCalls} must be between 1 and 21");
         if (options.RequestTimeoutSeconds is < 1 or > 1800)
-            errors.Add("Agent.RequestTimeoutSeconds must be between 1 and 1800");
+            errors.Add($"Agent.RequestTimeoutSeconds {options.RequestTimeoutSeconds} must be between 1 and 1800");
 
         var ids = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < options.Models.Count; i++)
@@ -148,8 +148,10 @@ public static class AgentOptionsValidator
             errors.Add($"Agent.MaxToolCallsPerRound {options.MaxToolCallsPerRound} must be between 1 and 32");
         if (options.MaxInvalidToolCalls is < 1 or > 20)
             errors.Add($"Agent.MaxInvalidToolCalls {options.MaxInvalidToolCalls} must be between 1 and 20");
-        if (options.ToolRoundTemperature is < 0 or > 2)
-            errors.Add($"Agent.ToolRoundTemperature {options.ToolRoundTemperature} must be between 0 and 2");
+        // NaN passes both range comparisons, and a non-finite value cannot be written as JSON, which failed the first
+        // tool round with an exception.
+        if (options.ToolRoundTemperature is { } temperature && (!double.IsFinite(temperature) || temperature is < 0 or > 2))
+            errors.Add($"Agent.ToolRoundTemperature {temperature} must be a finite number between 0 and 2");
         if (options.StreamKeepAliveInterval < MinKeepAlive || options.StreamKeepAliveInterval > MaxKeepAlive)
             errors.Add($"Agent.StreamKeepAliveInterval {options.StreamKeepAliveInterval} must be between 100 ms and 5 minutes");
 
