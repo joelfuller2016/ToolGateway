@@ -76,26 +76,41 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
             [Key(2, "Name")] = "draft", // switched off, so only its Enabled flag is checked
             [Key(2, "Enabled")] = "false",
             [Key(2, "Transport")] = "StreamableHttp",
-            [Key(2, "Unknown:0")] = "anything"
+            [Key(2, "Unknown:0")] = "anything",
+            [$"{Section}:Agent:InferenceBaseUrl"] = "http://localhost:5256/v1",
+            [$"{Section}:Agent:Models:0:Id"] = "local-agent",
+            [$"{Section}:Agent:Models:0:InferenceModel"] = "ollama/gpt-oss:20b",
+            [$"{Section}:Agent:Models:0:MaxToolRounds"] = "3",
+            [$"{Section}:Agent:DefaultModelId"] = "local-agent",
+            [$"{Section}:Agent:AlwaysIncludeTools:0"] = "time__get_current_time",
+            [$"{Section}:Agent:StreamKeepAliveInterval"] = "00:00:10",
+            [$"{Section}:Agent:ToolRoundTemperature"] = "0.5"
         });
         var validErrors = ToolAgentConfigValidator.Validate(valid);
         Check(validErrors.Count == 0, $"Valid in-memory settings reported errors: [{string.Join("; ", validErrors)}]");
         Check(valid.McpServers.Count >= 2 && valid.McpServers[0].IncludeTools.SequenceEqual(["get_current_time"]) &&
               valid.McpServers[1].Transport == McpTransportKind.Http && valid.McpServers[1].Headers["Authorization"] == "Bearer token",
             "Valid in-memory settings did not bind as configured");
+        Check(valid.Agent is { StreamKeepAliveInterval.TotalSeconds: 10, ToolRoundTemperature: 0.5, DefaultModelId: "local-agent" } &&
+              valid.Agent.Models is [{ Id: "local-agent", MaxToolRounds: 3 }] && valid.Agent.AlwaysIncludeTools.SequenceEqual(["time__get_current_time"]),
+            "Valid agent settings did not bind as configured");
 
         var validJson = BindJson("""
             {"Plugins":{"ToolAgent":{"enabled":true,"ToolCallTimeoutSeconds":30,"McpServers":[
               {"name":"time","command":"mcp-server-time","arguments":[],"includeTools":["get_current_time"]},
               {"Name":"remote","Transport":"Http","Url":"https://mcp.example.com/mcp","Headers":{"Authorization":"Bearer token"}},
               {"Name":"draft","Enabled":false,"Transport":"StreamableHttp","Unknown":1}
-            ]}}}
+            ],"Agent":{"Models":[{"Id":"local-agent","InferenceModel":"ollama/gpt-oss:20b","MaxToolRounds":3}],
+              "DefaultModelId":"local-agent","StreamKeepAliveInterval":"00:00:10","ToolRoundTemperature":0.5}}}}
             """);
         var validJsonErrors = ToolAgentConfigValidator.Validate(validJson);
         Check(validJsonErrors.Count == 0, $"Valid JSON settings reported errors: [{string.Join("; ", validJsonErrors)}]");
         Check(validJson.ToolCallTimeoutSeconds == 30 && validJson.McpServers.Count == 2 &&
               validJson.McpServers[0].IncludeTools.SequenceEqual(["get_current_time"]) && validJson.McpServers[0].Arguments.Count == 0,
             "Valid JSON settings did not bind as configured");
+        Check(validJson.Agent is { StreamKeepAliveInterval.TotalSeconds: 10, ToolRoundTemperature: 0.5 } &&
+              validJson.Agent.Models is [{ Id: "local-agent", MaxToolRounds: 3 }],
+            "Valid JSON agent settings did not bind as configured");
         var validPlugin = new ToolAgentPlugin(NullLogger<ToolAgentPlugin>.Instance);
         await validPlugin.InitializeAsync(validJson, ct);
         Check(validPlugin.Status == PluginStatus.Ready, $"Valid settings left the plugin {validPlugin.Status}");
@@ -188,6 +203,14 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
         yield return ("Headers as a list", Http(("Headers:0", "Authorization: Bearer " + SecretValue)), "McpServers['remote'].Headers: must be an object of names and values, not a list");
         yield return ("Headers value as an object", Http(("Headers:Authorization:Scheme", "Bearer")), "McpServers['remote'].Headers.Authorization: must be a single value");
         yield return ("unknown server setting", Stdio(("IncludeTool:0", "get_current_time")), "McpServers['time'].IncludeTool: unknown setting");
+
+        // The agent's settings are part of the section's shape while the agent is enabled (the default).
+        yield return ("agent keep-alive not a time span", Plugin(("Agent:StreamKeepAliveInterval", "10s")), "Agent.StreamKeepAliveInterval: '10s' must be a time span such as 00:00:10");
+        yield return ("agent temperature not a number", Plugin(("Agent:ToolRoundTemperature", "warm")), "Agent.ToolRoundTemperature: 'warm' must be a number");
+        yield return ("unknown agent setting", Plugin(("Agent:MaxTools", "4")), "Agent.MaxTools: unknown setting");
+        yield return ("agent Models as a single value", Plugin(("Agent:Models", "local-agent")), "Agent.Models: must be a list, not a single value");
+        yield return ("unknown model setting", Plugin(("Agent:Models:0:Id", "m"), ("Agent:Models:0:InferenceModel", "x"), ("Agent:Models:0:Rounds", "2")),
+            "Agent.Models['m'].Rounds: unknown setting");
     }
 
     // The same misreadings as JSON produces them, as in appsettings.json.

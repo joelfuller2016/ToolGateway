@@ -236,10 +236,11 @@ public static partial class ToolAgentConfigValidator
     }
 
     /// <summary>
-    /// Checks the raw <c>Plugins:ToolAgent</c> section against the shape of <see cref="ToolAgentConfig"/> and
-    /// <see cref="McpServerConfig"/>, so nothing the configuration binder would drop, empty, misread, or ignore goes
-    /// unreported. Every key must name a setting. A single-valued setting must be a single value that converts to its
-    /// type (an enum takes one of its names). A list must be a true array, with keys 0, 1, 2, ... and valid elements. A
+    /// Checks the raw <c>Plugins:ToolAgent</c> section against the shape of <see cref="ToolAgentConfig"/>,
+    /// <see cref="McpServerConfig"/>, <see cref="AgentOptions"/> and <see cref="AgentModelConfig"/>, so nothing the
+    /// configuration binder would drop, empty, misread, or ignore goes unreported. Every key must name a setting. A
+    /// single-valued setting must be a single value that converts to its type (an enum takes one of its names, a
+    /// <see cref="TimeSpan"/> a value such as <c>00:00:10</c>). A list must be a true array, with keys 0, 1, 2, ... and valid elements. A
     /// map must be an object of valid values, and an object, such as a server entry, is checked the same way. An
     /// object switched off with a valid <c>"Enabled": false</c> is ignored apart from that flag, as
     /// <see cref="Validate"/> ignores disabled servers. Values of string settings are never echoed, since some are
@@ -358,7 +359,8 @@ public static partial class ToolAgentConfigValidator
 
             foreach (var item in items)
             {
-                var name = IsSingleValuedType(elementType) ? null : item[nameof(McpServerConfig.Name)];
+                // Entries are labelled by what identifies them: a server's Name, a model's Id.
+                var name = IsSingleValuedType(elementType) ? null : item[nameof(McpServerConfig.Name)] ?? item[nameof(AgentModelConfig.Id)];
                 CheckValue(item, elementType, string.IsNullOrWhiteSpace(name) ? $"{path}[{item.Key}]" : $"{path}['{name}']", errors);
             }
 
@@ -403,9 +405,13 @@ public static partial class ToolAgentConfigValidator
             }
             else if (!ConvertsFrom(type, value))
             {
-                errors.Add(type == typeof(bool) ? $"{path}: '{value}' must be true or false"
-                    : type == typeof(int) ? $"{path}: '{value}' must be a whole number"
-                    : $"{path}: '{value}' is not a valid {type.Name}");
+                // An optional setting (int?, double?) converts as its underlying type and is named after it.
+                var target = Nullable.GetUnderlyingType(type) ?? type;
+                errors.Add(target == typeof(bool) ? $"{path}: '{value}' must be true or false"
+                    : target == typeof(int) ? $"{path}: '{value}' must be a whole number"
+                    : target == typeof(double) ? $"{path}: '{value}' must be a number"
+                    : target == typeof(TimeSpan) ? $"{path}: '{value}' must be a time span such as 00:00:10"
+                    : $"{path}: '{value}' is not a valid {target.Name}");
             }
 
             return;
@@ -440,8 +446,9 @@ public static partial class ToolAgentConfigValidator
         return indexes.Count == 0 || (indexes.Min() == 0 && indexes.Max() == indexes.Count - 1);
     }
 
+    // TimeSpan is a struct the binder converts from one string (Agent.StreamKeepAliveInterval), not an object.
     private static bool IsSingleValuedType(Type type) =>
-        type == typeof(string) || type.IsPrimitive || type.IsEnum || type == typeof(decimal) ||
+        type == typeof(string) || type.IsPrimitive || type.IsEnum || type == typeof(decimal) || type == typeof(TimeSpan) ||
         Nullable.GetUnderlyingType(type) is not null;
 
     private static Type? ListElementType(Type type) =>
