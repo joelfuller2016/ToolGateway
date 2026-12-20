@@ -9,10 +9,37 @@ three `gateway_*` status tools are a separate administrative discovery surface.
 
 Use `scripts/import_mcpo_catalog.py` with the existing mcpo config and a **new
 file in the protected configuration directory**. It preserves command arguments,
-environment values, HTTP headers and explicit tool filters without printing
-them. Disabled sources are omitted; duplicate connections and ambiguous inputs
-are rejected. Output cannot be written inside a Git checkout or over an existing
-file. The script does not launch servers or change running services.
+environment values, HTTP headers and tool filters without printing them: mcpo's
+`disabledTools` (or `disabled_tools`) and `exclude_tools` become `ExcludeTools`,
+and `include_tools` becomes `IncludeTools`. Output cannot be written inside a Git
+checkout or over an existing file. The script does not launch servers or change
+running services.
+
+Sources with `"disabled": true` are left out unchecked, so their names do not
+count as duplicates; the flag must be `true` or `false`. mcpo itself does not read
+`disabled`, so the summary line reports how many sources were left out.
+
+The import stops, naming the entry's position and the rule but no values, rather
+than write a catalog that means something else or that ToolAgent would reject:
+
+- A URL must be `https`, or plain `http` to `localhost`, `127.x.x.x` or `[::1]`,
+  with a port of 1-65535 and a plain ASCII host name or IP address (use the `xn--`
+  form of an international name), and no credentials, spaces or control
+  characters. ToolAgent rejects other URLs, and one invalid server stops the
+  whole plugin.
+- `type` must match the connection: none or `stdio` with a `command`; none, `sse`,
+  `streamable-http` (or `streamable_http`, `streamablehttp`) or `http` with a `url`.
+- mcpo `oauth` settings and enabled `client_header_forwarding` cannot be
+  migrated: ToolAgent sends only static `Headers`. Set up those credentials by hand.
+- Exclusion lists must agree with each other and cannot be combined with
+  `include_tools`.
+- Header and environment names must be nonempty, unique ignoring case and free
+  of `:`. ASP.NET configuration fails on names that differ only in case and reads
+  `:` as a nested section.
+- No JSON object may repeat a key, and no two enabled servers may share a name
+  (ignoring case) or a connection. Connections are compared with scheme, host and
+  header names ignoring case and default ports filled in; paths, header values
+  and tool filters keep them distinct.
 
 ```powershell
 python scripts/import_mcpo_catalog.py `

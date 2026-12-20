@@ -12,7 +12,8 @@ from urllib.parse import urlsplit
 
 # mcpo hides the tools named in disabledTools (older spelling disabled_tools); exclude_tools is this script's own.
 EXCLUSION_KEYS = ("disabledTools", "disabled_tools", "exclude_tools")
-# mcpo's normalize_server_type accepts all three Streamable HTTP spellings. ToolAgent auto-detects SSE.
+# mcpo's normalize_server_type accepts all three Streamable HTTP spellings. ToolAgent's Http transport falls
+# back to SSE by itself, so the declared remote type needs no counterpart in the catalog.
 REMOTE_TYPES = ("http", "sse", "streamable-http", "streamable_http", "streamablehttp")
 DEFAULT_PORTS = {"http": 80, "https": 443}
 # A host name whose labels start and end with a letter or digit, or a bracketed IPv6 address, then an optional
