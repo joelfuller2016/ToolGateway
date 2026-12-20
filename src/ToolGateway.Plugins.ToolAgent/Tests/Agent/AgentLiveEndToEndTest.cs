@@ -20,7 +20,8 @@ namespace ToolGateway.Plugins.ToolAgent.Tests.Agent;
 /// tools from MCP servers (which can launch processes) or calls inference when the endpoints would not. Requires
 /// <c>Plugins:ToolAgent:Agent:Models</c>, a reachable inference endpoint, and an MCP server exposing
 /// <c>get_current_time</c> (for example <c>mcp-server-time</c>); without models or that tool it reports a skip, as
-/// <c>McpStdioRoundTripTest</c> does for a missing server, and with them a failed run fails the test.
+/// <c>McpStdioRoundTripTest</c> does for a missing server, and with them a failed run fails the test. A server that
+/// fails to list its tools is a failure too, since it may be the one that provides the time tool.
 /// The model is offered the time tool and nothing else, so it cannot call any other configured tool, some of
 /// which may change state.
 /// </remarks>
@@ -73,7 +74,14 @@ public sealed class AgentLiveEndToEndTest : IPluginTest<ToolAgentPlugin>
         var catalog = await _registry.GetCatalogAsync(false, ct);
         var timeTool = catalog.Tools.FirstOrDefault(t => t.OriginalName == "get_current_time");
         if (timeTool is null)
+        {
+            // The catalog leaves out the tools of a server that failed to list them, and that server may be the time
+            // server: then the tool is missing because of a failure, not because it was never configured.
+            var failed = catalog.Sources.Where(s => !s.Healthy).Select(s => s.Name).ToList();
+            if (failed.Count > 0)
+                return Fail(sw, $"get_current_time is not listed and these MCP servers failed to list their tools: {string.Join(", ", failed)}");
             return Skip(sw, "no MCP server exposes get_current_time (for example mcp-server-time)");
+        }
 
         // The agent loop offers every tool of its registry when they fit the limit, so it gets a registry that holds
         // the time tool only; calls still run through the live registry and its MCP connection.

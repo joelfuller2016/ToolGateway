@@ -77,6 +77,17 @@ public sealed class AgentLiveEndToEndGuardTest : IPluginTest<ToolAgentPlugin>
             Check(h.Inference.Requests.Count == 0, $"no time tool: the live test sent {h.Inference.Requests.Count} inference request(s)");
         }
 
+        // The time server is configured but fails to list its tools: a failure naming it, not a skip.
+        await using (var h = Harness.Create())
+        {
+            h.Time.ListFailure = new InvalidOperationException("the time server exited");
+            await h.Plugin.InitializeAsync(h.Config, ct);
+            var result = await h.Test.RunAsync(ct);
+            Check(!result.Passed && result.Message?.Contains("failed to list their tools: time", StringComparison.Ordinal) == true,
+                $"failed listing: expected a failure naming the time server, got passed={result.Passed}: {result.Message}");
+            Check(h.Inference.Requests.Count == 0, $"failed listing: the live test sent {h.Inference.Requests.Count} inference request(s)");
+        }
+
         // Everything configured but inference fails: a failure, not a skip.
         await using (var h = Harness.Create())
         {
