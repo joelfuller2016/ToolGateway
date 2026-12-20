@@ -109,22 +109,66 @@ public sealed class ProxyCredentialForwardingTest : IPluginTest<ProxyGatewayMark
             }
         }
 
+        // 10. POST and PUT, with and without a body. With a body the outgoing request has content headers too; a
+        //     request header default (Authorization) and a content header default (Content-Type) must each land in
+        //     their own collection without throwing, and the client's own values still win.
+        var contentDefaults = new Dictionary<string, string>(backendDefaults) { ["Content-Type"] = "application/json" };
+        foreach (var method in new[] { HttpMethods.Post, HttpMethods.Put })
+        {
+            foreach (var withBody in new[] { true, false })
+            {
+                var label = $"{method} {(withBody ? "with" : "without")} a body";
+                try
+                {
+                    outgoing = await TransformAsync(apiKeysOnly, contentDefaults, ct, method, withBody, ("Authorization", $"Bearer {gatewayKey}"));
+                    Check(Header(outgoing, "Authorization") == "Bearer backend-default-token",
+                        $"{label}: the backend's default Authorization was not applied after the gateway key was removed");
+                    Check(Header(outgoing, "X-API-Key") == "backend-key", $"{label}: the backend's default X-API-Key was not applied");
+                    Check(withBody ? outgoing.Content?.Headers.ContentType?.MediaType == "application/json" : outgoing.Content is null,
+                        $"{label}: the default Content-Type was {(withBody ? "not applied to the body" : "attached without a body")}");
+                    Check(!outgoing.Headers.NonValidated.Contains("Content-Type"), $"{label}: Content-Type was added as a request header");
+
+                    outgoing = await TransformAsync(apiKeysOnly, contentDefaults, ct, method, withBody,
+                        ("X-API-Key", gatewayKey), ("Authorization", "Bearer client-upstream-token"), ("Content-Type", "text/plain"));
+                    Check(Header(outgoing, "Authorization") == "Bearer client-upstream-token", $"{label}: the client's backend Authorization was not kept");
+                    Check(!withBody || outgoing.Content?.Headers.ContentType?.MediaType == "text/plain", $"{label}: the client's Content-Type was replaced by the default");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    errors.Add($"{label}: the transform threw {ex.GetType().Name}: {ex.Message}");
+                }
+            }
+        }
+
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
             errors.Count == 0 ? "Proxied requests drop the gateway credential, apply backend defaults, and keep upstream credentials" : $"{errors.Count} check(s) failed",
             sw.Elapsed, errors.Count == 0 ? null : string.Join("\n", errors));
     }
 
+    private static Task<HttpRequestMessage> TransformAsync(GatewayCredentialFilter filter, Dictionary<string, string> defaultHeaders,
+        CancellationToken ct, params (string Name, string Value)[] headers) =>
+        TransformAsync(filter, defaultHeaders, ct, HttpMethods.Get, withBody: false, headers);
+
+    // As the forwarder does, the outgoing request gets content before the transform when the incoming request has a
+    // body; the transform then copies content headers onto it.
     private static async Task<HttpRequestMessage> TransformAsync(GatewayCredentialFilter filter, Dictionary<string, string> defaultHeaders,
-        CancellationToken ct, params (string Name, string Value)[] headers)
+        CancellationToken ct, string method, bool withBody, params (string Name, string Value)[] headers)
     {
         var context = new DefaultHttpContext();
-        context.Request.Method = HttpMethods.Get;
+        context.Request.Method = method;
         context.Request.Path = "/v1/models";
         foreach (var (name, value) in headers)
             context.Request.Headers[name] = value;
 
-        var outgoing = new HttpRequestMessage();
+        var outgoing = new HttpRequestMessage { Method = new HttpMethod(method) };
+        if (withBody)
+        {
+            var body = "{}"u8.ToArray();
+            context.Request.ContentLength = body.Length;
+            outgoing.Content = new ByteArrayContent(body);
+        }
+
         await new ProxyHttpTransformer("backend", defaultHeaders, filter).TransformRequestAsync(context, outgoing, "http://backend.test", ct);
         return outgoing;
     }

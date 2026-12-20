@@ -35,14 +35,19 @@ public sealed class ProxyHttpTransformer : HttpTransformer
         // the backend's own configured credential below take its place.
         _credentialFilter.RemoveGatewayCredentials(httpContext.Request, proxyRequest);
 
-        // Inject default headers that aren't already present
+        // Inject default headers that aren't already present. A request header (Authorization, X-API-Key, ...) goes
+        // on the request and a content header (Content-Type, ...) on the body, if there is one. The non-validated
+        // lookups and TryAdd never throw for a name that belongs to the other collection, which Contains does.
         foreach (var (key, value) in _defaultHeaders)
         {
-            if (!proxyRequest.Headers.Contains(key) &&
-                !(proxyRequest.Content?.Headers.Contains(key) ?? false))
+            if (proxyRequest.Headers.NonValidated.Contains(key) ||
+                (proxyRequest.Content?.Headers.NonValidated.Contains(key) ?? false))
             {
-                proxyRequest.Headers.TryAddWithoutValidation(key, value);
+                continue;
             }
+
+            if (!proxyRequest.Headers.TryAddWithoutValidation(key, value))
+                proxyRequest.Content?.Headers.TryAddWithoutValidation(key, value);
         }
     }
 }
