@@ -57,6 +57,12 @@ public sealed class OpenAiChatInference : IChatInference
     /// <summary>Named HttpClient registered for inference calls.</summary>
     public const string HttpClientName = "tool-agent-inference";
 
+    /// <summary>
+    /// Options for parsing upstream responses: a duplicate property fails the parse, so it becomes the usual
+    /// "not valid JSON" <see cref="InferenceException"/> instead of an ArgumentException when the object is first read.
+    /// </summary>
+    internal static readonly JsonDocumentOptions ResponseJsonOptions = new() { AllowDuplicateProperties = false };
+
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly AgentOptions _options;
 
@@ -89,7 +95,7 @@ public sealed class OpenAiChatInference : IChatInference
 
             try
             {
-                return JsonNode.Parse(text) as JsonObject
+                return JsonNode.Parse(text, documentOptions: ResponseJsonOptions) as JsonObject
                        ?? throw new InferenceException("Inference response was not a JSON object.");
             }
             catch (JsonException ex)
@@ -226,7 +232,7 @@ public sealed class OllamaEmbeddingClient : IEmbeddingClient
         JsonArray embeddings;
         try
         {
-            embeddings = (JsonNode.Parse(text) as JsonObject)?["embeddings"] as JsonArray
+            embeddings = (JsonNode.Parse(text, documentOptions: OpenAiChatInference.ResponseJsonOptions) as JsonObject)?["embeddings"] as JsonArray
                          ?? throw new InferenceException("Embedding response lacks an 'embeddings' array.");
         }
         catch (JsonException ex)
