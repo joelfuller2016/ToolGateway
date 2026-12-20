@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
 
@@ -11,8 +12,13 @@ namespace ToolGateway.Plugins.AiCounsel.Tests;
 public sealed class DeliberateSmokeTest : IPluginTest<AiCounselPlugin>
 {
     private readonly AiCounselService _service;
+    private readonly AiCounselConfig _config;
 
-    public DeliberateSmokeTest(AiCounselService service) => _service = service;
+    public DeliberateSmokeTest(AiCounselService service, IOptions<AiCounselConfig> config)
+    {
+        _service = service;
+        _config = config.Value;
+    }
 
     public string TestName => "deliberate-smoke";
     public string Description => "Runs a minimal 1-round deliberation to verify the full pipeline";
@@ -21,6 +27,9 @@ public sealed class DeliberateSmokeTest : IPluginTest<AiCounselPlugin>
 
     public async Task<TestResult> RunAsync(CancellationToken ct)
     {
+        if (LiveDeliberation.SkipWhenDisabled(_config, this) is { } skipped)
+            return skipped;
+
         var sw = Stopwatch.StartNew();
         try
         {
@@ -41,7 +50,7 @@ public sealed class DeliberateSmokeTest : IPluginTest<AiCounselPlugin>
                     sw.Elapsed, null);
             }
 
-            // Run a minimal deliberation with ZeroRouter defaults
+            // Run a minimal deliberation with explicit participants from configuration
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(120));
 
@@ -49,7 +58,7 @@ public sealed class DeliberateSmokeTest : IPluginTest<AiCounselPlugin>
                 question: "Should log levels default to INFO or DEBUG in production? Answer in one sentence.",
                 mode: "quick",
                 rounds: 1,
-                participants: null,  // Uses ZeroRouter auto defaults
+                participants: LiveDeliberation.Participants(_config),
                 ct: cts.Token);
 
             sw.Stop();
