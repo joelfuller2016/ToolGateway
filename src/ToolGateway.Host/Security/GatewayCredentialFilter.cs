@@ -34,6 +34,18 @@ public sealed class GatewayCredentialFilter
     }
 
     /// <summary>
+    /// True when the request attempts gateway authentication: it carries <c>X-API-Key</c>, or an <c>Authorization</c>
+    /// header the gateway authenticates with (<see cref="AuthorizationCarriesGatewayCredential"/>). Any other
+    /// <c>Authorization</c> header, such as Basic or a bearer token that is not a gateway key while JWT is off, is meant
+    /// for a proxied backend and is not a gateway credential.
+    /// </summary>
+    internal bool PresentsGatewayCredential(HttpRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return request.Headers.ContainsKey(ApiKeyAuthenticationHandler.HeaderName) || AuthorizationCarriesGatewayCredential(request);
+    }
+
+    /// <summary>
     /// True when the gateway authenticates the request with its <c>Authorization</c> header, mirroring
     /// <see cref="GatewayAuthExtensions.SelectScheme"/>: <c>X-API-Key</c> takes precedence; otherwise a bearer
     /// gateway key goes to the API key handler and, with JWT enabled, any other bearer token to JWT validation.

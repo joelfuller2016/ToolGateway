@@ -45,6 +45,14 @@ internal static class TestWebApps
     public static string Address(WebApplication app) =>
         app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First().TrimEnd('/');
 
+    /// <summary>
+    /// The running gateway's own loopback address, from the addresses its server is actually bound to (the base
+    /// address of the self client), for requests that must not go through the self client.
+    /// </summary>
+    public static Uri GatewayAddress(IServer server) =>
+        GatewaySelfCallHandler.LoopbackBaseAddress(GatewaySelfCallHandler.ListeningAddresses(server))
+        ?? throw new InvalidOperationException("The gateway is not listening on a loopback or wildcard address.");
+
     /// <summary>Maps an anonymous GET endpoint that reports which credential headers reached it, never their values.</summary>
     public static void MapCredentialEcho(this WebApplication app, string path) =>
         app.MapGet(path, (HttpRequest request) => new CredentialEcho(

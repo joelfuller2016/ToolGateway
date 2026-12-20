@@ -96,6 +96,22 @@ public sealed class LoopbackAndScopeTest : IPluginTest<ProxyGatewayMarker>
         Check(!await InternalAllowed(strict, spaceDelimited, Ctx(IPAddress.Parse("10.0.0.5"), "gateway.example.com")),
             "Remote non-admin key allowed internal access");
 
+        // Only gateway credential attempts disqualify loopback trust; an Authorization header meant for a proxied
+        // backend does not, unless JWT is enabled and it is a bearer token (which then goes to JWT validation).
+        const string basic = "Basic dXBzdHJlYW06c2VjcmV0";
+        Check(await InternalAllowed(trusting, anonymous, Ctx(IPAddress.Loopback, "localhost:5234", ("Authorization", basic))),
+            "A loopback caller with a backend's Basic credential lost loopback trust");
+        Check(await InternalAllowed(trusting, anonymous, Ctx(IPAddress.Loopback, "localhost:5234", ("Authorization", "Bearer upstream-token"))),
+            "A loopback caller with a backend's bearer token lost loopback trust although JWT is disabled");
+        Check(!await InternalAllowed(trusting, anonymous, Ctx(IPAddress.Loopback, "localhost:5234", ("Authorization", "Bearer upstream-token")), jwtEnabled: true),
+            "A loopback caller with a bearer token kept loopback trust although JWT is enabled (the token goes to JWT validation)");
+        Check(await InternalAllowed(trusting, anonymous, Ctx(IPAddress.Loopback, "localhost:5234", ("Authorization", basic)), jwtEnabled: true),
+            "A loopback caller with a backend's Basic credential lost loopback trust with JWT enabled");
+        Check(!await InternalAllowed(trusting, anonymous, Ctx(IPAddress.Loopback, "localhost:5234", ("Authorization", $"Bearer {ApiKeyHasher.GenerateKey()}"))),
+            "A loopback caller with an unknown bearer gateway key was rescued by loopback trust");
+        Check(!await InternalAllowed(trusting, anonymous, Ctx(IPAddress.Loopback, "localhost:5234", ("X-API-Key", ""))),
+            "A loopback caller with an empty X-API-Key was treated as presenting no gateway credential");
+
         // --- Options validation ----------------------------------------------
         var validHash = ApiKeyHasher.Hash(ApiKeyHasher.GenerateKey());
         Check(GatewayAuthExtensions.Validate(new GatewayAuthOptions
@@ -148,14 +164,14 @@ public sealed class LoopbackAndScopeTest : IPluginTest<ProxyGatewayMarker>
             new InvalidOperationException("Failed to convert configuration value at 'Auth:Enabled' to type 'System.Boolean'."));
         Check(!await GuardAllows(unbindable), "Guard allowed a request while the Auth configuration could not be bound");
         var unbindableInternal = new InternalAccessAuthorizationHandler(unbindable,
-            new HttpContextAccessor { HttpContext = Ctx(IPAddress.Loopback, "localhost:5234") });
+            new HttpContextAccessor { HttpContext = Ctx(IPAddress.Loopback, "localhost:5234") }, new GatewayCredentialFilter(jwtEnabled: false));
         var unbindableInternalContext = new AuthorizationHandlerContext([new InternalAccessRequirement()], anonymous, Ctx(IPAddress.Loopback, "localhost:5234"));
         await unbindableInternal.HandleAsync(unbindableInternalContext);
         Check(!unbindableInternalContext.HasSucceeded, "Loopback trust was granted while the Auth configuration could not be bound");
         Check(await InternalAllowed(trusting, anonymous, Ctx(IPAddress.Loopback, "localhost:5234")),
             "Trusted loopback was denied although the Auth configuration is valid");
         var invalidInternal = new InternalAccessAuthorizationHandler(new ThrowingOptionsMonitor<GatewayAuthOptions>(),
-            new HttpContextAccessor { HttpContext = Ctx(IPAddress.Loopback, "localhost:5234") });
+            new HttpContextAccessor { HttpContext = Ctx(IPAddress.Loopback, "localhost:5234") }, new GatewayCredentialFilter(jwtEnabled: false));
         var invalidInternalContext = new AuthorizationHandlerContext([new InternalAccessRequirement()], anonymous, Ctx(IPAddress.Loopback, "localhost:5234"));
         await invalidInternal.HandleAsync(invalidInternalContext);
         Check(!invalidInternalContext.HasSucceeded, "Loopback trust was granted while the Auth configuration was invalid");
@@ -205,11 +221,13 @@ public sealed class LoopbackAndScopeTest : IPluginTest<ProxyGatewayMarker>
     private static ClaimsPrincipal Principal(params (string Type, string Value)[] claims) =>
         new(new ClaimsIdentity(claims.Select(c => new Claim(c.Type, c.Value)), authenticationType: "test"));
 
-    private static async Task<bool> InternalAllowed(GatewayAuthOptions options, ClaimsPrincipal user, HttpContext httpContext)
+    private static async Task<bool> InternalAllowed(GatewayAuthOptions options, ClaimsPrincipal user, HttpContext httpContext,
+        bool jwtEnabled = false)
     {
         var handler = new InternalAccessAuthorizationHandler(
             new StaticOptionsMonitor<GatewayAuthOptions>(options),
-            new HttpContextAccessor { HttpContext = httpContext });
+            new HttpContextAccessor { HttpContext = httpContext },
+            new GatewayCredentialFilter(jwtEnabled));
         var requirement = new InternalAccessRequirement();
         var context = new AuthorizationHandlerContext([requirement], user, httpContext);
         await handler.HandleAsync(context);

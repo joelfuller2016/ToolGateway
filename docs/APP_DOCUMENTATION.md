@@ -552,8 +552,11 @@ from `scope` (space-delimited) or `scp` claims.
 
 A *direct local caller* must satisfy all of: loopback remote address, a loopback `Host` header
 (`localhost`, `127.0.0.1`, `[::1]`), no forwarding headers (`X-Forwarded-For`, `Forwarded`,
-`X-Real-IP`, …), and no credentials on the request. A request that presents an invalid key is
-rejected even from localhost.
+`X-Real-IP`, …), and no gateway credential on the request: no `X-API-Key`, no
+`Authorization: Bearer tgk_…`, and, when `Auth:Jwt` is configured, no bearer token at all. An
+`Authorization` header meant for a proxied backend (Basic, or a bearer token while JWT is off) does
+not count, so local tools can send a backend's own credential through `/proxy`. A request that
+presents an invalid gateway credential is rejected even from localhost.
 
 `Auth:TrustLoopbackForInternal` **defaults to `false`** in code. The shipped `appsettings.json`
 turns it on for local development, and the host logs a warning at startup whenever it is on.

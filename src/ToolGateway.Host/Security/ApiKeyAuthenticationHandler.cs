@@ -137,10 +137,6 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
         return null;
     }
 
-    /// <summary>True when the request carries any credential (API key header or Authorization header).</summary>
-    internal static bool HasCredentials(HttpRequest request) =>
-        request.Headers.ContainsKey(HeaderName) || request.Headers.ContainsKey("Authorization");
-
     // The internal admin principal for the gateway's own calls to its API.
     private static AuthenticationTicket InternalTicket()
     {

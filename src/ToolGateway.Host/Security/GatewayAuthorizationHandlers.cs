@@ -19,7 +19,7 @@ public sealed class ScopeRequirement : IAuthorizationRequirement
 
 /// <summary>
 /// Requirement for internal surfaces (<c>/api</c>, <c>/proxy</c>, dashboard): the admin scope,
-/// or — when enabled — a direct loopback caller that presented no credentials.
+/// or — when enabled — a direct loopback caller that presented no gateway credential.
 /// </summary>
 public sealed class InternalAccessRequirement : IAuthorizationRequirement;
 
@@ -48,14 +48,17 @@ public sealed class InternalAccessAuthorizationHandler : AuthorizationHandler<In
 {
     private readonly IOptionsMonitor<GatewayAuthOptions> _options;
     private readonly IHttpContextAccessor _httpContextAccessor;
+    private readonly GatewayCredentialFilter _credentials;
 
     /// <summary>Creates the handler.</summary>
     public InternalAccessAuthorizationHandler(
         IOptionsMonitor<GatewayAuthOptions> options,
-        IHttpContextAccessor httpContextAccessor)
+        IHttpContextAccessor httpContextAccessor,
+        GatewayCredentialFilter credentials)
     {
         _options = options;
         _httpContextAccessor = httpContextAccessor;
+        _credentials = credentials;
     }
 
     /// <inheritdoc />
@@ -80,9 +83,10 @@ public sealed class InternalAccessAuthorizationHandler : AuthorizationHandler<In
         if (httpContext is null)
             return Task.CompletedTask;
 
-        // A caller that presented credentials is judged on those credentials alone: an invalid
-        // or under-scoped key must not be rescued by the loopback exemption.
-        if (ApiKeyAuthenticationHandler.HasCredentials(httpContext.Request))
+        // A caller that attempts gateway authentication is judged on that credential alone: an invalid or
+        // under-scoped key or token must not be rescued by the loopback exemption. An Authorization header meant for
+        // a proxied backend (Basic, or a bearer token the gateway does not read) is not such an attempt.
+        if (_credentials.PresentsGatewayCredential(httpContext.Request))
             return Task.CompletedTask;
 
         if (LoopbackTrust.IsTrustedLoopback(httpContext))
