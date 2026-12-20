@@ -73,9 +73,10 @@ builder.Services.AddOpenApi();
 
 // ---------------------------------------------------------------------------
 // Authentication & authorization (API keys + optional OAuth JWT bearer)
-// Fails startup if the Auth section is invalid.
+// Fails startup if the Auth section is invalid. An account worker also accepts
+// its worker key, the credential its own middleware requires on every request.
 // ---------------------------------------------------------------------------
-builder.Services.AddGatewayAuth(builder.Configuration);
+builder.Services.AddGatewayAuth(builder.Configuration, accountMode);
 
 // ---------------------------------------------------------------------------
 // Core gateway services

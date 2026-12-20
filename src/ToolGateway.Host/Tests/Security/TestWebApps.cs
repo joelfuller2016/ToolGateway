@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using ToolGateway.Host.Security;
+using ToolGateway.Host.Services;
 
 namespace ToolGateway.Host.Tests.Security;
 
@@ -8,8 +9,11 @@ namespace ToolGateway.Host.Tests.Security;
 internal static class TestWebApps
 {
     /// <summary>Starts an app with only in-memory configuration, with or without gateway authentication.</summary>
+    /// <param name="accountMode">An account worker whose key gateway authentication accepts, as in account mode.</param>
+    /// <param name="accountMiddleware">Also run that worker's own middleware, first, as Program.cs does.</param>
     public static async Task<WebApplication> StartAsync(Dictionary<string, string?> settings, bool withGatewayAuth,
-        Action<WebApplication> map, CancellationToken ct, Action<IServiceCollection>? configureServices = null)
+        Action<WebApplication> map, CancellationToken ct, Action<IServiceCollection>? configureServices = null,
+        AccountMode? accountMode = null, bool accountMiddleware = false)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "SelfCallTest" });
         builder.Logging.ClearProviders();
@@ -19,12 +23,15 @@ internal static class TestWebApps
         builder.Configuration.AddInMemoryCollection(settings);
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         if (withGatewayAuth)
-            builder.Services.AddGatewayAuth(builder.Configuration);
+            builder.Services.AddGatewayAuth(builder.Configuration, accountMode);
         configureServices?.Invoke(builder.Services);
 
         var app = builder.Build();
         try
         {
+            if (accountMiddleware)
+                accountMode?.Use(app);
+
             if (withGatewayAuth)
             {
                 app.UseAuthentication();

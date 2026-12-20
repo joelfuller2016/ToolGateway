@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
+using ToolGateway.Host.Services;
 
 namespace ToolGateway.Host.Security;
 
@@ -20,8 +21,15 @@ public static class GatewayAuthExtensions
     /// Binds <see cref="GatewayAuthOptions"/>, validates it (failing startup on invalid configuration),
     /// and registers authentication schemes, handlers, and the gateway policies.
     /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="configuration">The configuration that holds the <c>Auth</c> section.</param>
+    /// <param name="accountMode">
+    /// The account worker this process runs as, or null outside account mode. Its worker key, which the account portal
+    /// sends on every request, is then accepted as a gateway credential (<see cref="ApiKeyAuthenticationHandler"/>).
+    /// </param>
     /// <exception cref="InvalidOperationException">The <c>Auth</c> configuration is invalid.</exception>
-    public static IServiceCollection AddGatewayAuth(this IServiceCollection services, IConfiguration configuration)
+    public static IServiceCollection AddGatewayAuth(this IServiceCollection services, IConfiguration configuration,
+        AccountMode? accountMode = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
@@ -83,14 +91,18 @@ public static class GatewayAuthExtensions
 
         var jwtEnabled = !string.IsNullOrWhiteSpace(authOptions.Jwt?.Authority);
 
+        // The API key handler takes the account worker from here.
+        if (accountMode is not null)
+            services.AddSingleton(accountMode);
+
         // The proxy strips whichever credential the scheme selection below authenticates with.
-        services.AddSingleton(new GatewayCredentialFilter(jwtEnabled));
+        services.AddSingleton(new GatewayCredentialFilter(jwtEnabled, accountMode));
 
         var authentication = services
             .AddAuthentication(PolicySchemeName)
             .AddPolicyScheme(PolicySchemeName, "API key or OAuth bearer token", options =>
             {
-                options.ForwardDefaultSelector = context => SelectScheme(context.Request, jwtEnabled);
+                options.ForwardDefaultSelector = context => SelectScheme(context.Request, jwtEnabled, accountMode);
             })
             .AddScheme<ApiKeyAuthenticationSchemeOptions, ApiKeyAuthenticationHandler>(
                 ApiKeyAuthenticationHandler.SchemeName, _ => { });
@@ -167,16 +179,17 @@ public static class GatewayAuthExtensions
     }
 
     /// <summary>
-    /// Chooses the authentication scheme for a request: gateway keys go to the API key handler,
-    /// other bearer tokens go to JWT validation when it is configured.
+    /// Chooses the authentication scheme for a request: gateway keys and an account worker's key go to the API key
+    /// handler, other bearer tokens go to JWT validation when it is configured.
     /// </summary>
-    internal static string SelectScheme(HttpRequest request, bool jwtEnabled)
+    internal static string SelectScheme(HttpRequest request, bool jwtEnabled, AccountMode? accountMode = null)
     {
         if (request.Headers.ContainsKey(ApiKeyAuthenticationHandler.HeaderName))
             return ApiKeyAuthenticationHandler.SchemeName;
 
         var authorization = request.Headers.Authorization.ToString();
-        if (jwtEnabled && authorization.StartsWith(BearerPrefix, StringComparison.OrdinalIgnoreCase))
+        if (jwtEnabled && authorization.StartsWith(BearerPrefix, StringComparison.OrdinalIgnoreCase) &&
+            accountMode?.IsWorkerAuthorization(authorization) != true)
         {
             var token = authorization[BearerPrefix.Length..].Trim();
             if (!ApiKeyHasher.IsGatewayKey(token))

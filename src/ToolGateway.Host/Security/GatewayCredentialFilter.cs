@@ -1,3 +1,5 @@
+using ToolGateway.Host.Services;
+
 namespace ToolGateway.Host.Security;
 
 /// <summary>
@@ -10,9 +12,16 @@ public sealed class GatewayCredentialFilter
     private const string AuthorizationHeader = "Authorization";
     private const string BearerPrefix = "Bearer ";
 
+    private readonly AccountMode? _accountMode;
+
     /// <summary>Creates the filter for the authentication schemes configured at startup.</summary>
     /// <param name="jwtEnabled">True when OAuth JWT bearer authentication is configured (<c>Auth:Jwt:Authority</c> set).</param>
-    public GatewayCredentialFilter(bool jwtEnabled) => JwtEnabled = jwtEnabled;
+    /// <param name="accountMode">The account worker this process runs as, whose worker key is a gateway credential; null outside account mode.</param>
+    public GatewayCredentialFilter(bool jwtEnabled, AccountMode? accountMode = null)
+    {
+        JwtEnabled = jwtEnabled;
+        _accountMode = accountMode;
+    }
 
     /// <summary>True when OAuth JWT bearer authentication is configured.</summary>
     public bool JwtEnabled { get; }
@@ -48,7 +57,8 @@ public sealed class GatewayCredentialFilter
     /// <summary>
     /// True when the gateway authenticates the request with its <c>Authorization</c> header, mirroring
     /// <see cref="GatewayAuthExtensions.SelectScheme"/>: <c>X-API-Key</c> takes precedence; otherwise a bearer
-    /// gateway key goes to the API key handler and, with JWT enabled, any other bearer token to JWT validation.
+    /// gateway key or an account worker's key goes to the API key handler and, with JWT enabled, any other bearer
+    /// token to JWT validation.
     /// </summary>
     internal bool AuthorizationCarriesGatewayCredential(HttpRequest request)
     {
@@ -62,10 +72,13 @@ public sealed class GatewayCredentialFilter
 
     /// <summary>
     /// True when an <c>Authorization</c> value is one the gateway authenticates with when no <c>X-API-Key</c> is sent:
-    /// a bearer gateway key, or, with JWT enabled, any bearer token.
+    /// a bearer gateway key, an account worker's key, or, with JWT enabled, any bearer token.
     /// </summary>
     internal bool IsGatewayAuthorization(string? authorization)
     {
+        if (_accountMode?.IsWorkerAuthorization(authorization) == true)
+            return true;
+
         if (authorization is null || !authorization.StartsWith(BearerPrefix, StringComparison.OrdinalIgnoreCase))
             return false;
 
