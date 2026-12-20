@@ -201,6 +201,16 @@ public sealed class AgentLoop
             if (!offerTools)
                 break; // the model requested tools it was not offered; force a plain final answer below
 
+            // A completion cut off at the output token limit or stopped by a content filter can hold a partial call: a
+            // name whose arguments are missing or truncated, which would run as {}. None of its calls are run.
+            var finishReason = FinishReason(response);
+            if (finishReason is "length" or "content_filter")
+            {
+                throw new InferenceException(finishReason == "length"
+                    ? "The model reached its output token limit while requesting a tool (finish_reason 'length'), so no tool was run. Allow more output tokens or shorten the request."
+                    : "A content filter stopped the model while it was requesting a tool (finish_reason 'content_filter'), so no tool was run.");
+            }
+
             var calls = NormalizeToolCalls(rawCalls);
             messages.Add(new JsonObject
             {
@@ -482,6 +492,11 @@ public sealed class AgentLoop
     internal static JsonObject? FirstMessage(JsonObject response) =>
         (response["choices"] as JsonArray) is { Count: > 0 } choices && choices[0] is JsonObject choice
             ? choice["message"] as JsonObject
+            : null;
+
+    private static string? FinishReason(JsonObject response) =>
+        (response["choices"] as JsonArray) is { Count: > 0 } choices && choices[0] is JsonObject choice
+            ? GetString(choice["finish_reason"])
             : null;
 
     private static JsonObject ToolMessage(string id, string content) =>

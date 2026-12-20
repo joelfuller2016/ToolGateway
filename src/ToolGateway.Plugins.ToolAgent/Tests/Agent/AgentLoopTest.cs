@@ -208,6 +208,28 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
             }
         }
 
+        // --- D3. A completion cut off at the token limit or stopped by a content filter runs none of its calls ---
+        foreach (var reason in new[] { "length", "content_filter" })
+        {
+            await using var h = Harness.Create();
+            // get_forecast has no required arguments, so a cut-off call with empty arguments would otherwise run.
+            var incomplete = FakeChatInference.ToolCalls(("t1", "weather__get_forecast", ""));
+            incomplete["choices"]![0]!["finish_reason"] = reason;
+            h.Inference.Then(incomplete).Then(FakeChatInference.Text("Rain expected."));
+            var request = Json("""{"model":"agent-small","messages":[{"role":"user","content":"What is the weather forecast?"}]}""");
+            try
+            {
+                var result = await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+                errors.Add($"D3 ({reason}): the run returned '{result.Content}' instead of failing");
+            }
+            catch (InferenceException ex)
+            {
+                Check(ex.Message.Contains($"finish_reason '{reason}'", StringComparison.Ordinal), $"D3 ({reason}): error was '{ex.Message}'");
+            }
+
+            Check(h.Source.Calls.Count == 0, $"D3 ({reason}): {h.Source.Calls.Count} call(s) from an incomplete completion reached the tool source");
+        }
+
         // --- E. Empty catalog: no tools, no system prompt; content arrays supported ---
         await using (var h = Harness.Create(tools: []))
         {
