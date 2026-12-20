@@ -199,6 +199,12 @@ public sealed class AgentLoop
 
         using var budget = new ModelCallBudget(_options.MaxModelCalls, _options.RequestTimeoutSeconds, ct);
         ct = budget.Token;
+
+        // A tool round needs a later completion to use its results, so the final answer keeps one call in reserve.
+        var maxRounds = Math.Min(preparation.MaxToolRounds, _options.MaxModelCalls - 1);
+        if (maxRounds < 1)
+            return await AnswerWithoutToolsAsync(request, preparation, budget, ct).ConfigureAwait(false);
+
         var catalog = await _registry.GetCatalogAsync(false, ct).ConfigureAwait(false);
         var messages = (JsonArray)request["messages"]!.DeepClone();
         var selection = await _selector.SelectAsync(catalog.Tools, ExtractQuery(messages), ct).ConfigureAwait(false);
@@ -214,7 +220,7 @@ public sealed class AgentLoop
         var inferenceCalls = 0;
         JsonObject? final = null;
 
-        for (var round = 1; round <= Math.Min(preparation.MaxToolRounds, _options.MaxModelCalls - 1); round++)
+        for (var round = 1; round <= maxRounds; round++)
         {
             var offerTools = tools.Count > 0 && invalidCalls < _options.MaxInvalidToolCalls;
             budget.ConsumeCall();
@@ -296,6 +302,25 @@ public sealed class AgentLoop
         }
 
         return BuildResult(final, preparation, usage, trace, inferenceCalls, selection);
+    }
+
+    // With one permitted completion no tool can run, so the tool catalog, tool selection, the tool prompt and the budget
+    // notice are all skipped: the completion gets the client's own messages, and a slow tool source or embedding
+    // endpoint cannot spend the request deadline.
+    private async Task<AgentResult> AnswerWithoutToolsAsync(
+        JsonObject request, AgentPreparation preparation, ModelCallBudget budget, CancellationToken ct)
+    {
+        var usage = new UsageTotals();
+        budget.ConsumeCall();
+        var response = await CompleteAsync(request, preparation, (JsonArray)request["messages"]!.DeepClone(), null, usage, ct)
+            .ConfigureAwait(false);
+
+        // Tool calls are removed from the response, so a tool request with no answer would read as an empty success.
+        var message = FirstMessage(response)!;
+        if (ReportsToolCalls(response, message) && !HasAnswer(message))
+            throw new InferenceException("The model requested tools, but one model call leaves no round to run them, and it gave no answer.");
+
+        return BuildResult(response, preparation, usage, [], 1, new ToolSelection([], "none"));
     }
 
     /// <summary>Text of the last one or two user messages, used to select tools.</summary>

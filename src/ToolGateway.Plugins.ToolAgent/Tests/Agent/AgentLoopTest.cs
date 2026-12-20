@@ -225,6 +225,41 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
             Check(!h.Inference.Requests.Last().ContainsKey("tools"), "C3: the reserved final answer still offered tools");
         }
 
+        // --- C4. One permitted model call leaves no tool round: a plain completion of the original messages ---
+        // No catalog listing or tool selection runs, and neither the tool prompt nor the budget notice is added.
+        await using (var h = Harness.Create(o => o.MaxModelCalls = 1))
+        {
+            h.Inference.Then(FakeChatInference.Text("Probably sunny."));
+            var request = Json("""{"model":"agent-small","messages":[{"role":"user","content":"Weather in Oslo?"}],"tool_trace":true}""");
+            var result = await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+            var sent = h.Inference.Requests.Count == 1 ? h.Inference.Requests[0] : null;
+            Check(sent is not null && !sent.ContainsKey("tools") && JsonNode.DeepEquals(sent["messages"], request["messages"]),
+                $"C4: with one model call, {h.Inference.Requests.Count} request(s) were sent instead of the original messages without tools: " +
+                string.Join(" | ", h.Inference.Requests.Select(r => r.ToJsonString())));
+            Check(h.Source.ListCount == 0, $"C4: the tool catalog was listed {h.Source.ListCount} time(s) although no tool can be offered");
+            Check(result.Content == "Probably sunny." && result.InferenceCalls == 1 && result.SelectionMethod == "none" && result.SelectedTools.Count == 0,
+                $"C4: result '{result.Content}' after {result.InferenceCalls} call(s), selection '{result.SelectionMethod}' [{string.Join(", ", result.SelectedTools)}]");
+        }
+
+        // A tool request is all the single call returned: an inference error, and no tool runs.
+        await using (var h = Harness.Create(o => o.MaxModelCalls = 1))
+        {
+            h.Inference.Then(FakeChatInference.ToolCalls(("o1", "weather__get_weather", """{"city":"Oslo"}""")));
+            var request = Json("""{"model":"agent-small","messages":[{"role":"user","content":"Weather in Oslo?"}]}""");
+            try
+            {
+                var result = await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+                errors.Add($"C4: a tool request from the only permitted call was returned as content '{result.Content}'");
+            }
+            catch (InferenceException)
+            {
+                // expected
+            }
+
+            Check(h.Source.Calls.Count == 0 && h.Inference.Requests.Count == 1,
+                $"C4: {h.Source.Calls.Count} tool call(s) and {h.Inference.Requests.Count} inference request(s) after a tool request with one model call");
+        }
+
         // --- D. Missing ids are generated; calls beyond the per-step cap are skipped ---
         await using (var h = Harness.Create(o => o.MaxToolCallsPerRound = 1))
         {

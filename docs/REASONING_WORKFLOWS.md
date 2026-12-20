@@ -18,7 +18,9 @@ another loop. These combinations are not the recommended configuration.
 `Plugins:ToolAgent:Agent:MaxModelCalls` includes all chat completions, not embedding calls.
 `RequestTimeoutSeconds` (default 600, maximum 1800) covers catalog selection, tool calls
 and completions together. `InferenceTimeoutSeconds` separately bounds each completion.
-At most `min(MaxToolRounds, MaxModelCalls - 1)` tool rounds can run. JSON deadlines return
+At most `min(MaxToolRounds, MaxModelCalls - 1)` tool rounds can run. With `MaxModelCalls` 1
+no tool round can run: the request gets one completion of its own messages, without the
+tool catalog, tool selection or the tool prompt. JSON deadlines return
 504 with `request_timeout`; SSE deadlines send an error followed by `[DONE]`.
 Client cancellation is passed to tools and inference. Client-managed passthrough requests
 do not run this agent loop; their upstream timeout and client cancellation still apply.
