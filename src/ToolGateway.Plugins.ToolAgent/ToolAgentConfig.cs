@@ -1,3 +1,7 @@
+using System.Collections.Concurrent;
+using System.ComponentModel;
+using System.Globalization;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -72,28 +76,34 @@ public static class ToolAgentConfigRegistration
     }
 
     /// <summary>
-    /// Binds <paramref name="section"/> into <paramref name="config"/> and records what binding got wrong.
+    /// Binds <paramref name="section"/> into <paramref name="config"/> and records what binding got wrong: first the
+    /// shape of the raw section (<see cref="ToolAgentConfigValidator.ValidateShape"/>), then whether every entry
+    /// survived binding (<see cref="ToolAgentConfigValidator.ValidateBinding"/>).
     /// </summary>
     /// <remarks>
     /// The binder throws for a top-level value it cannot convert, for example <c>"HealthCheckTimeoutSeconds": "3s"</c>.
     /// Program.cs resolves the options before plugins are initialized, so letting that escape would stop the whole
-    /// gateway even with this plugin disabled. The failure becomes a configuration error instead, and
-    /// <see cref="ToolAgentConfig.Enabled"/> is read on its own so a disabled plugin stays disabled.
+    /// gateway even with this plugin disabled. The failure becomes a configuration error instead (the shape check
+    /// normally names it already), and <see cref="ToolAgentConfig.Enabled"/> is read on its own so a disabled plugin
+    /// stays disabled.
     /// </remarks>
     internal static void Bind(IConfiguration section, ToolAgentConfig config)
     {
+        var errors = new List<string>(ToolAgentConfigValidator.ValidateShape(section));
         try
         {
             section.Bind(config);
         }
         catch (InvalidOperationException ex)
         {
+            if (errors.Count == 0)
+                errors.Add(ex.Message);
             config.Enabled = !bool.TryParse(section[nameof(ToolAgentConfig.Enabled)], out var enabled) || enabled;
-            config.BindingErrors = [ex.Message];
-            return;
         }
 
-        config.BindingErrors = ToolAgentConfigValidator.ValidateBinding(section, config);
+        if (errors.Count == 0)
+            errors.AddRange(ToolAgentConfigValidator.ValidateBinding(section, config));
+        config.BindingErrors = errors;
     }
 }
 
@@ -149,11 +159,6 @@ public static partial class ToolAgentConfigValidator
 {
     [GeneratedRegex("^[A-Za-z0-9-]{1,32}$")]
     private static partial Regex ServerNamePattern();
-
-    private static readonly string[] ListSettings =
-        [nameof(McpServerConfig.Arguments), nameof(McpServerConfig.IncludeTools), nameof(McpServerConfig.ExcludeTools)];
-
-    private static readonly string[] MapSettings = [nameof(McpServerConfig.Environment), nameof(McpServerConfig.Headers)];
 
     /// <summary>
     /// Returns human-readable errors, including those <see cref="ValidateBinding"/> found when the configuration was
@@ -220,10 +225,27 @@ public static partial class ToolAgentConfigValidator
     }
 
     /// <summary>
-    /// Returns problems in the raw configuration <paramref name="section"/> that binding it to
-    /// <paramref name="bound"/> hides. The binder drops a server entry whose values fail to convert (an unknown
-    /// <c>Transport</c> removes the whole server) and binds a single value given for a list as an empty list (a scalar
-    /// <c>IncludeTools</c> would expose every tool instead of the subset), both without an error.
+    /// Checks the raw <c>Plugins:ToolAgent</c> section against the shape of <see cref="ToolAgentConfig"/> and
+    /// <see cref="McpServerConfig"/>, so nothing the configuration binder would drop, empty, misread, or ignore goes
+    /// unreported. Every key must name a setting. A single-valued setting must be a single value that converts to its
+    /// type (an enum takes one of its names). A list must be a true array, with keys 0, 1, 2, ... and valid elements. A
+    /// map must be an object of valid values, and an object, such as a server entry, is checked the same way. An
+    /// object switched off with a valid <c>"Enabled": false</c> is ignored apart from that flag, as
+    /// <see cref="Validate"/> ignores disabled servers. Values of string settings are never echoed, since some are
+    /// secrets.
+    /// </summary>
+    public static IReadOnlyList<string> ValidateShape(IConfiguration section)
+    {
+        ArgumentNullException.ThrowIfNull(section);
+        var errors = new List<string>();
+        CheckObject(section, typeof(ToolAgentConfig), null, errors);
+        return errors;
+    }
+
+    /// <summary>
+    /// Returns problems that binding <paramref name="section"/> into <paramref name="bound"/> caused without an error,
+    /// once <see cref="ValidateShape"/> has passed: every enabled server entry, and every entry of its lists, must have
+    /// been bound.
     /// </summary>
     public static IReadOnlyList<string> ValidateBinding(IConfiguration section, ToolAgentConfig bound)
     {
@@ -231,64 +253,16 @@ public static partial class ToolAgentConfigValidator
         ArgumentNullException.ThrowIfNull(bound);
         var errors = new List<string>();
 
-        var servers = section.GetSection(nameof(ToolAgentConfig.McpServers));
-        if (IsSingleValue(servers))
-        {
-            errors.Add("McpServers must be a list of server entries, not a single value");
-            return errors;
-        }
-
         var enabledEntries = new List<(IConfigurationSection Entry, string Name, string Label)>();
-        var entries = servers.GetChildren().ToList();
+        var entries = section.GetSection(nameof(ToolAgentConfig.McpServers)).GetChildren().ToList();
         for (var i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
             var name = entry[nameof(McpServerConfig.Name)] ?? string.Empty;
-            var label = string.IsNullOrWhiteSpace(name) ? $"McpServers[{i}]" : $"McpServers['{name}']";
-            if (IsSingleValue(entry))
-            {
-                errors.Add($"{label}: must be an object with Name, Transport, and the transport's settings, not a single value");
-                continue;
-            }
-
-            // Disabled servers are ignored entirely, as in Validate.
-            var enabled = entry[nameof(McpServerConfig.Enabled)];
-            if (enabled is not null && bool.TryParse(enabled, out var isEnabled) && !isEnabled)
-                continue;
-
-            enabledEntries.Add((entry, name, label));
-            if (enabled is not null && !bool.TryParse(enabled, out _))
-                errors.Add($"{label}: Enabled '{enabled}' must be true or false");
-
-            var transport = entry[nameof(McpServerConfig.Transport)];
-            if (transport is not null && !Enum.GetNames<McpTransportKind>().Contains(transport, StringComparer.OrdinalIgnoreCase))
-                errors.Add($"{label}: Transport '{transport}' must be one of {string.Join(", ", Enum.GetNames<McpTransportKind>())}");
-
-            // An element that is an object or a list binds as nothing, so ["a", {"Name":"b"}] would lose "b" and an
-            // include filter made only of such elements would bind as empty, which exposes every tool.
-            foreach (var list in ListSettings)
-            {
-                var setting = entry.GetSection(list);
-                if (IsSingleValue(setting))
-                    errors.Add($"{label}: {list} must be a list, not a single value");
-                else if (setting.GetChildren().Any(HasChildren))
-                    errors.Add($"{label}: {list} entries must be single values, not objects or lists");
-            }
-
-            foreach (var map in MapSettings)
-            {
-                var setting = entry.GetSection(map);
-                if (IsSingleValue(setting))
-                    errors.Add($"{label}: {map} must be an object of names and values, not a single value");
-                else if (setting.GetChildren().Any(HasChildren))
-                    errors.Add($"{label}: {map} values must be single values, not objects or lists");
-            }
+            if (!IsSwitchedOff(entry))
+                enabledEntries.Add((entry, name, string.IsNullOrWhiteSpace(name) ? $"McpServers[{i}]" : $"McpServers['{name}']"));
         }
 
-        if (errors.Count > 0)
-            return errors;
-
-        // Anything else the binder dropped: every enabled entry, and every entry of its lists, must have been bound.
         var boundCount = bound.McpServers.Count(s => s is not { Enabled: false });
         if (boundCount != enabledEntries.Count)
         {
@@ -318,8 +292,161 @@ public static partial class ToolAgentConfigValidator
         return errors;
     }
 
+    private const string EnabledKey = "Enabled";
+
+    // The settings the binder reads from a section bound to type: public, readable instance properties, matched
+    // case-insensitively as the binder matches keys.
+    private static readonly ConcurrentDictionary<Type, Dictionary<string, PropertyInfo>> Settings = new();
+
+    private static void CheckObject(IConfiguration node, Type type, string? path, List<string> errors)
+    {
+        var settings = Settings.GetOrAdd(type, static t => t
+            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(p => p.GetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0)
+            .ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase));
+
+        if (settings.TryGetValue(EnabledKey, out var enabled) && enabled.PropertyType == typeof(bool) && IsSwitchedOff(node))
+            return;
+
+        foreach (var child in node.GetChildren())
+        {
+            var childPath = path is null ? child.Key : $"{path}.{child.Key}";
+            if (settings.TryGetValue(child.Key, out var property))
+                CheckValue(child, property.PropertyType, childPath, errors);
+            else
+                errors.Add($"{childPath}: unknown setting");
+        }
+    }
+
+    private static void CheckValue(IConfigurationSection section, Type type, string path, List<string> errors)
+    {
+        if (ListElementType(type) is { } elementType)
+        {
+            if (IsSingleValue(section))
+            {
+                errors.Add($"{path}: must be a list, not a single value");
+                return;
+            }
+
+            // The binder takes any child keys as list elements, so an object such as {"delete_file": true} would
+            // become the list ["True"]; only a true array is accepted.
+            var items = section.GetChildren().ToList();
+            if (!IsArray(items))
+            {
+                errors.Add($"{path}: must be a list (keys 0, 1, 2, ...), not an object");
+                return;
+            }
+
+            foreach (var item in items)
+            {
+                var name = IsSingleValuedType(elementType) ? null : item[nameof(McpServerConfig.Name)];
+                CheckValue(item, elementType, string.IsNullOrWhiteSpace(name) ? $"{path}[{item.Key}]" : $"{path}['{name}']", errors);
+            }
+
+            return;
+        }
+
+        if (MapValueType(type) is { } valueType)
+        {
+            if (IsSingleValue(section))
+            {
+                errors.Add($"{path}: must be an object of names and values, not a single value");
+                return;
+            }
+
+            var entries = section.GetChildren().ToList();
+            if (entries.Count > 0 && IsArray(entries))
+            {
+                errors.Add($"{path}: must be an object of names and values, not a list");
+                return;
+            }
+
+            foreach (var entry in entries)
+                CheckValue(entry, valueType, $"{path}.{entry.Key}", errors);
+            return;
+        }
+
+        if (IsSingleValuedType(type))
+        {
+            if (section.GetChildren().Any())
+            {
+                errors.Add($"{path}: must be a single value, not a list or object");
+                return;
+            }
+
+            if (section.Value is not { } value || type == typeof(string))
+                return;
+
+            if (type.IsEnum)
+            {
+                if (!Enum.GetNames(type).Contains(value, StringComparer.OrdinalIgnoreCase))
+                    errors.Add($"{path}: '{value}' must be one of {string.Join(", ", Enum.GetNames(type))}");
+            }
+            else if (!ConvertsFrom(type, value))
+            {
+                errors.Add(type == typeof(bool) ? $"{path}: '{value}' must be true or false"
+                    : type == typeof(int) ? $"{path}: '{value}' must be a whole number"
+                    : $"{path}: '{value}' is not a valid {type.Name}");
+            }
+
+            return;
+        }
+
+        if (IsSingleValue(section))
+        {
+            errors.Add($"{path}: must be an object, not a single value");
+            return;
+        }
+
+        CheckObject(section, type, path, errors);
+    }
+
+    // True when the section holds a valid "Enabled": false.
+    private static bool IsSwitchedOff(IConfiguration node)
+    {
+        var enabled = node.GetSection(EnabledKey);
+        return !enabled.GetChildren().Any() && bool.TryParse(enabled.Value, out var on) && !on;
+    }
+
+    // Keys 0, 1, 2, ... with none missing, as a JSON array produces.
+    private static bool IsArray(List<IConfigurationSection> items)
+    {
+        var indexes = new HashSet<int>();
+        foreach (var item in items)
+        {
+            if (!int.TryParse(item.Key, NumberStyles.None, CultureInfo.InvariantCulture, out var index) || !indexes.Add(index))
+                return false;
+        }
+
+        return indexes.Count == 0 || (indexes.Min() == 0 && indexes.Max() == indexes.Count - 1);
+    }
+
+    private static bool IsSingleValuedType(Type type) =>
+        type == typeof(string) || type.IsPrimitive || type.IsEnum || type == typeof(decimal) ||
+        Nullable.GetUnderlyingType(type) is not null;
+
+    private static Type? ListElementType(Type type) =>
+        type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>) ? type.GetGenericArguments()[0] : null;
+
+    private static Type? MapValueType(Type type) =>
+        type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Dictionary<,>) && type.GetGenericArguments()[0] == typeof(string)
+            ? type.GetGenericArguments()[1]
+            : null;
+
+    // The same conversion the binder applies to a single value, failing on any exception as the binder does.
+    private static bool ConvertsFrom(Type type, string value)
+    {
+        try
+        {
+            TypeDescriptor.GetConverter(type).ConvertFromInvariantString(value);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     // A single value where a list or object belongs. An empty JSON array arrives as "" and binds as an empty list.
     private static bool IsSingleValue(IConfigurationSection section) => !string.IsNullOrEmpty(section.Value);
-
-    private static bool HasChildren(IConfigurationSection section) => section.GetChildren().Any();
 }
