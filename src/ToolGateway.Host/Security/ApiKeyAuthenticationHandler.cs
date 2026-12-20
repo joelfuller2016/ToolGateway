@@ -11,6 +11,7 @@ public sealed class ApiKeyAuthenticationSchemeOptions : AuthenticationSchemeOpti
 /// <summary>
 /// Authenticates requests carrying a gateway API key in the <c>X-API-Key</c> header or as
 /// <c>Authorization: Bearer tgk_…</c>, verified against the hashed keys in <see cref="GatewayAuthOptions"/>.
+/// The gateway's own <see cref="GatewayInternalCredential"/> is accepted from direct loopback callers only.
 /// </summary>
 public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAuthenticationSchemeOptions>
 {
@@ -23,16 +24,19 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
     private const string BearerPrefix = "Bearer ";
 
     private readonly IOptionsMonitor<GatewayAuthOptions> _authOptions;
+    private readonly GatewayInternalCredential _internalCredential;
 
     /// <summary>Creates the handler.</summary>
     public ApiKeyAuthenticationHandler(
         IOptionsMonitor<ApiKeyAuthenticationSchemeOptions> options,
         ILoggerFactory logger,
         UrlEncoder encoder,
-        IOptionsMonitor<GatewayAuthOptions> authOptions)
+        IOptionsMonitor<GatewayAuthOptions> authOptions,
+        GatewayInternalCredential internalCredential)
         : base(options, logger, encoder)
     {
         _authOptions = authOptions;
+        _internalCredential = internalCredential;
     }
 
     /// <inheritdoc />
@@ -45,6 +49,11 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
         // A reloaded configuration that fails validation authenticates nobody (fail closed, no 500).
         if (!AuthConfigurationGuardHandler.TryGetCurrent(_authOptions, out var authOptions, out _))
             return Task.FromResult(AuthenticateResult.Fail("Authentication configuration is invalid; restart the gateway or restore the previous settings."));
+
+        // The gateway's own calls to its API carry the internal credential (GatewaySelfCallHandler). They come from
+        // this process over loopback, so the credential is accepted only on a direct loopback connection.
+        if (_internalCredential.Matches(presented) && LoopbackTrust.IsTrustedLoopback(Context))
+            return Task.FromResult(AuthenticateResult.Success(InternalTicket()));
 
         // Check every entry so the time taken does not reveal which (if any) entry matched.
         ApiKeyEntry? match = null;
@@ -131,6 +140,18 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
     /// <summary>True when the request carries any credential (API key header or Authorization header).</summary>
     internal static bool HasCredentials(HttpRequest request) =>
         request.Headers.ContainsKey(HeaderName) || request.Headers.ContainsKey("Authorization");
+
+    // The internal admin principal for the gateway's own calls to its API.
+    private static AuthenticationTicket InternalTicket()
+    {
+        var identity = new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.Name, GatewayInternalCredential.PrincipalName),
+            new Claim(ClaimTypes.NameIdentifier, $"internal:{GatewayInternalCredential.PrincipalName}"),
+            new Claim(GatewayScopes.ScopeClaimType, GatewayScopes.Admin)
+        ], SchemeName);
+        return new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName);
+    }
 
     // OpenAI-style error envelope so /v1 clients surface the message correctly.
     private static object ErrorBody(string message, string type) =>

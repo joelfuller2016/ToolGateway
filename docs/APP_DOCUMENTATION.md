@@ -561,6 +561,13 @@ The `Host` header and missing forwarding headers are client-influenced, so a rev
 rewrites `Host` to `localhost` and strips forwarding headers could make remote traffic look
 local. Set it to `false` on any exposed deployment.
 
+Dashboard pages call the gateway's own API from the server. Those calls carry a random credential
+that the gateway creates at each start (never stored, logged, or shown) and that grants
+`gateway.admin`. It is added only to requests addressed to the gateway's own loopback address and
+port, and accepted only from direct local connections, so the dashboard keeps working with
+`TrustLoopbackForInternal` off when it is opened on a loopback address such as
+`http://localhost:5234`. Pages opened through another hostname call that hostname and do not get it.
+
 Proxy logs (`GET /api/proxy/logs`) store `[REDACTED]` in place of `Authorization`,
 `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`, `Cookie`, and `Set-Cookie` header values.
 

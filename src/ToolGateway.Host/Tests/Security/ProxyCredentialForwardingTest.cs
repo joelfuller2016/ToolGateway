@@ -85,7 +85,15 @@ public sealed class ProxyCredentialForwardingTest : IPluginTest<ProxyGatewayMark
             "Authorization was dropped although the gateway authenticated with X-API-Key");
         Check(Header(outgoing, "X-API-Key") == "backend-key", "X-API-Key was not replaced by the backend default (JWT enabled)");
 
-        // 8. The gateway key appears nowhere in any outgoing request header.
+        // 8. The internal credential the gateway's own calls carry (GatewaySelfCallHandler) is dropped like any gateway key.
+        var internalCredential = new GatewayInternalCredential();
+        foreach (var filter in new[] { apiKeysOnly, withJwt })
+        {
+            outgoing = await TransformAsync(filter, none, ct, ("Authorization", $"Bearer {internalCredential.Key}"));
+            Check(Header(outgoing, "Authorization") is null, $"The internal credential was forwarded (jwtEnabled={filter.JwtEnabled})");
+        }
+
+        // 9. The gateway key appears nowhere in any outgoing request header.
         foreach (var filter in new[] { apiKeysOnly, withJwt })
         {
             foreach (var headers in new[]

@@ -1,0 +1,105 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Sockets;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+
+namespace ToolGateway.Host.Security;
+
+/// <summary>
+/// Adds the <see cref="GatewayInternalCredential"/> to requests that <see cref="IHttpClientFactory"/> clients send to
+/// this gateway's own listening address. Dashboard pages and self-tests call the gateway's API over HTTP from the
+/// server, and with <c>Auth:TrustLoopbackForInternal</c> false those calls need a credential. Requests to any other
+/// host or port are never changed.
+/// </summary>
+/// <remarks>
+/// The credential travels as <c>Authorization: Bearer</c>, which the HTTP client clears before it follows a
+/// redirect, so a redirect cannot carry it to another host; the proxy strips it like any gateway key. A request that
+/// already carries <c>Authorization</c> or <c>X-API-Key</c> is sent unchanged and judged on its own credential.
+/// </remarks>
+internal sealed class GatewaySelfCallHandler : DelegatingHandler
+{
+    private const string AuthorizationHeader = "Authorization";
+
+    private readonly GatewayInternalCredential _credential;
+    private readonly IServer _server;
+
+    /// <summary>Creates the handler.</summary>
+    public GatewaySelfCallHandler(GatewayInternalCredential credential, IServer server)
+    {
+        _credential = credential;
+        _server = server;
+    }
+
+    /// <inheritdoc />
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        AddCredentialToSelfCall(request);
+        return base.SendAsync(request, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        AddCredentialToSelfCall(request);
+        return base.Send(request, cancellationToken);
+    }
+
+    private void AddCredentialToSelfCall(HttpRequestMessage request)
+    {
+        if (request.Headers.NonValidated.Contains(AuthorizationHeader) ||
+            request.Headers.NonValidated.Contains(ApiKeyAuthenticationHandler.HeaderName))
+        {
+            return;
+        }
+
+        var addresses = _server.Features.Get<IServerAddressesFeature>()?.Addresses;
+        if (addresses is not null && IsSelfTarget(request.RequestUri, addresses))
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _credential.Key);
+    }
+
+    /// <summary>
+    /// True when <paramref name="target"/> names a loopback host (<c>localhost</c>, <c>127.0.0.1</c>, <c>[::1]</c>)
+    /// on a scheme and port that this gateway listens on through a loopback or wildcard address.
+    /// </summary>
+    internal static bool IsSelfTarget(Uri? target, IEnumerable<string> listeningAddresses)
+    {
+        if (target is not { IsAbsoluteUri: true } || !LoopbackTrust.IsLoopbackHost(target.Host))
+            return false;
+
+        foreach (var address in listeningAddresses)
+        {
+            if (Uri.TryCreate(address, UriKind.Absolute, out var listening) &&
+                string.Equals(listening.Scheme, target.Scheme, StringComparison.OrdinalIgnoreCase) &&
+                listening.Port == target.Port &&
+                Reaches(target.Host, listening.Host))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// True when the loopback <paramref name="targetHost"/> connects to a socket bound to <paramref name="listeningHost"/>
+    /// (as Kestrel reports it: wildcard bindings appear as <c>0.0.0.0</c> or <c>[::]</c>). A <c>localhost</c> or
+    /// dual-mode <c>[::]</c> binding accepts every loopback address, <c>0.0.0.0</c> accepts IPv4 loopback, and a
+    /// specific loopback address accepts itself; each of them accepts the <c>localhost</c> name.
+    /// </summary>
+    private static bool Reaches(string targetHost, string listeningHost)
+    {
+        if (string.Equals(listeningHost, "localhost", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!IPAddress.TryParse(listeningHost.Trim('[', ']'), out var listening))
+            return false;
+
+        // A null target address is the localhost name.
+        var target = IPAddress.TryParse(targetHost.Trim('[', ']'), out var address) ? address : null;
+        if (listening.Equals(IPAddress.IPv6Any))
+            return true;
+        if (listening.Equals(IPAddress.Any))
+            return target is null || target.AddressFamily == AddressFamily.InterNetwork;
+        return IPAddress.IsLoopback(listening) && (target is null || target.Equals(listening));
+    }
+}

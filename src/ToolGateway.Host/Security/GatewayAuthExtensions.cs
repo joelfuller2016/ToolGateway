@@ -43,6 +43,13 @@ public static class GatewayAuthExtensions
         services.AddHttpContextAccessor();
         services.AddHostedService<GatewayAuthStartupReporter>();
 
+        // The gateway's own server-side calls to its API (dashboard pages, self-tests) carry a per-process internal
+        // credential, so they keep working with loopback trust off. GatewaySelfCallHandler adds it to IHttpClientFactory
+        // requests addressed to this gateway's own loopback address and port, and to no other request.
+        services.AddSingleton<GatewayInternalCredential>();
+        services.AddTransient<GatewaySelfCallHandler>();
+        services.ConfigureHttpClientDefaults(http => http.AddHttpMessageHandler<GatewaySelfCallHandler>());
+
         var jwtEnabled = !string.IsNullOrWhiteSpace(authOptions.Jwt?.Authority);
 
         // The proxy strips whichever credential the scheme selection below authenticates with.

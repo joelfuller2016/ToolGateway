@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
@@ -112,7 +113,8 @@ public sealed class ApiKeyAuthenticationTest : IPluginTest<ProxyGatewayMarker>
             new StaticOptionsMonitor<ApiKeyAuthenticationSchemeOptions>(new ApiKeyAuthenticationSchemeOptions()),
             NullLoggerFactory.Instance,
             UrlEncoder.Default,
-            new ThrowingOptionsMonitor<GatewayAuthOptions>());
+            new ThrowingOptionsMonitor<GatewayAuthOptions>(),
+            new GatewayInternalCredential());
         var failingContext = new DefaultHttpContext();
         failingContext.Request.Headers[ApiKeyAuthenticationHandler.HeaderName] = validKey;
         await failingHandler.InitializeAsync(
@@ -128,7 +130,8 @@ public sealed class ApiKeyAuthenticationTest : IPluginTest<ProxyGatewayMarker>
             NullLoggerFactory.Instance,
             UrlEncoder.Default,
             new ThrowingOptionsMonitor<GatewayAuthOptions>(() =>
-                new InvalidOperationException("Failed to convert configuration value at 'Auth:Enabled' to type 'System.Boolean'.")));
+                new InvalidOperationException("Failed to convert configuration value at 'Auth:Enabled' to type 'System.Boolean'.")),
+            new GatewayInternalCredential());
         var unbindableContext = new DefaultHttpContext();
         unbindableContext.Request.Headers[ApiKeyAuthenticationHandler.HeaderName] = validKey;
         await unbindableHandler.InitializeAsync(
@@ -138,6 +141,53 @@ public sealed class ApiKeyAuthenticationTest : IPluginTest<ProxyGatewayMarker>
         Check(!unbindable.Succeeded && unbindable.Failure?.Message.Contains("configuration is invalid", StringComparison.Ordinal) == true,
             $"An Auth configuration that cannot be bound did not fail API key authentication cleanly: {unbindable.Failure?.Message}");
 
+        // 13. The gateway's internal credential: an internal admin principal, for direct loopback callers only
+        var internalCredential = new GatewayInternalCredential();
+        void FromLoopback(HttpRequest r)
+        {
+            r.HttpContext.Connection.RemoteIpAddress = IPAddress.Loopback;
+            r.Host = new HostString("127.0.0.1:5234");
+        }
+
+        (result, _) = await AuthenticateAsync(options, r =>
+        {
+            FromLoopback(r);
+            r.Headers.Authorization = $"Bearer {internalCredential.Key}";
+        }, internalCredential: internalCredential);
+        Check(result.Succeeded, $"Internal credential from a direct loopback caller did not authenticate: {result.Failure?.Message}");
+        if (result.Succeeded)
+        {
+            Check(result.Principal!.Identity?.Name == GatewayInternalCredential.PrincipalName,
+                $"Internal principal name was '{result.Principal.Identity?.Name}'");
+            Check(ScopeEvaluator.HasScope(result.Principal, GatewayScopes.Admin), "Internal principal lacks the admin scope");
+        }
+
+        (result, _) = await AuthenticateAsync(options, r =>
+        {
+            r.HttpContext.Connection.RemoteIpAddress = IPAddress.Parse("203.0.113.7");
+            r.Host = new HostString("gateway.example.com");
+            r.Headers.Authorization = $"Bearer {internalCredential.Key}";
+        }, internalCredential: internalCredential);
+        Check(!result.Succeeded, "Internal credential was accepted from a remote caller");
+
+        (result, _) = await AuthenticateAsync(options, r =>
+        {
+            FromLoopback(r);
+            r.Headers["X-Forwarded-For"] = "203.0.113.7";
+            r.Headers.Authorization = $"Bearer {internalCredential.Key}";
+        }, internalCredential: internalCredential);
+        Check(!result.Succeeded, "Internal credential was accepted through a forwarding proxy on loopback");
+
+        (result, _) = await AuthenticateAsync(options, r =>
+        {
+            FromLoopback(r);
+            r.Headers.Authorization = $"Bearer {new GatewayInternalCredential().Key}";
+        }, internalCredential: internalCredential);
+        Check(!result.Succeeded, "Another process's internal credential was accepted");
+
+        Check(!internalCredential.ToString().Contains(internalCredential.Key, StringComparison.Ordinal),
+            "The internal credential's ToString reveals the credential");
+
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
             errors.Count == 0 ? "API key handler authenticates and rejects credentials correctly" : $"{errors.Count} check(s) failed",
@@ -145,13 +195,15 @@ public sealed class ApiKeyAuthenticationTest : IPluginTest<ProxyGatewayMarker>
     }
 
     private static async Task<(AuthenticateResult Result, HttpContext Context)> AuthenticateAsync(
-        GatewayAuthOptions options, Action<HttpRequest> configure, bool challenge = false)
+        GatewayAuthOptions options, Action<HttpRequest> configure, bool challenge = false,
+        GatewayInternalCredential? internalCredential = null)
     {
         var handler = new ApiKeyAuthenticationHandler(
             new StaticOptionsMonitor<ApiKeyAuthenticationSchemeOptions>(new ApiKeyAuthenticationSchemeOptions()),
             NullLoggerFactory.Instance,
             UrlEncoder.Default,
-            new StaticOptionsMonitor<GatewayAuthOptions>(options));
+            new StaticOptionsMonitor<GatewayAuthOptions>(options),
+            internalCredential ?? new GatewayInternalCredential());
 
         var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
         configure(context.Request);
