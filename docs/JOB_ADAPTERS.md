@@ -35,7 +35,10 @@ IDs and differences limited to known tracking parameters. Every retained posting
 `sources`; `duplicatesRemoved` reports the count and `totalResults` is the unique count
 for that scrape. Unknown query parameters and case-sensitive paths are preserved, and so
 are URL fragments, which hash-routed employer sites use to name a posting (`#/posting/2`);
-only an empty fragment or a text directive (`#:~:text=`) is ignored.
+only an empty fragment or a text directive (`#:~:text=`) is ignored. A site root such as
+an employer homepage is never a posting identity, and a direct URL that one board gives
+for two different postings is a shared landing page that merges nothing in that response;
+no merge joins two different postings of one board.
 Listings without matching URL identities remain separate, even when title, employer and
 location match. Separate vacancies with similar wording must not disappear.
 

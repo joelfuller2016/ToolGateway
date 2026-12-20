@@ -3,36 +3,79 @@ using ToolGateway.Plugins.JobSpy.Models;
 
 namespace ToolGateway.Plugins.JobSpy;
 
-/// <summary>Conservatively merges a scrape's repeated posting URLs while retaining provenance.</summary>
+/// <summary>Conservatively merges a scrape's repeated postings while retaining provenance.</summary>
+/// <remarks>
+/// Listings merge only on a shared posting identity: a board URL, a direct employer URL or a LinkedIn job ID.
+/// A site root is never an identity, and a direct URL that one board gives for two different postings is a shared
+/// landing page, so it merges nothing in that response. A merge never joins two different postings of one board.
+/// </remarks>
 internal static partial class JobDeduplicator
 {
     internal static void Apply(JobSearchResponse response)
     {
-        var unique = new List<JobResult>();
-        var identities = new Dictionary<string, JobResult>(StringComparer.Ordinal);
-        foreach (var job in response.Jobs)
-        {
-            job.Sources = [new JobSource(job.SiteName, job.JobUrl, job.JobUrlDirect)];
-            var keys = new[] { Identity(job.JobUrl), Identity(job.JobUrlDirect) }.OfType<string>().Distinct().ToArray();
-            var matches = keys.Where(identities.ContainsKey).Select(k => identities[k]).Distinct().ToArray();
-            var retained = matches.FirstOrDefault() ?? job;
-            if (matches.Length == 0) unique.Add(job);
-            else retained.Sources.AddRange(job.Sources);
+        var jobs = response.Jobs;
+        var boards = jobs.Select(job => Identity(job.JobUrl)).ToArray();
+        var directs = jobs.Select(job => Identity(job.JobUrlDirect)).ToArray();
+        var sites = jobs.Select((job, i) => string.IsNullOrWhiteSpace(job.SiteName)
+            ? boards[i] is { } board ? new Uri(board).Host : null
+            : job.SiteName.Trim().ToLowerInvariant()).ToArray();
 
-            // A direct employer URL can bridge two previously separate board URLs.
-            foreach (var other in matches.Skip(1))
-            {
-                retained.Sources.AddRange(other.Sources);
-                unique.Remove(other);
-                foreach (var key in identities.Where(kv => ReferenceEquals(kv.Value, other)).Select(kv => kv.Key).ToArray())
-                    identities[key] = retained;
-            }
-            foreach (var key in keys) identities[key] = retained;
-            retained.Sources = retained.Sources.Distinct().ToList();
+        // Two listings conflict when one board gives them different posting identities.
+        bool Conflict(int a, int b) =>
+            boards[a] is not null && boards[b] is not null && sites[a] == sites[b] && boards[a] != boards[b];
+
+        // A direct URL that one board gives for different postings is a landing page, not posting evidence.
+        foreach (var shared in Enumerable.Range(0, jobs.Count).Where(i => directs[i] is not null)
+                     .GroupBy(i => directs[i]).Where(g => g.Any(a => g.Any(b => Conflict(a, b)))).ToList())
+        {
+            foreach (var i in shared) directs[i] = null;
         }
-        response.DuplicatesRemoved = response.Jobs.Count - unique.Count;
+
+        var groups = new List<List<int>>();
+        var groupOf = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        for (var i = 0; i < jobs.Count; i++)
+        {
+            var keys = new[] { boards[i], directs[i] }.OfType<string>().Distinct().ToArray();
+            List<int>? target = null;
+            foreach (var group in keys.Select(key => groupOf.GetValueOrDefault(key)).OfType<List<int>>()
+                         .Distinct().OrderBy(g => g[0]).ToList())
+            {
+                if (group.Any(m => Conflict(m, i)))
+                    continue;
+                if (target is null)
+                {
+                    target = group;
+                    continue;
+                }
+
+                // A listing can bridge two earlier postings, such as one board's URL and another board's direct URL,
+                // unless that would join two different postings of one board.
+                var merged = target;
+                if (group.Any(m => merged.Any(t => Conflict(m, t))))
+                    continue;
+                merged.AddRange(group);
+                groups.Remove(group);
+                foreach (var key in groupOf.Where(kv => kv.Value == group).Select(kv => kv.Key).ToList())
+                    groupOf[key] = merged;
+            }
+
+            if (target is null) groups.Add(target = []);
+            target.Add(i);
+            foreach (var key in keys) groupOf.TryAdd(key, target);
+        }
+
+        var unique = groups.Select(group => Merge(group.Order().Select(i => jobs[i]).ToList())).ToList();
+        response.DuplicatesRemoved = jobs.Count - unique.Count;
         response.Jobs = unique;
         response.TotalResults = unique.Count;
+    }
+
+    /// <summary>Keeps the first listing of a posting, with the source of every listing merged into it.</summary>
+    private static JobResult Merge(List<JobResult> listings)
+    {
+        var kept = listings[0];
+        kept.Sources = listings.Select(job => new JobSource(job.SiteName, job.JobUrl, job.JobUrlDirect)).Distinct().ToList();
+        return kept;
     }
 
     internal static string? Identity(string? value)
@@ -60,7 +103,12 @@ internal static partial class JobDeduplicator
         var fragment = uri.Fragment.TrimStart('#');
         var directive = fragment.IndexOf(":~:", StringComparison.Ordinal);
         if (directive >= 0) fragment = fragment[..directive];
-        return new UriBuilder(uri) { Fragment = fragment, Query = string.Join("&", query) }.Uri.AbsoluteUri;
+        var queryText = string.Join("&", query);
+
+        // A site root names no posting: boards give an employer's homepage as the direct link for unrelated vacancies.
+        if (uri.AbsolutePath == "/" && queryText.Length == 0 && fragment.Length == 0)
+            return null;
+        return new UriBuilder(uri) { Fragment = fragment, Query = queryText }.Uri.AbsoluteUri;
     }
 
     private static string Decode(string text) => Uri.UnescapeDataString(text.Replace("+", " "));
