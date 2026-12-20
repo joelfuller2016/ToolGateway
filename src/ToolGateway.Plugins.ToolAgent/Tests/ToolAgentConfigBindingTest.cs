@@ -69,6 +69,33 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
         Check(Has(scalarErrors, "McpServers['files']: Environment must be an object"), "Scalar Environment not reported");
         Check(!Has(scalarErrors, "secret-value"), "An error message echoed a value that may be a secret");
 
+        // --- List elements that are objects bind as nothing ------------------------
+        var objectElements = Bind(new()
+        {
+            [Key(0, "Name")] = "time",
+            [Key(0, "Command")] = "mcp-server-time",
+            [Key(0, "IncludeTools:0:Name")] = "get_current_time",
+            [Key(1, "Name")] = "files",
+            [Key(1, "Command")] = "mcp-server-files",
+            [Key(1, "ExcludeTools:0")] = "read_file",
+            [Key(1, "ExcludeTools:1:Name")] = "delete_file",
+            [Key(1, "Headers:Authorization:Scheme")] = "Bearer"
+        });
+        var objectErrors = ToolAgentConfigValidator.Validate(objectElements);
+        Check(Has(objectErrors, "McpServers['time']: IncludeTools entries must be single values"),
+            $"An include filter of objects (bound as empty, so unrestricted) was not reported: [{string.Join("; ", objectErrors)}]");
+        Check(Has(objectErrors, "McpServers['files']: ExcludeTools entries must be single values"), "An object ExcludeTools entry was not reported");
+        Check(Has(objectErrors, "McpServers['files']: Headers values must be single values"), "An object Headers value was not reported");
+        var objectPlugin = new ToolAgentPlugin(NullLogger<ToolAgentPlugin>.Instance);
+        await objectPlugin.InitializeAsync(objectElements, ct);
+        Check(objectPlugin.Status == PluginStatus.Error, $"An include filter of objects left the plugin {objectPlugin.Status}");
+
+        var jsonObjects = BindJson("""
+            {"Plugins":{"ToolAgent":{"McpServers":[{"Name":"time","Command":"mcp-server-time","IncludeTools":[{"Name":"get_current_time"}]}]}}}
+            """);
+        Check(Has(ToolAgentConfigValidator.Validate(jsonObjects), "McpServers['time']: IncludeTools entries must be single values"),
+            "A JSON include filter of objects was not reported");
+
         var badEnabled = Bind(new() { [Key(0, "Name")] = "time", [Key(0, "Command")] = "x", [Key(0, "Enabled")] = "yes" });
         Check(Has(ToolAgentConfigValidator.Validate(badEnabled), "McpServers['time']: Enabled 'yes' must be true or false"),
             "A non-boolean Enabled (which drops the server) was not reported");
@@ -120,6 +147,18 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
         var oneBound = new ToolAgentConfig { McpServers = [new McpServerConfig { Name = "a", Command = "x" }] };
         Check(Has(ToolAgentConfigValidator.ValidateBinding(raw, oneBound), "2 enabled server entries are configured but 1 could be read"),
             "A server entry missing after binding was not reported");
+
+        // ... and so are filter entries that did not survive binding.
+        var rawFilters = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [Key(0, "Name")] = "a",
+            [Key(0, "Command")] = "x",
+            [Key(0, "IncludeTools:0")] = "read",
+            [Key(0, "IncludeTools:1")] = "write"
+        }).Build().GetSection(Section);
+        var lostFilter = new ToolAgentConfig { McpServers = [new McpServerConfig { Name = "a", Command = "x", IncludeTools = ["read"] }] };
+        Check(Has(ToolAgentConfigValidator.ValidateBinding(rawFilters, lostFilter), "McpServers['a']: IncludeTools has 2 entries configured but 1 could be read"),
+            "An include filter entry missing after binding was not reported");
 
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,

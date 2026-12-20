@@ -122,6 +122,11 @@ public static partial class ToolAgentConfigValidator
     [GeneratedRegex("^[A-Za-z0-9-]{1,32}$")]
     private static partial Regex ServerNamePattern();
 
+    private static readonly string[] ListSettings =
+        [nameof(McpServerConfig.Arguments), nameof(McpServerConfig.IncludeTools), nameof(McpServerConfig.ExcludeTools)];
+
+    private static readonly string[] MapSettings = [nameof(McpServerConfig.Environment), nameof(McpServerConfig.Headers)];
+
     /// <summary>
     /// Returns human-readable errors, including those <see cref="ValidateBinding"/> found when the configuration was
     /// registered with <see cref="ToolAgentConfigRegistration.AddToolAgentConfig"/>; an empty list means it is valid.
@@ -205,12 +210,12 @@ public static partial class ToolAgentConfigValidator
             return errors;
         }
 
-        var expected = 0;
+        var enabledEntries = new List<(IConfigurationSection Entry, string Name, string Label)>();
         var entries = servers.GetChildren().ToList();
         for (var i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
-            var name = entry[nameof(McpServerConfig.Name)];
+            var name = entry[nameof(McpServerConfig.Name)] ?? string.Empty;
             var label = string.IsNullOrWhiteSpace(name) ? $"McpServers[{i}]" : $"McpServers['{name}']";
             if (IsSingleValue(entry))
             {
@@ -223,7 +228,7 @@ public static partial class ToolAgentConfigValidator
             if (enabled is not null && bool.TryParse(enabled, out var isEnabled) && !isEnabled)
                 continue;
 
-            expected++;
+            enabledEntries.Add((entry, name, label));
             if (enabled is not null && !bool.TryParse(enabled, out _))
                 errors.Add($"{label}: Enabled '{enabled}' must be true or false");
 
@@ -231,27 +236,62 @@ public static partial class ToolAgentConfigValidator
             if (transport is not null && !Enum.GetNames<McpTransportKind>().Contains(transport, StringComparer.OrdinalIgnoreCase))
                 errors.Add($"{label}: Transport '{transport}' must be one of {string.Join(", ", Enum.GetNames<McpTransportKind>())}");
 
-            foreach (var list in new[] { nameof(McpServerConfig.Arguments), nameof(McpServerConfig.IncludeTools), nameof(McpServerConfig.ExcludeTools) })
+            // An element that is an object or a list binds as nothing, so ["a", {"Name":"b"}] would lose "b" and an
+            // include filter made only of such elements would bind as empty, which exposes every tool.
+            foreach (var list in ListSettings)
             {
-                if (IsSingleValue(entry.GetSection(list)))
+                var setting = entry.GetSection(list);
+                if (IsSingleValue(setting))
                     errors.Add($"{label}: {list} must be a list, not a single value");
+                else if (setting.GetChildren().Any(HasChildren))
+                    errors.Add($"{label}: {list} entries must be single values, not objects or lists");
             }
 
-            foreach (var map in new[] { nameof(McpServerConfig.Environment), nameof(McpServerConfig.Headers) })
+            foreach (var map in MapSettings)
             {
-                if (IsSingleValue(entry.GetSection(map)))
+                var setting = entry.GetSection(map);
+                if (IsSingleValue(setting))
                     errors.Add($"{label}: {map} must be an object of names and values, not a single value");
+                else if (setting.GetChildren().Any(HasChildren))
+                    errors.Add($"{label}: {map} values must be single values, not objects or lists");
             }
         }
 
-        // Anything else the binder dropped: every enabled entry must have been bound.
+        if (errors.Count > 0)
+            return errors;
+
+        // Anything else the binder dropped: every enabled entry, and every entry of its lists, must have been bound.
         var boundCount = bound.McpServers.Count(s => s is not { Enabled: false });
-        if (errors.Count == 0 && boundCount != expected)
-            errors.Add($"McpServers: {expected} enabled server entries are configured but {boundCount} could be read; check each entry's values");
+        if (boundCount != enabledEntries.Count)
+        {
+            errors.Add($"McpServers: {enabledEntries.Count} enabled server entries are configured but {boundCount} could be read; check each entry's values");
+            return errors;
+        }
+
+        foreach (var (entry, name, label) in enabledEntries)
+        {
+            var server = bound.McpServers.FirstOrDefault(s => s is { Enabled: true } && string.Equals(s.Name, name, StringComparison.Ordinal));
+            if (server is null)
+                continue;
+
+            foreach (var (list, boundEntries) in new[]
+                     {
+                         (nameof(McpServerConfig.Arguments), server.Arguments.Count),
+                         (nameof(McpServerConfig.IncludeTools), server.IncludeTools.Count),
+                         (nameof(McpServerConfig.ExcludeTools), server.ExcludeTools.Count)
+                     })
+            {
+                var configured = entry.GetSection(list).GetChildren().Count();
+                if (configured != boundEntries)
+                    errors.Add($"{label}: {list} has {configured} entries configured but {boundEntries} could be read");
+            }
+        }
 
         return errors;
     }
 
     // A single value where a list or object belongs. An empty JSON array arrives as "" and binds as an empty list.
     private static bool IsSingleValue(IConfigurationSection section) => !string.IsNullOrEmpty(section.Value);
+
+    private static bool HasChildren(IConfigurationSection section) => section.GetChildren().Any();
 }
