@@ -234,21 +234,45 @@ builder.Services.AddSingleton<ToolGateway.Plugins.ToolAgent.Agent.ToolSelector>(
 builder.Services.AddSingleton<ToolGateway.Plugins.ToolAgent.Agent.AgentLoop>();
 
 // ---------------------------------------------------------------------------
-// Health checks
+// Health checks, registered only for enabled plugins: a disabled plugin's daemon,
+// container or runtime is not expected to run, and checking it would hold /health
+// and /health/ready at 503 on an intentionally idle gateway.
 // ---------------------------------------------------------------------------
-builder.Services.AddHealthChecks()
-    .AddCheck<NodeHealthCheck>("opencli-node", tags: ["plugin", "opencli"])
-    .AddCheck<DaemonHealthCheck>("opencli-daemon", tags: ["plugin", "opencli"])
-    .AddCheck<ExtensionHealthCheck>("opencli-extension", tags: ["plugin", "opencli"])
-    .AddCheck<FlareSolverrHealthCheck>("flaresolverr-service", tags: ["plugin", "flaresolverr"])
-    .AddCheck<JobSpyDaemonHealthCheck>("jobspy-daemon", tags: ["plugin", "jobspy"])
-    .AddCheck<JobSpyPythonHealthCheck>("jobspy-python", tags: ["plugin", "jobspy"])
-    .AddCheck<ZeroRouterConnectivityCheck>("resume-matcher-zerorouter", tags: ["plugin", "resume-matcher-ai"])
-    .AddCheck<JobOpsContainerHealthCheck>("jobops-container", tags: ["plugin", "jobops"])
-    .AddCheck<JobOpsDockerHealthCheck>("jobops-docker", tags: ["plugin", "jobops"])
-    .AddCheck<RxResumeAppHealthCheck>("rxresume-app", tags: ["plugin", "rxresume"])
-    .AddCheck<RxResumeDockerHealthCheck>("rxresume-docker", tags: ["plugin", "rxresume"])
-    .AddCheck<McpServersHealthCheck>("tool-agent-mcp-servers", tags: ["plugin", ToolAgentPlugin.PluginName]);
+bool PluginEnabled<TConfig>(string section) where TConfig : IPluginConfig, new() =>
+    builder.Configuration.GetValue($"{section}:Enabled", new TConfig().Enabled);
+
+var healthChecks = builder.Services.AddHealthChecks();
+if (PluginEnabled<OpenCliConfig>("Plugins:OpenCli"))
+{
+    healthChecks
+        .AddCheck<NodeHealthCheck>("opencli-node", tags: ["plugin", "opencli"])
+        .AddCheck<DaemonHealthCheck>("opencli-daemon", tags: ["plugin", "opencli"])
+        .AddCheck<ExtensionHealthCheck>("opencli-extension", tags: ["plugin", "opencli"]);
+}
+if (PluginEnabled<FlareSolverrConfig>("Plugins:FlareSolverr"))
+    healthChecks.AddCheck<FlareSolverrHealthCheck>("flaresolverr-service", tags: ["plugin", "flaresolverr"]);
+if (PluginEnabled<JobSpyConfig>("Plugins:JobSpy"))
+{
+    healthChecks
+        .AddCheck<JobSpyDaemonHealthCheck>("jobspy-daemon", tags: ["plugin", "jobspy"])
+        .AddCheck<JobSpyPythonHealthCheck>("jobspy-python", tags: ["plugin", "jobspy"]);
+}
+if (PluginEnabled<ResumeMatcherConfig>("Plugins:ResumeMatcherAI"))
+    healthChecks.AddCheck<ZeroRouterConnectivityCheck>("resume-matcher-zerorouter", tags: ["plugin", "resume-matcher-ai"]);
+if (PluginEnabled<JobOpsConfig>("Plugins:JobOps"))
+{
+    healthChecks
+        .AddCheck<JobOpsContainerHealthCheck>("jobops-container", tags: ["plugin", "jobops"])
+        .AddCheck<JobOpsDockerHealthCheck>("jobops-docker", tags: ["plugin", "jobops"]);
+}
+if (PluginEnabled<RxResumeConfig>("Plugins:RxResume"))
+{
+    healthChecks
+        .AddCheck<RxResumeAppHealthCheck>("rxresume-app", tags: ["plugin", "rxresume"])
+        .AddCheck<RxResumeDockerHealthCheck>("rxresume-docker", tags: ["plugin", "rxresume"]);
+}
+if (PluginEnabled<ToolAgentConfig>("Plugins:ToolAgent"))
+    healthChecks.AddCheck<McpServersHealthCheck>("tool-agent-mcp-servers", tags: ["plugin", ToolAgentPlugin.PluginName]);
 
 // ---------------------------------------------------------------------------
 // Build
