@@ -194,6 +194,7 @@ builder.Services.Configure<LinkedInJobsScraperConfig>(
 // ---------------------------------------------------------------------------
 builder.Services.AddSingleton<SelfImproverPlugin>();
 builder.Services.AddSingleton<SelfImproverService>();
+builder.Services.AddSingleton<IResearchSourceRetriever, McpResearchSourceRetriever>();
 builder.Services.AddSingleton<ISelfImproverDataService, SelfImproverDataService>();
 builder.Services.Configure<SelfImproverConfig>(
     builder.Configuration.GetSection("Plugins:SelfImprover"));

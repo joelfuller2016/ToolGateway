@@ -150,6 +150,14 @@ public interface ISelfImproverDataService
         string query, int limit,
         CancellationToken ct = default);
 
+    /// <summary>
+    /// Returns unexpired cached research whose query equals <paramref name="query"/> (ASCII letters compared without
+    /// case) and whose source is one of <paramref name="sources"/>. Both filters apply before <paramref name="limit"/>.
+    /// </summary>
+    Task<List<ResearchResultDto>> GetCachedResearchAsync(
+        string query, IReadOnlyCollection<string> sources, int limit,
+        CancellationToken ct = default);
+
     // ── Memory ────────────────────────────────────────────────────────────
 
     /// <summary>

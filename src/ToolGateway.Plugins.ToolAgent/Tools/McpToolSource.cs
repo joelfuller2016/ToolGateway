@@ -108,7 +108,8 @@ public sealed class McpToolSource : IToolSource
         {
             var args = arguments.ToDictionary(kv => kv.Key, kv => (object?)kv.Value, StringComparer.Ordinal);
             var result = await lease.Client.CallToolAsync(toolName, args, cancellationToken: ct).ConfigureAwait(false);
-            return new SourceToolResult(result.IsError == true, RenderContent(result));
+            var (text, hasText) = Render(result);
+            return new SourceToolResult(result.IsError == true, text) { HasTextContent = hasText };
         }
         catch (Exception ex) when (IsTransportFailure(ex, lease.Client.Completion.IsCompleted, ct))
         {
@@ -139,7 +140,13 @@ public sealed class McpToolSource : IToolSource
     /// Flattens MCP content blocks into text; non-text blocks are summarized, not inlined. When no block carries text,
     /// the structured result (JSON) is added, so an image plus structured data still returns the data.
     /// </summary>
-    internal static string RenderContent(CallToolResult result)
+    internal static string RenderContent(CallToolResult result) => Render(result).Text;
+
+    /// <summary>
+    /// Renders <paramref name="result"/> as <see cref="RenderContent"/> does and reports whether any of the text came
+    /// from the tool (a text block or the structured result), rather than only from placeholders for omitted blocks.
+    /// </summary>
+    private static (string Text, bool HasText) Render(CallToolResult result)
     {
         var parts = new List<string>();
         var hasText = false;
@@ -158,9 +165,13 @@ public sealed class McpToolSource : IToolSource
 
         // Servers that return structured content normally repeat it as text, so it is added only when no text came.
         if (!hasText && result.StructuredContent is { } structured)
-            parts.Add(structured.ToString());
+        {
+            var json = structured.ToString();
+            parts.Add(json);
+            hasText = !string.IsNullOrWhiteSpace(json);
+        }
 
-        return string.Join("\n", parts);
+        return (string.Join("\n", parts), hasText);
     }
 
     /// <summary>

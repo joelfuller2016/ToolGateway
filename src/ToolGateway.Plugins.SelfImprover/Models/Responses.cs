@@ -46,7 +46,16 @@ public sealed record RecallResponse(
 /// <summary>
 /// Result of a research query with cached results.
 /// </summary>
-public sealed record ResearchResponse(string Query, string Summary, List<ResearchResultDto> Results, bool FromCache);
+public sealed record ResearchResponse(string Query, string Summary, List<ResearchResultDto> Results, bool FromCache)
+{
+    public string Mode { get; init; } = "model_summary";
+    public string RetrievalStatus { get; init; } = "not_requested";
+    public string SummaryKind { get; init; } = "model_generated";
+    public IReadOnlyList<ResearchCitation> Sources { get; init; } = [];
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+}
+
+public sealed record ResearchCitation(string Id, string Url, DateTimeOffset RetrievedAt, string Excerpt);
 
 /// <summary>
 /// Result of a chat completion.
