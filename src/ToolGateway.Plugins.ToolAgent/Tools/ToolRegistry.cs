@@ -110,7 +110,8 @@ public sealed class ToolRegistry : IAsyncDisposable
             sw.Stop();
             _logger.LogWarning("Tool {Tool} timed out after {Timeout}s", name, _config.ToolCallTimeoutSeconds);
             return new ToolInvocationResult(name, true,
-                $"Tool call timed out after {_config.ToolCallTimeoutSeconds} seconds.", false, sw.Elapsed);
+                $"Tool call timed out after {_config.ToolCallTimeoutSeconds} seconds.", false, sw.Elapsed)
+            { HasTextContent = false };
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -118,12 +119,12 @@ public sealed class ToolRegistry : IAsyncDisposable
             // it stays in the log and callers get a stable message.
             sw.Stop();
             _logger.LogWarning(ex, "Tool {Tool} failed", name);
-            return new ToolInvocationResult(name, true, ToolCallFailedMessage, false, sw.Elapsed);
+            return new ToolInvocationResult(name, true, ToolCallFailedMessage, false, sw.Elapsed) { HasTextContent = false };
         }
 
         sw.Stop();
         var (content, truncated) = Truncate(raw.Text, _config.MaxResultChars);
-        return new ToolInvocationResult(name, raw.IsError, content, truncated, sw.Elapsed);
+        return new ToolInvocationResult(name, raw.IsError, content, truncated, sw.Elapsed) { HasTextContent = raw.HasTextContent };
     }
 
     /// <inheritdoc />

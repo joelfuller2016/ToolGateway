@@ -79,7 +79,8 @@ public sealed class McpToolSource : IToolSource
         {
             var args = arguments.ToDictionary(kv => kv.Key, kv => (object?)kv.Value, StringComparer.Ordinal);
             var result = await lease.Client.CallToolAsync(toolName, args, cancellationToken: ct).ConfigureAwait(false);
-            return new SourceToolResult(result.IsError == true, RenderContent(result));
+            var (text, hasText) = Render(result);
+            return new SourceToolResult(result.IsError == true, text) { HasTextContent = hasText };
         }
         catch (Exception ex) when (IsTransportFailure(ex))
         {
@@ -107,22 +108,37 @@ public sealed class McpToolSource : IToolSource
     }
 
     /// <summary>Flattens MCP content blocks into text; non-text blocks are summarized, not inlined.</summary>
-    internal static string RenderContent(CallToolResult result)
+    internal static string RenderContent(CallToolResult result) => Render(result).Text;
+
+    /// <summary>
+    /// Renders <paramref name="result"/> as <see cref="RenderContent"/> does and reports whether any of the text came
+    /// from the tool, rather than only from placeholders for omitted non-text blocks.
+    /// </summary>
+    private static (string Text, bool HasText) Render(CallToolResult result)
     {
         var parts = new List<string>();
+        var hasText = false;
         foreach (var block in result.Content)
         {
-            parts.Add(block switch
+            if (block is TextContentBlock text)
             {
-                TextContentBlock text => text.Text,
-                _ => $"[{block.Type} content omitted]"
-            });
+                parts.Add(text.Text);
+                hasText |= !string.IsNullOrWhiteSpace(text.Text);
+            }
+            else
+            {
+                parts.Add($"[{block.Type} content omitted]");
+            }
         }
 
         if (parts.Count == 0 && result.StructuredContent is { } structured)
-            parts.Add(structured.ToString());
+        {
+            var json = structured.ToString();
+            parts.Add(json);
+            hasText = !string.IsNullOrWhiteSpace(json);
+        }
 
-        return string.Join("\n", parts);
+        return (string.Join("\n", parts), hasText);
     }
 
     /// <summary>
