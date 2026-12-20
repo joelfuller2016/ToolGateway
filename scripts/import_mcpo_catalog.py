@@ -25,6 +25,13 @@ NETLOC = re.compile(rf"(?:\[(?P<ipv6>[0-9A-Fa-f:.]+)\]|(?P<host>{LABEL}(?:\.{LAB
 UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")
 VERBATIM = UNRESERVED | frozenset("!$&'()*+,;=:@/?[]")
 ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
+# .NET's request headers accept only RFC 9110 token names and refuse content headers. The SDK sets Accept and the
+# MCP headers itself (Mcp-Param-* too).
+HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+UNSENDABLE_HEADERS = frozenset(name.casefold() for name in (
+    "Allow", "Content-Disposition", "Content-Encoding", "Content-Language", "Content-Length", "Content-Location",
+    "Content-MD5", "Content-Range", "Content-Type", "Expires", "Last-Modified",
+    "Accept", "Mcp-Session-Id", "MCP-Protocol-Version", "Last-Event-ID", "Mcp-Method", "Mcp-Name"))
 
 
 class CatalogError(ValueError):
@@ -104,7 +111,7 @@ def convert_source(name, source):
         if declared is not None and declared not in REMOTE_TYPES:
             raise CatalogError("Unsupported HTTP transport")
         headers = source.get("headers")
-        item.update(Transport="Http", Url=source["url"], Headers=string_map({} if headers is None else headers))
+        item.update(Transport="Http", Url=source["url"], Headers=header_map({} if headers is None else headers))
     else:
         raise CatalogError("Enabled server needs a command or URL")
     include, exclude = tool_names(source, ("include_tools",)), tool_names(source, EXCLUSION_KEYS)
@@ -222,6 +229,22 @@ def string_map(value):
     if len({key.casefold() for key in value}) != len(value) or any(not key or ":" in key for key in value):
         raise CatalogError("Environment and header names must be nonempty, unique ignoring case and free of ':'")
     return dict(value)
+
+
+def header_map(value):
+    # The SDK adds Headers with HttpRequestHeaders.TryAddWithoutValidation and fails the connection, logging the value,
+    # when it refuses one; a header the SDK sets itself would get a second value.
+    headers = string_map(value)
+    for name, text in headers.items():
+        if not HEADER_NAME.fullmatch(name):
+            raise CatalogError("Header names must be HTTP tokens: letters, digits and !#$%&'*+-.^_`|~")
+        if name.casefold() in UNSENDABLE_HEADERS or name.casefold().startswith("mcp-param-"):
+            raise CatalogError("Content headers such as Content-Type, and the Accept and MCP headers the transport sets, "
+                               "cannot be configured")
+        # .NET sends a CR or LF raw, which injects header lines, and fails a request with a non-ASCII value.
+        if any(not (" " <= character <= "~" or character == "\t") for character in text):
+            raise CatalogError("Header values must be visible ASCII characters, spaces or tabs")
+    return headers
 
 
 def load_source(path):

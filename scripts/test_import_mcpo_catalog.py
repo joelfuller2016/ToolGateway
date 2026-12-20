@@ -110,6 +110,25 @@ class CatalogImportTests(unittest.TestCase):
                 with self.subTest(field=field, names=names), self.assertRaises(CatalogError):
                     convert({"mcpServers": {"bad": {**source, field: names}}})
 
+    def test_headers_must_be_sendable_by_the_mcp_transport(self):
+        # The SDK adds Headers with HttpRequestHeaders.TryAddWithoutValidation, which refuses content headers and
+        # non-token names; its own MCP headers would get a second value; .NET sends CR or LF raw and refuses non-ASCII.
+        remote = {"url": "https://example.com/mcp"}
+        for headers in [{"Content-Type": "application/json"}, {"content-length": "1"}, {"Expires": "0"}, {"Allow": "GET"},
+                        {"Accept": "text/plain"}, {"Mcp-Session-Id": "x"}, {"mcp-protocol-version": "2025-06-18"},
+                        {"Last-Event-ID": "1"}, {"Mcp-Method": "x"}, {"Mcp-Param-Region": "x"}, {"X Api": "x"}, {"X-Api(1)": "x"},
+                        {"X-T\u00e9st": "x"}, {"X-Api-Key": "a\r\nInjected: yes"}, {"X-Api-Key": "a\u0000b"},
+                        {"X-Api-Key": "caf\u00e9"}]:
+            with self.subTest(headers=headers), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"remote": {**remote, "headers": headers}}})
+        allowed = {"Authorization": "Bearer a\tb", "X-Api-Key": "k!#$%&'*+-.^_`|~", "Host": "mcp.example.com"}
+        entry = convert({"mcpServers": {"remote": {**remote, "headers": allowed}}})["Plugins"]["ToolAgent"]["McpServers"][0]
+        self.assertEqual(entry["Headers"], allowed)
+        # Environment names follow Windows rules, not HTTP ones.
+        local = convert({"mcpServers": {"local": {"command": "server", "env": {"ProgramFiles(x86)": "x"}}}})["Plugins"]["ToolAgent"][
+            "McpServers"][0]
+        self.assertEqual(local["Environment"], {"ProgramFiles(x86)": "x"})
+
     def test_duplicate_aliases_and_conflicting_filters_fail(self):
         with self.assertRaises(ValueError):
             convert({"mcpServers": {"one": {"command": "server"}, "two": {"command": "server"}}})
