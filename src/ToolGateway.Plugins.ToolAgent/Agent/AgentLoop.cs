@@ -136,6 +136,14 @@ public sealed class AgentLoop
             return AgentPreparation.Invalid($"The model '{requestedModel}' does not exist.", "model_not_found");
         }
 
+        // A client that sends its tools in the wrong shape meant to send its own; reading that as "no client tools"
+        // would run the gateway's tools in their place. JSON null counts as omitted.
+        foreach (var (field, kind) in new[] { ("tools", "tool"), ("functions", "function") })
+        {
+            if (request[field] is { } supplied && supplied is not JsonArray)
+                return AgentPreparation.Invalid($"'{field}' must be an array of {kind} definitions.");
+        }
+
         var clientTools = request["tools"] is JsonArray { Count: > 0 } || request["functions"] is JsonArray { Count: > 0 };
         // "none" in the current option or in the legacy one is the client's instruction not to call any function.
         var toolsDisabled = GetString(request["tool_choice"]) == "none" || GetString(request["function_call"]) == "none";

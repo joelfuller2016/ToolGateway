@@ -194,6 +194,15 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
                 $"3b: function_call 'none' was not passed through without gateway tools (status {status3b}, passthrough calls {passthroughCalls}, " +
                 $"upstream requests [{string.Join(" | ", legacyUpstream.Select(r => r.ToJsonString()))}], body {body3b})");
 
+            // 3c. Client tools in the wrong shape are a 400: no inference call, and no gateway tool runs in their place
+            var beforeMalformed = (Requests: inference.Requests.Count, Calls: source.Calls.Count);
+            var (status3c, body3c, _) = await PostAsync(client,
+                """{"model":"agent-small","tools":{},"messages":[{"role":"user","content":"Weather in Oslo?"}]}""", ct);
+            Check(status3c == 400 && ErrorType(body3c) == "invalid_request_error" &&
+                  inference.Requests.Count == beforeMalformed.Requests && source.Calls.Count == beforeMalformed.Calls,
+                $"3c: 'tools': {{}} returned status {status3c}, body {body3c}, with {inference.Requests.Count - beforeMalformed.Requests} " +
+                $"inference request(s) and {source.Calls.Count - beforeMalformed.Calls} tool call(s)");
+
             // 4. Invalid JSON
             var (status4, body4, _) = await PostAsync(client, "{not json", ct);
             Check(status4 == 400 && ErrorType(body4) == "invalid_request_error", $"4: status {status4}, body {body4}");

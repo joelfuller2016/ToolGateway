@@ -292,6 +292,17 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
                 "F: tool_choice 'none' did not select passthrough mode");
             Check(h.Loop.Prepare(Json("""{"model":"agent-small","messages":[{"role":"user","content":"hi"}],"function_call":"none"}""")).Mode == AgentMode.Passthrough,
                 "F: the legacy function_call 'none' did not select passthrough mode");
+
+            // Client tools in the wrong shape are rejected instead of being read as "no client tools" (agent mode)
+            foreach (var (field, value) in new[] { ("tools", "{}"), ("tools", "\"weather__get_weather\""), ("functions", """{"name":"f"}""") })
+            {
+                var malformed = h.Loop.Prepare(Json($$"""{"model":"agent-small","messages":[{"role":"user","content":"hi"}],"{{field}}":{{value}}}"""));
+                Check(!malformed.IsValid && malformed.ErrorType == "invalid_request_error" && malformed.Error!.Contains($"'{field}'", StringComparison.Ordinal),
+                    $"F: '{field}': {value} was accepted (mode {malformed.Mode}, error '{malformed.Error}')");
+            }
+
+            var nullTools = h.Loop.Prepare(Json("""{"model":"agent-small","messages":[{"role":"user","content":"hi"}],"tools":null}"""));
+            Check(nullTools.IsValid && nullTools.Mode == AgentMode.Agent, $"F: 'tools': null was not treated as omitted ({nullTools.Error})");
             Check(h.Loop.Prepare(Json("""{"model":"agent-small","messages":[{"role":"user","content":"hi"}],"stream":true}""")).Stream,
                 "F: stream flag not detected");
 
