@@ -549,6 +549,7 @@ A null for an optional setting (`Jwt:Authority`, `ExpiresAt`) or an empty key li
 |------------|----------------|-------------------|
 | Gateway API key (`tgk_…`) | `X-API-Key: tgk_…` or `Authorization: Bearer tgk_…` | SHA-256 hashes in `Auth:ApiKeys` (constant-time compare) |
 | OAuth 2.0 / OIDC access token (JWT) | `Authorization: Bearer <jwt>` | `Auth:Jwt:Authority` discovery + `Auth:Jwt:Audience` |
+| Account worker key (account mode only) | `Authorization: Bearer <worker key>` | The worker's `TOOLGATEWAY_ACCOUNT_KEY` (SHA-256, constant-time compare) |
 
 Scopes: `gateway.admin` (satisfies every scope), `tools.invoke`, `chat`. JWT scopes are read
 from `scope` (space-delimited) or `scp` claims.
@@ -558,7 +559,12 @@ from `scope` (space-delimited) or `scp` claims.
 | Surface | Requirement |
 |---------|-------------|
 | `/health/live` | Anonymous |
+| `/mcp` (mapped only when `Mcp:ApiKey` is set) | The `Mcp:ApiKey` bearer, checked first, **and** the rule below |
 | Everything else (`/api/*`, plugin routes, `/proxy/*`, `/health`, `/openapi`, dashboard) | `gateway.admin`, **or** a direct local caller |
+
+The `Mcp:ApiKey` bearer is not a gateway credential. An MCP client that is a direct local caller
+needs nothing more while `Auth:TrustLoopbackForInternal` is on; otherwise, or when `Auth:Jwt` is
+configured, it also sends a `gateway.admin` key in `X-API-Key`.
 
 A *direct local caller* must satisfy all of: loopback remote address, a loopback `Host` header
 (`localhost`, `127.0.0.1`, `[::1]`), no forwarding headers (`X-Forwarded-For`, `Forwarded`,
@@ -619,6 +625,17 @@ credential in its `DefaultHeaders`; an `Authorization` header sent for the backe
 > ```bash
 > tailscale funnel --bg --set-path /v1 http://127.0.0.1:5234/v1
 > ```
+
+### Account workers
+
+An account worker ([account-mode.md](account-mode.md)) keeps gateway authentication on. It replaces
+every inherited setting, so it has no API keys, no OAuth settings, and `TrustLoopbackForInternal`
+off: every caller of a worker connects over loopback. Its only credential is its worker key, which
+the account portal sends as `Authorization: Bearer` and which the worker's own middleware checks
+first, together with the worker's route filter. Gateway authentication then accepts the same key,
+which need not start with `tgk_`, as the principal `account-portal` (`account:<account id>`) with
+`gateway.admin`, bounded by that route filter. Like every gateway credential, `/proxy` would never
+forward it, and account workers refuse `/proxy` in any case.
 
 ### Minting an API key
 
