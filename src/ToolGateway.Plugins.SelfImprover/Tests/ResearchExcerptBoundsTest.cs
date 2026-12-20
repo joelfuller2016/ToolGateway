@@ -49,8 +49,8 @@ public sealed class ResearchExcerptBoundsTest : IPluginTest<SelfImproverPlugin>
 
         // The cut lands inside a surrogate pair: the excerpt must stay well-formed UTF-16.
         var (emoji, _) = await ExcerptAsync(new string('d', 496) + "\U0001F600" + new string('e', 300), 500);
-        Check(emoji.Length <= 500 && !emoji.EnumerateRunes().Contains(Rune.ReplacementChar),
-            "Truncation split a surrogate pair");
+        Check(emoji.Length <= 500, $"A cut at a surrogate pair produced a {emoji.Length}-character excerpt");
+        Check(!emoji.EnumerateRunes().Contains(Rune.ReplacementChar), "Truncation split a surrogate pair");
 
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
             errors.Count == 0 ? "Excerpts stay within the configured character ceiling" : string.Join("; ", errors), sw.Elapsed, null);
