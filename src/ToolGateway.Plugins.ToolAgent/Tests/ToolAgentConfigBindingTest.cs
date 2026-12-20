@@ -11,15 +11,17 @@ namespace ToolGateway.Plugins.ToolAgent.Tests;
 
 /// <summary>
 /// Binds <c>Plugins:ToolAgent</c> from real configuration sources (in-memory and JSON) through
-/// <see cref="ToolAgentConfigRegistration.AddToolAgentConfig"/>, as the host does, and verifies that settings the
-/// binder would drop or empty without an error become plugin configuration errors.
+/// <see cref="ToolAgentConfigRegistration.AddToolAgentConfig"/>, as the host does, and verifies with a table of
+/// malformed shapes that anything the binder would drop, empty, misread, or ignore becomes a plugin configuration
+/// error, while valid settings bind as configured.
 /// </summary>
 public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
 {
     private const string Section = "Plugins:ToolAgent";
+    private const string SecretValue = "secret-value";
 
     public string TestName => "tool-agent-config-binding";
-    public string Description => "Reports MCP server settings that configuration binding would silently drop or turn into empty lists";
+    public string Description => "Reports every Tool Agent setting whose shape configuration binding would drop, empty, misread, or ignore";
     public TestCategory Category => TestCategory.Unit;
     public string PluginName => ToolAgentPlugin.PluginName;
 
@@ -35,96 +37,170 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
 
         static bool Has(IReadOnlyList<string> found, string text) => found.Any(e => e.Contains(text, StringComparison.Ordinal));
 
-        // --- An unknown Transport would drop the whole server --------------------
-        var unknownTransport = Bind(new()
+        // --- Malformed shapes: each is reported and fails the plugin, and resolving the options never throws ----
+        var cases = MalformedShapes().Select(c => (c.Description, Resolve: (Func<ToolAgentConfig>)(() => Bind(c.Values)), c.Expected))
+            .Concat(MalformedJson().Select(c => (c.Description, Resolve: (Func<ToolAgentConfig>)(() => BindJson(c.Json)), c.Expected)));
+        foreach (var (description, resolve, expected) in cases)
         {
-            [Key(0, "Name")] = "remote",
-            [Key(0, "Transport")] = "StreamableHttp",
-            [Key(0, "Url")] = "https://mcp.example.com/mcp"
-        });
-        var unknownErrors = ToolAgentConfigValidator.Validate(unknownTransport);
-        Check(Has(unknownErrors, "McpServers['remote']: Transport 'StreamableHttp' must be one of Stdio, Http"),
-            $"Unknown Transport not reported: [{string.Join("; ", unknownErrors)}]");
-        var plugin = new ToolAgentPlugin(NullLogger<ToolAgentPlugin>.Instance);
-        await plugin.InitializeAsync(unknownTransport, ct);
-        Check(plugin.Status == PluginStatus.Error, $"A server dropped for its Transport left the plugin {plugin.Status}");
+            ToolAgentConfig config;
+            try
+            {
+                config = resolve();
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"{description}: resolving the options threw {ex.GetType().Name}: {ex.Message}");
+                continue;
+            }
 
-        // --- Single values where lists or objects belong would bind as empty ----
-        var scalars = Bind(new()
-        {
-            [Key(0, "Name")] = "time",
-            [Key(0, "Command")] = "mcp-server-time",
-            [Key(0, "IncludeTools")] = "get_current_time",
-            [Key(1, "Name")] = "files",
-            [Key(1, "Command")] = "mcp-server-files",
-            [Key(1, "ExcludeTools")] = "delete_file",
-            [Key(1, "Arguments")] = "--root=C:/data",
-            [Key(1, "Environment")] = "FILES_TOKEN=secret-value"
-        });
-        var scalarErrors = ToolAgentConfigValidator.Validate(scalars);
-        Check(Has(scalarErrors, "McpServers['time']: IncludeTools must be a list"),
-            $"Scalar IncludeTools not reported (it would expose every tool): [{string.Join("; ", scalarErrors)}]");
-        Check(Has(scalarErrors, "McpServers['files']: ExcludeTools must be a list"), "Scalar ExcludeTools not reported");
-        Check(Has(scalarErrors, "McpServers['files']: Arguments must be a list"), "Scalar Arguments not reported");
-        Check(Has(scalarErrors, "McpServers['files']: Environment must be an object"), "Scalar Environment not reported");
-        Check(!Has(scalarErrors, "secret-value"), "An error message echoed a value that may be a secret");
+            var found = ToolAgentConfigValidator.Validate(config);
+            Check(Has(found, expected), $"{description}: expected an error containing \"{expected}\", got [{string.Join("; ", found)}]");
+            Check(!Has(found, SecretValue), $"{description}: an error echoed a value that may be a secret");
+            var plugin = new ToolAgentPlugin(NullLogger<ToolAgentPlugin>.Instance);
+            await plugin.InitializeAsync(config, ct);
+            Check(plugin.Status == PluginStatus.Error, $"{description}: the plugin was left {plugin.Status}");
+        }
 
-        var badEnabled = Bind(new() { [Key(0, "Name")] = "time", [Key(0, "Command")] = "x", [Key(0, "Enabled")] = "yes" });
-        Check(Has(ToolAgentConfigValidator.Validate(badEnabled), "McpServers['time']: Enabled 'yes' must be true or false"),
-            "A non-boolean Enabled (which drops the server) was not reported");
-
-        var scalarServers = Bind(new() { [$"{Section}:McpServers"] = "time" });
-        Check(Has(ToolAgentConfigValidator.Validate(scalarServers), "McpServers must be a list"), "A scalar McpServers was not reported");
-
-        // --- Valid settings bind as configured and pass ---------------------------
+        // --- Valid settings bind as configured and pass -------------------------------------------------------
         var valid = Bind(new()
         {
             [Key(0, "Name")] = "time",
             [Key(0, "Transport")] = "stdio",
             [Key(0, "Command")] = "mcp-server-time",
             [Key(0, "Arguments:0")] = "--local-timezone=UTC",
-            [Key(0, "IncludeTools:0")] = "get_current_time",
+            [Key(0, "includetools:0")] = "get_current_time", // keys are case-insensitive, as for the binder
             [Key(1, "Name")] = "remote",
             [Key(1, "Transport")] = "http",
             [Key(1, "Url")] = "https://mcp.example.com/mcp",
             [Key(1, "Headers:Authorization")] = "Bearer token",
-            [Key(2, "Name")] = "draft",
+            [Key(2, "Name")] = "draft", // switched off, so only its Enabled flag is checked
             [Key(2, "Enabled")] = "false",
-            [Key(2, "Transport")] = "StreamableHttp" // disabled entries are ignored, like every other setting of theirs
+            [Key(2, "Transport")] = "StreamableHttp",
+            [Key(2, "Unknown:0")] = "anything"
         });
         var validErrors = ToolAgentConfigValidator.Validate(valid);
-        Check(validErrors.Count == 0, $"Valid settings reported errors: [{string.Join("; ", validErrors)}]");
+        Check(validErrors.Count == 0, $"Valid in-memory settings reported errors: [{string.Join("; ", validErrors)}]");
         Check(valid.McpServers.Count >= 2 && valid.McpServers[0].IncludeTools.SequenceEqual(["get_current_time"]) &&
-              valid.McpServers[1].Transport == McpTransportKind.Http,
-            "Valid settings did not bind as configured");
+              valid.McpServers[1].Transport == McpTransportKind.Http && valid.McpServers[1].Headers["Authorization"] == "Bearer token",
+            "Valid in-memory settings did not bind as configured");
 
-        // --- JSON, as appsettings.json produces it (an empty array arrives as "") --
-        var json = BindJson("""
-            {"Plugins":{"ToolAgent":{"McpServers":[
-              {"Name":"time","Command":"mcp-server-time","Arguments":[],"IncludeTools":["get_current_time"]},
-              {"Name":"scalar","Command":"mcp-server-time","IncludeTools":"get_current_time"}
+        var validJson = BindJson("""
+            {"Plugins":{"ToolAgent":{"enabled":true,"ToolCallTimeoutSeconds":30,"McpServers":[
+              {"name":"time","command":"mcp-server-time","arguments":[],"includeTools":["get_current_time"]},
+              {"Name":"remote","Transport":"Http","Url":"https://mcp.example.com/mcp","Headers":{"Authorization":"Bearer token"}},
+              {"Name":"draft","Enabled":false,"Transport":"StreamableHttp","Unknown":1}
             ]}}}
             """);
-        var jsonErrors = ToolAgentConfigValidator.Validate(json);
-        Check(jsonErrors.Count == 1 && Has(jsonErrors, "McpServers['scalar']: IncludeTools must be a list"),
-            $"JSON binding errors were [{string.Join("; ", jsonErrors)}], expected only the scalar IncludeTools");
+        var validJsonErrors = ToolAgentConfigValidator.Validate(validJson);
+        Check(validJsonErrors.Count == 0, $"Valid JSON settings reported errors: [{string.Join("; ", validJsonErrors)}]");
+        Check(validJson.ToolCallTimeoutSeconds == 30 && validJson.McpServers.Count == 2 &&
+              validJson.McpServers[0].IncludeTools.SequenceEqual(["get_current_time"]) && validJson.McpServers[0].Arguments.Count == 0,
+            "Valid JSON settings did not bind as configured");
+        var validPlugin = new ToolAgentPlugin(NullLogger<ToolAgentPlugin>.Instance);
+        await validPlugin.InitializeAsync(validJson, ct);
+        Check(validPlugin.Status == PluginStatus.Ready, $"Valid settings left the plugin {validPlugin.Status}");
 
-        // --- Any other entry the binder dropped is caught by the count ------------
+        // --- A disabled plugin with a value the binder cannot convert stays disabled --------------------------
+        // The host resolves these options before plugins initialize, so a throw here would stop the whole gateway.
+        ToolAgentConfig? disabledMalformed = null;
+        try
+        {
+            disabledMalformed = Bind(new() { [$"{Section}:Enabled"] = "false", [$"{Section}:HealthCheckTimeoutSeconds"] = "3s" });
+        }
+        catch (Exception ex)
+        {
+            errors.Add($"Resolving the options threw {ex.GetType().Name} for a disabled plugin's malformed value: {ex.Message}");
+        }
+
+        if (disabledMalformed is not null)
+        {
+            Check(!disabledMalformed.Enabled, "A disabled plugin with a malformed setting was enabled");
+            Check(Has(ToolAgentConfigValidator.Validate(disabledMalformed), "HealthCheckTimeoutSeconds"),
+                "The disabled plugin's malformed HealthCheckTimeoutSeconds was not recorded");
+        }
+
+        // --- Backstop: entries that did not survive binding are caught by the counts --------------------------
         var raw = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             [Key(0, "Name")] = "a",
             [Key(0, "Command")] = "x",
+            [Key(0, "IncludeTools:0")] = "read",
+            [Key(0, "IncludeTools:1")] = "write",
             [Key(1, "Name")] = "b",
             [Key(1, "Command")] = "y"
         }).Build().GetSection(Section);
-        var oneBound = new ToolAgentConfig { McpServers = [new McpServerConfig { Name = "a", Command = "x" }] };
-        Check(Has(ToolAgentConfigValidator.ValidateBinding(raw, oneBound), "2 enabled server entries are configured but 1 could be read"),
+        var oneServer = new ToolAgentConfig { McpServers = [new McpServerConfig { Name = "a", Command = "x", IncludeTools = ["read", "write"] }] };
+        Check(Has(ToolAgentConfigValidator.ValidateBinding(raw, oneServer), "2 enabled server entries are configured but 1 could be read"),
             "A server entry missing after binding was not reported");
+        var lostFilter = new ToolAgentConfig
+        {
+            McpServers = [new McpServerConfig { Name = "a", Command = "x", IncludeTools = ["read"] }, new McpServerConfig { Name = "b", Command = "y" }]
+        };
+        Check(Has(ToolAgentConfigValidator.ValidateBinding(raw, lostFilter), "McpServers['a']: IncludeTools has 2 entries configured but 1 could be read"),
+            "An include filter entry missing after binding was not reported");
 
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
-            errors.Count == 0 ? "Settings that binding would drop or empty are reported as configuration errors" : $"{errors.Count} check(s) failed",
+            errors.Count == 0 ? "Every malformed shape is a configuration error, and valid settings bind as configured" : $"{errors.Count} check(s) failed",
             sw.Elapsed, errors.Count == 0 ? null : string.Join("\n", errors));
+    }
+
+    // One malformed setting per case, on top of an otherwise valid stdio or http server where one is needed.
+    private static IEnumerable<(string Description, Dictionary<string, string?> Values, string Expected)> MalformedShapes()
+    {
+        static Dictionary<string, string?> Plugin(params (string Key, string? Value)[] values) =>
+            values.ToDictionary(v => $"{Section}:{v.Key}", v => v.Value);
+
+        static Dictionary<string, string?> Stdio(params (string Property, string? Value)[] values) =>
+            With(new() { [Key(0, "Name")] = "time", [Key(0, "Command")] = "mcp-server-time" }, values);
+
+        static Dictionary<string, string?> Http(params (string Property, string? Value)[] values) =>
+            With(new() { [Key(0, "Name")] = "remote", [Key(0, "Transport")] = "Http", [Key(0, "Url")] = "https://mcp.example.com/mcp" }, values);
+
+        static Dictionary<string, string?> With(Dictionary<string, string?> values, (string Property, string? Value)[] extra)
+        {
+            foreach (var (property, value) in extra)
+                values[Key(0, property)] = value;
+            return values;
+        }
+
+        yield return ("the section as a single value", new Dictionary<string, string?> { [Section] = "on" }, $"{Section}: must be an object of Tool Agent settings");
+        yield return ("plugin Enabled as a list", Plugin(("Enabled:0", "false")), "Enabled: must be a single value");
+        yield return ("plugin timeout as a list", Plugin(("ToolCallTimeoutSeconds:0", "5")), "ToolCallTimeoutSeconds: must be a single value");
+        yield return ("plugin timeout not a number", Plugin(("HealthCheckTimeoutSeconds", "3s")), "HealthCheckTimeoutSeconds: '3s' must be a whole number");
+        yield return ("unknown plugin setting", Plugin(("ToolCallTimeout", "5")), "ToolCallTimeout: unknown setting");
+        yield return ("McpServers as a single value", Plugin(("McpServers", "time")), "McpServers: must be a list, not a single value");
+        yield return ("McpServers as an object keyed by name", Plugin(("McpServers:time:Command", "mcp-server-time")), "McpServers: must be a list (keys 0, 1, 2, ...)");
+        yield return ("server entry as a single value", Plugin(("McpServers:0", "time")), "McpServers[0]: must be an object, not a single value");
+        yield return ("server Enabled as a list", Stdio(("Enabled:0", "false")), "McpServers['time'].Enabled: must be a single value");
+        yield return ("server Enabled not a boolean", Stdio(("Enabled", "yes")), "McpServers['time'].Enabled: 'yes' must be true or false");
+        yield return ("Transport as an object",
+            Plugin(("McpServers:0:Name", "remote"), ("McpServers:0:Url", "https://mcp.example.com/mcp"), ("McpServers:0:Transport:Kind", "Http")),
+            "McpServers['remote'].Transport: must be a single value");
+        yield return ("unknown Transport", Http(("Transport", "StreamableHttp")), "McpServers['remote'].Transport: 'StreamableHttp' must be one of Stdio, Http");
+        yield return ("IncludeTools as a single value", Stdio(("IncludeTools", "get_current_time")), "McpServers['time'].IncludeTools: must be a list, not a single value");
+        yield return ("ExcludeTools as an object", Stdio(("ExcludeTools:delete_file", "true")), "McpServers['time'].ExcludeTools: must be a list (keys 0, 1, 2, ...)");
+        yield return ("IncludeTools with a gap in its indexes", Stdio(("IncludeTools:0", "read"), ("IncludeTools:2", "write")), "McpServers['time'].IncludeTools: must be a list (keys 0, 1, 2, ...)");
+        yield return ("IncludeTools element as an object", Stdio(("IncludeTools:0:Name", "get_current_time")), "McpServers['time'].IncludeTools[0]: must be a single value");
+        yield return ("Arguments as an object", Stdio(("Arguments:root", "C:/data")), "McpServers['time'].Arguments: must be a list (keys 0, 1, 2, ...)");
+        yield return ("Environment as a single value", Stdio(("Environment", "TOKEN=" + SecretValue)), "McpServers['time'].Environment: must be an object of names and values, not a single value");
+        yield return ("Environment value as a list", Stdio(("Environment:TOKEN:0", SecretValue)), "McpServers['time'].Environment.TOKEN: must be a single value");
+        yield return ("Headers as a list", Http(("Headers:0", "Authorization: Bearer " + SecretValue)), "McpServers['remote'].Headers: must be an object of names and values, not a list");
+        yield return ("Headers value as an object", Http(("Headers:Authorization:Scheme", "Bearer")), "McpServers['remote'].Headers.Authorization: must be a single value");
+        yield return ("unknown server setting", Stdio(("IncludeTool:0", "get_current_time")), "McpServers['time'].IncludeTool: unknown setting");
+    }
+
+    // The same misreadings as JSON produces them, as in appsettings.json.
+    private static IEnumerable<(string Description, string Json, string Expected)> MalformedJson()
+    {
+        static string Server(string settings) =>
+            "{\"Plugins\":{\"ToolAgent\":{\"McpServers\":[{\"Name\":\"time\",\"Command\":\"mcp-server-time\"," + settings + "}]}}}";
+
+        yield return ("JSON ExcludeTools as an object", Server("""  "ExcludeTools":{"delete_file":true}  """), "McpServers['time'].ExcludeTools: must be a list (keys 0, 1, 2, ...)");
+        yield return ("JSON server Enabled as an array", Server("""  "Enabled":[false]  """), "McpServers['time'].Enabled: must be a single value");
+        yield return ("JSON IncludeTools of objects", Server("""  "IncludeTools":[{"Name":"get_current_time"}]  """), "McpServers['time'].IncludeTools[0]: must be a single value");
+        yield return ("JSON IncludeTools as a string", Server("""  "IncludeTools":"get_current_time"  """), "McpServers['time'].IncludeTools: must be a list, not a single value");
+        yield return ("JSON plugin Enabled as an array", """{"Plugins":{"ToolAgent":{"Enabled":[false]}}}""", "Enabled: must be a single value");
     }
 
     private static string Key(int server, string property) => $"{Section}:McpServers:{server}:{property}";

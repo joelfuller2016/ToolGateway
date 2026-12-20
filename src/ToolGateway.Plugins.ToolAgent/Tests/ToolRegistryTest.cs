@@ -105,33 +105,46 @@ public sealed class ToolRegistryTest : IPluginTest<ToolAgentPlugin>
                 $"After the refresh '{firstName}' called '{evolving.Calls.LastOrDefault().Tool}' instead of get.weather");
         }
 
-        // Two different tools that still map to one name are both withheld; a tool listed twice is one tool.
-        var hashedName = ToolNaming.Qualify("clash", "get.weather");
-        var clashing = new FakeToolSource("clash",
+        // A tool literally named like get.weather's hashed name gets a name of its own, also when it replaces get.weather
+        // in a later listing: the name advertised for get.weather never calls it. A tool listed twice is one tool.
+        var hashedName = ToolNaming.Qualify("local", "get.weather");
+        var literalTool = hashedName["local__".Length..];
+        var replacing = new FakeToolSource("local",
         [
             new SourceTool("get.weather", null, default),
-            new SourceTool(hashedName["clash__".Length..], null, default),
+            new SourceTool(literalTool, null, default),
             new SourceTool("other", null, default),
             new SourceTool("other", null, default)
         ]);
-        await using (var clashRegistry = new ToolRegistry([clashing], config, NullLogger<ToolRegistry>.Instance, clock))
+        await using (var replaceRegistry = new ToolRegistry([replacing], config, NullLogger<ToolRegistry>.Instance, clock))
         {
-            var clashNames = (await clashRegistry.GetCatalogAsync(false, ct)).Tools.Select(t => t.Name).ToList();
-            Check(clashNames.SequenceEqual(["clash__other"]),
-                $"Expected only clash__other when two tools share '{hashedName}', got [{string.Join(", ", clashNames)}]");
+            var together = (await replaceRegistry.GetCatalogAsync(false, ct)).Tools;
+            Check(together.Count == 3 && together.Single(t => t.OriginalName == "get.weather").Name == hashedName &&
+                  together.Single(t => t.OriginalName == literalTool).Name != hashedName,
+                $"Listed together, get.weather and {literalTool} did not get distinct names: [{string.Join(", ", together.Select(t => t.Name))}]");
+
+            replacing.Tools = [new SourceTool(literalTool, null, default)];
+            var replaced = await replaceRegistry.GetCatalogAsync(true, ct);
+            Check(replaced.Tools.Single().Name != hashedName,
+                $"After {literalTool} replaced get.weather it took over get.weather's name '{hashedName}'");
+            await ExpectThrows<UnknownToolException>(() => replaceRegistry.InvokeAsync(hashedName, Json("{}"), ct),
+                "get.weather's advertised name after get.weather was replaced", errors);
+            Check(!replacing.Calls.Any(c => c.Tool == literalTool), $"get.weather's advertised name called {literalTool}");
         }
 
         // --- Caching ----------------------------------------------------------
         var listsBefore = weather.ListCount;
+        var brokenListsBefore = broken.ListCount;
         await registry.GetCatalogAsync(false, ct);
-        Check(weather.ListCount == listsBefore, "Cached catalog re-listed sources before expiry");
-        clock.Advance(TimeSpan.FromSeconds(31)); // a failed source caps the TTL at 30s
+        Check(weather.ListCount == listsBefore && broken.ListCount == brokenListsBefore, "Cached catalog re-listed sources before expiry");
+        clock.Advance(TimeSpan.FromSeconds(31)); // a failed source is retried after 30s; a healthy one keeps its 300s
         await registry.GetCatalogAsync(false, ct);
-        Check(weather.ListCount == listsBefore + 1, "Catalog was not refreshed after the failed-source retry window");
+        Check(broken.ListCount == brokenListsBefore + 1, "The failed source was not retried after 30s");
+        Check(weather.ListCount == listsBefore, "A healthy source was re-listed because another source had failed");
         await registry.GetCatalogAsync(true, ct);
-        Check(weather.ListCount == listsBefore + 2, "forceRefresh did not re-list sources");
+        Check(weather.ListCount == listsBefore + 1, "forceRefresh did not re-list sources");
         await registry.GetCatalogAsync(true, ct);
-        Check(weather.ListCount == listsBefore + 3, "A sequential forceRefresh (same clock time) did not re-list sources");
+        Check(weather.ListCount == listsBefore + 2, "A sequential forceRefresh (same clock time) did not re-list sources");
 
         // Concurrent forced refreshes coalesce: callers waiting behind an in-flight refresh reuse its result.
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -59,7 +59,7 @@ public sealed class McpServersHealthCheck : IPluginHealthCheck<ToolAgentPlugin>
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return NotAnswered(_registry.SourcesStillListing(), _registry.SourceCount, timeout);
+            return NotReady(_registry.GetListingProgress(), timeout);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -85,18 +85,26 @@ public sealed class McpServersHealthCheck : IPluginHealthCheck<ToolAgentPlugin>
     }
 
     /// <summary>
-    /// The result when the catalog was not ready within <paramref name="timeout"/>: Unhealthy when no server answered,
-    /// Degraded when some did, naming the servers still listing.
+    /// The result when the catalog was not ready within <paramref name="timeout"/>: Unhealthy when no server has listed
+    /// its tools (a server that failed is not available, even though it answered), Degraded when some have, naming the
+    /// servers that are still listing and those that failed.
     /// </summary>
-    internal static HealthCheckResult NotAnswered(IReadOnlyList<string> stillListing, int serverCount, TimeSpan timeout)
+    internal static HealthCheckResult NotReady(ToolRegistry.ListingProgress progress, TimeSpan timeout)
     {
         var within = $"within {timeout.TotalSeconds:0.#}s";
-        if (stillListing.Count == 0)
+        if (progress.Pending.Count == 0 && progress.Failed.Count == 0)
             return HealthCheckResult.Degraded($"The tool catalog was not ready {within}.");
 
-        var names = string.Join(", ", stillListing);
-        return stillListing.Count >= serverCount
-            ? HealthCheckResult.Unhealthy($"No MCP server answered {within}; not answering: {names}")
-            : HealthCheckResult.Degraded($"{serverCount - stillListing.Count}/{serverCount} MCP server(s) answered {within}; not answering: {names}");
+        var problems = new List<string>();
+        if (progress.Pending.Count > 0)
+            problems.Add($"not answering: {string.Join(", ", progress.Pending)}");
+        if (progress.Failed.Count > 0)
+            problems.Add($"failed: {string.Join(", ", progress.Failed)}");
+        var detail = string.Join("; ", problems);
+        var total = progress.Listed.Count + progress.Failed.Count + progress.Pending.Count;
+
+        return progress.Listed.Count == 0
+            ? HealthCheckResult.Unhealthy($"No MCP server listed its tools {within}; {detail}")
+            : HealthCheckResult.Degraded($"{progress.Listed.Count}/{total} MCP server(s) listed their tools {within}; {detail}");
     }
 }

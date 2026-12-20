@@ -152,9 +152,9 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
             ```
 
             Tools are exposed as `<server>__<tool>`. A tool name that has characters other than letters, digits,
-            `_` and `-`, or that would pass 64 characters, is sanitized and given a short hash of its original
-            name (for example `weather__get_weather_1a2b3c4d` for `get.weather`), so a gateway name always
-            calls the same tool.
+            `_` and `-`, that would pass 64 characters, or that already ends in `_` and 8 lowercase hex digits,
+            is sanitized and given a short hash of its original name (for example `weather__get_weather_1a2b3c4d`
+            for `get.weather`), so a gateway name always calls the same tool.
             """,
             InstructionCategory.Configuration, 1),
         new("Configure the chat agent",

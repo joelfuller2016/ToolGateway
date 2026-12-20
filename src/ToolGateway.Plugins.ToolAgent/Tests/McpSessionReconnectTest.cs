@@ -57,7 +57,7 @@ public sealed class McpSessionReconnectTest : IPluginTest<ToolAgentPlugin>
             var server = await InProcessMcpServer.StartAsync(_loggerFactory, token);
             lock (servers)
                 servers.Add(server);
-            return server.Client;
+            return new McpToolSource.McpConnection(server.Client, null);
         });
 
         try
