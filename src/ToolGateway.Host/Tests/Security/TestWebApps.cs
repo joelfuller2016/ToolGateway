@@ -9,7 +9,7 @@ internal static class TestWebApps
 {
     /// <summary>Starts an app with only in-memory configuration, with or without gateway authentication.</summary>
     public static async Task<WebApplication> StartAsync(Dictionary<string, string?> settings, bool withGatewayAuth,
-        Action<WebApplication> map, CancellationToken ct)
+        Action<WebApplication> map, CancellationToken ct, Action<IServiceCollection>? configureServices = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "SelfCallTest" });
         builder.Logging.ClearProviders();
@@ -20,6 +20,7 @@ internal static class TestWebApps
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         if (withGatewayAuth)
             builder.Services.AddGatewayAuth(builder.Configuration);
+        configureServices?.Invoke(builder.Services);
 
         var app = builder.Build();
         try
