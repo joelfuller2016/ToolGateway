@@ -686,10 +686,11 @@ An account worker ([account-mode.md](account-mode.md)) keeps gateway authenticat
 every inherited setting, so it has no API keys, no OAuth settings, no tailnet sign-in, and
 `TrustLoopbackForInternal` off: every caller of a worker connects over loopback. Its only
 credential is its worker key, which the account portal sends as `Authorization: Bearer` and which
-the worker's own middleware checks first, together with the worker's route filter. Gateway authentication then accepts the same key,
-which need not start with `tgk_`, as the principal `account-portal` (`account:<account id>`) with
-`gateway.admin`, bounded by that route filter. Like every gateway credential, `/proxy` would never
-forward it, and account workers refuse `/proxy` in any case.
+the worker's own middleware checks first, together with the worker's route filter. Gateway
+authentication then accepts the same key, which need not start with `tgk_`, as the principal
+`account-portal` (`account:<account id>`) with `gateway.admin`, bounded by that route filter. Like
+every gateway credential, `/proxy` would never forward it, and account workers refuse `/proxy` in
+any case.
 
 ### Minting an API key
 
