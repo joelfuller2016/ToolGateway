@@ -12,7 +12,7 @@
 |----------|-------|
 | **Tech Stack** | .NET 10, ASP.NET Core, Blazor Server, EF Core, SQLite, YARP |
 | **Port** | `5234` (default, configurable via `urls`) |
-| **Database** | SQLite (`toolgateway.db`) |
+| **Database** | SQLite (`toolgateway.db`; where it is kept: [Database location](#database-location)) |
 | **UI** | Blazor Server (Interactive SSR) at `https://localhost:5001` |
 | **License** | Private |
 | **Repository** | `joelfuller2016/ToolGateway` |
@@ -141,6 +141,49 @@ flowchart LR
 ---
 
 ## 4. Database Schema
+
+### Database location
+
+The single-user host keeps all the state it writes for itself in one SQLite database: settings,
+proxy connections, local apps and the Self-Improver tables below (memory, skills, research cache and
+logs). SQLite keeps its `-wal` and `-shm` files beside it. At startup the host takes the first of these
+that is set:
+
+1. `Database:Path` (environment variable `Database__Path`): the database's absolute file path.
+2. `HEYSTACK_DATA_DIR`: the data folder that the Heystack hub's launcher sets for each app. The
+   database is `toolgateway.db` in it, so it survives a redeploy and the hub's backups include it.
+3. `toolgateway.db` in the content root (`src/ToolGateway.Host` under `dotnet run`). Under the hub the
+   content root is the release folder, which the next deploy replaces.
+
+The host creates the folder that holds the database when it is missing, and logs the path it chose
+once at startup (`SQLite database: <path> (<which rule chose it>)`). As with the `Auth` section, a value
+the host cannot use stops it at startup instead of putting the database somewhere else: a
+`Database:Path` that is empty (a JSON `null` included), relative (`data\toolgateway.db`,
+`C:toolgateway.db` or `\toolgateway.db`), malformed (a control character, `|`, `*`, `?`, `"`, `<`, `>` or
+a `:` after the drive), a list or an object, or that names a folder; any other key under `Database`, or
+one value for the whole section; and a `HEYSTACK_DATA_DIR` that is relative or malformed or that names
+a file. The error names the setting but not its value. `HEYSTACK_DATA_DIR` is read only when
+`Database:Path` is not set, and an empty value counts as not set. Both are read once, at startup.
+
+A new location starts with a new, empty database: the host does not copy one from elsewhere. To keep
+the data of a host that ran with its database in the content root, stop it and copy `toolgateway.db`,
+with any `toolgateway.db-wal` and `toolgateway.db-shm`, to the new location before it starts there.
+
+An account worker ([account-mode.md](account-mode.md)) keeps its database, `toolgateway.sqlite`, and
+its data-protection keys in its account directory, and reads neither setting.
+
+Nothing else the single-user host writes belongs with the database:
+
+- Proxy logs, the Tool Agent's tool list and its tool embeddings are held in memory only.
+- Plugin checkouts and the tools they install stay at each plugin's `LocalPath`; the Plugins page's
+  update clones a plugin that has none into `%LOCALAPPDATA%\ToolGateway\plugins\<name>`. JobOps and
+  Reactive Resume keep their containers' data in their own `DataDir`. These are code, or other
+  applications' data, and none of them is under the content root.
+- A Tool Agent stdio server without a `WorkingDirectory` starts in the host's working folder
+  ([TOOL_CATALOG.md](TOOL_CATALOG.md)); give it one if it writes files of its own.
+- ASP.NET Core keeps its data-protection keys where it does by default (on Windows, in the user
+  profile). They protect only short-lived values, antiforgery tokens and the dashboard's circuit state,
+  so new keys cost no more than reloading an open dashboard page.
 
 ### Table: `ProxyApiSettings`
 
@@ -471,6 +514,7 @@ Plugins implement the `IPlugin<TConfig>` interface (or extend `PluginBase<TConfi
 
 | Section | Key | Default | Description |
 |---------|-----|---------|-------------|
+| `Database` | `Path` | -- | Absolute path of the SQLite database file; without it, `toolgateway.db` in `HEYSTACK_DATA_DIR` or the content root (see [Database location](#database-location)) |
 | `Proxy` | `MaxLogEntries` | `1000` | Max proxy log entries in memory |
 | `Proxy` | `MaxBodyLogSize` | `8192` | Max body size captured in proxy logs (bytes) |
 | `Proxy:Apis[]` | `Name` | -- | Service identifier |
