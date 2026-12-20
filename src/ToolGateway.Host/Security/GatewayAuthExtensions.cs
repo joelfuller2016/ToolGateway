@@ -175,6 +175,7 @@ public static class GatewayAuthExtensions
         ArgumentNullException.ThrowIfNull(options);
         var errors = new List<string>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var hashes = new HashSet<string>(StringComparer.Ordinal);
 
         if (section is not null)
             errors.AddRange(FindUnreadableApiKeys(section, options.ApiKeys.Count));
@@ -191,6 +192,8 @@ public static class GatewayAuthExtensions
 
             if (!ApiKeyHasher.IsValidHash(key.KeyHash))
                 errors.Add($"{label}: KeyHash must be a 64-character lowercase hex SHA-256 digest");
+            else if (!hashes.Add(key.KeyHash))
+                errors.Add($"{label}: KeyHash is the same as another entry's; give each key its own hash, because only the first matching entry is ever used");
 
             if (key.Scopes.Count == 0)
                 errors.Add($"{label}: at least one scope is required");

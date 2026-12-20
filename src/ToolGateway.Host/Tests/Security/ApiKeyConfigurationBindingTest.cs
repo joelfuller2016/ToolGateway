@@ -15,7 +15,7 @@ namespace ToolGateway.Host.Tests.Security;
 public sealed class ApiKeyConfigurationBindingTest : IPluginTest<ProxyGatewayMarker>
 {
     public string TestName => "auth-api-key-config-binding";
-    public string Description => "Rejects API key entries the configuration binder cannot read, at startup and on reload";
+    public string Description => "Rejects API key entries the configuration binder cannot read, and entries that share a KeyHash, at startup and on reload";
     public TestCategory Category => TestCategory.Unit;
     public string PluginName => "gateway";
 
@@ -32,12 +32,13 @@ public sealed class ApiKeyConfigurationBindingTest : IPluginTest<ProxyGatewayMar
         var hash = ApiKeyHasher.Hash(ApiKeyHasher.GenerateKey());
         var plaintextKey = ApiKeyHasher.GenerateKey();
 
+        // Each entry gets its own key's hash, as independent clients do; a case can override KeyHash through extra.
         Dictionary<string, string?> Entry(int index, string name, params (string Key, string Value)[] extra)
         {
             var settings = new Dictionary<string, string?>
             {
                 [$"Auth:ApiKeys:{index}:Name"] = name,
-                [$"Auth:ApiKeys:{index}:KeyHash"] = hash,
+                [$"Auth:ApiKeys:{index}:KeyHash"] = ApiKeyHasher.Hash(ApiKeyHasher.GenerateKey()),
                 [$"Auth:ApiKeys:{index}:Scopes:0"] = GatewayScopes.Chat
             };
             foreach (var (key, value) in extra)
@@ -89,6 +90,30 @@ public sealed class ApiKeyConfigurationBindingTest : IPluginTest<ProxyGatewayMar
                 $"Reload with {label} was not rejected naming {expected}: {Redact(reload.FailureMessage, hidden)}");
             Check(reload.FailureMessage?.Contains(hidden, StringComparison.Ordinal) != true, $"Reload error for {label} repeats the configured value");
         }
+
+        // Two entries with the same KeyHash are one key: only the first would ever match, so the second entry's
+        // name, scopes, enabled flag, and expiry would never apply. Startup and reload reject it.
+        var sharedHash = ApiKeyHasher.Hash(ApiKeyHasher.GenerateKey());
+        var duplicate = new ConfigurationBuilder().AddInMemoryCollection(Merge(
+            Entry(0, "client-a", ("KeyHash", sharedHash), ("Enabled", "false")),
+            Entry(1, "client-b", ("KeyHash", sharedHash)))).Build();
+        const string duplicateError = "ApiKeys['client-b']: KeyHash is the same as another entry's";
+        try
+        {
+            new ServiceCollection().AddGatewayAuth(duplicate);
+            errors.Add("Startup accepted two entries with the same KeyHash");
+        }
+        catch (InvalidOperationException ex)
+        {
+            Check(ex.Message.Contains(duplicateError, StringComparison.Ordinal), $"Startup error for a shared KeyHash does not name the second entry: {Redact(ex.Message, sharedHash)}");
+            Check(!ex.Message.Contains(sharedHash, StringComparison.Ordinal), "Startup error for a shared KeyHash repeats the hash");
+        }
+
+        var duplicateSection = duplicate.GetSection(GatewayAuthOptions.SectionName);
+        var duplicateReload = new GatewayAuthOptionsValidator(true, null, duplicateSection)
+            .Validate(null, duplicateSection.Get<GatewayAuthOptions>() ?? new GatewayAuthOptions());
+        Check(duplicateReload.Failed && duplicateReload.FailureMessage?.Contains(duplicateError, StringComparison.Ordinal) == true,
+            $"Reload with a shared KeyHash was not rejected naming the second entry: {Redact(duplicateReload.FailureMessage, sharedHash)}");
 
         // Valid typed values still bind and pass both checks.
         var valid = new ConfigurationBuilder().AddInMemoryCollection(Merge(

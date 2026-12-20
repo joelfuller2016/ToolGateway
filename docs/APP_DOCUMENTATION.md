@@ -530,7 +530,7 @@ graph LR
 
 ToolGateway authenticates every endpoint. Configuration lives in the `Auth` section of
 `appsettings.json` and is validated at startup — an invalid section (malformed hash, unknown
-scope, duplicate key name, a key entry that cannot be read such as a non-boolean `Enabled` or an
+scope, duplicate key name, two entries with the same key hash, a key entry that cannot be read such as a non-boolean `Enabled` or an
 invalid `ExpiresAt`, an `Auth:ApiKeys` list given as one value such as a JSON array in a single
 `Auth__ApiKeys` environment variable, JWT authority without audience) stops the host instead of
 running open.

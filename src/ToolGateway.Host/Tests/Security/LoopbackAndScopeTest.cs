@@ -125,7 +125,7 @@ public sealed class LoopbackAndScopeTest : IPluginTest<ProxyGatewayMarker>
             [
                 new ApiKeyEntry { Name = "dup", KeyHash = validHash, Scopes = ["chat"] },
                 new ApiKeyEntry { Name = "DUP", KeyHash = "abc", Scopes = ["root"] },
-                new ApiKeyEntry { Name = "", KeyHash = validHash, Scopes = [] }
+                new ApiKeyEntry { Name = "", KeyHash = ApiKeyHasher.Hash(ApiKeyHasher.GenerateKey()), Scopes = [] }
             ],
             Jwt = new JwtOptions { Authority = "http://idp.local", Audience = null }
         });
