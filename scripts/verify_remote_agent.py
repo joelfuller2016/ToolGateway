@@ -138,6 +138,9 @@ def verify(base, token, model, timeout, generate=False, expected_tool="gateway__
             try:
                 if status == 200:
                     result = extract_stream(body) if stream else json.loads(body)
+                    # extract_stream() rejects error chunks; a JSON completion gets the same rule.
+                    if not isinstance(result, dict) or "error" in result:
+                        raise ValueError("Completion reports an error")
                     choice = result["choices"][0]
                     content = choice["message"].get("content")
                     inference_calls, executed = trace_summary(result.get("tool_trace"))

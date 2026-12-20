@@ -52,7 +52,10 @@ def fake_agent(state):
                     body = "".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n"
                 else:
                     content_type = state.get("json_type", "application/json")
-                    body = json.dumps({"model": model, "choices": [{"message": {"content": "Ready"}, "finish_reason": finish}], "tool_trace": trace})
+                    result = {"model": model, "choices": [{"message": {"content": "Ready"}, "finish_reason": finish}], "tool_trace": trace}
+                    if state.get("json_error"):
+                        result["error"] = {"message": "Upstream inference failed.", "type": "upstream_error"}
+                    body = json.dumps(result)
             else:
                 content_type = state.get("models_type", "application/json")
                 body = json.dumps({"data": [{"id": "dell-gpt-oss"}, {"id": "dell-qwen"}]})
@@ -345,6 +348,10 @@ class CandidateTests(unittest.TestCase):
             report = verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)
         self.assertEqual([False], [check["passed"] for check in report["checks"] if check["check"] == "authenticated_model"])
         self.assertEqual({}, agent_checks(report))
+
+    def test_http_verifier_rejects_a_json_completion_that_reports_an_error(self):
+        with fake_agent({"tool": True, "requests": [], "json_error": True}) as base:
+            self.assertEqual({"agent_json": False, "agent_sse": True}, agent_checks(verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)))
 
     def test_http_verifier_rejects_a_body_shorter_than_its_content_length(self):
         with fake_agent({"tool": True, "requests": [], "short": True}) as base, self.assertRaises(http.client.IncompleteRead):

@@ -72,8 +72,8 @@ name that model and finish with `stop`, so a generation cut off by its length li
 a content filter fails. Trace fields must have the agent's types (an integer inference
 count, string tool names and boolean error flags), and executed tools must have valid
 gateway tool names before they are counted or reported. It rejects missing/wrong
-tokens, malformed/truncated SSE, and results that only describe a tool without
-executing it. Each response must use the media type that was asked for:
+tokens, malformed/truncated SSE, a completion or stream chunk that carries an `error`,
+and results that only describe a tool without executing it. Each response must use the media type that was asked for:
 `application/json` for `/models` and the JSON completion, `text/event-stream` for the
 streaming call (parameters such as `charset` are allowed). SSE must arrive as
 complete `data:` events separated by blank lines and end with exactly one `[DONE]`;
