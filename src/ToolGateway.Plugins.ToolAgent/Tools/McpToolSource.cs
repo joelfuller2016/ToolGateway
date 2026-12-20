@@ -15,13 +15,21 @@ namespace ToolGateway.Plugins.ToolAgent.Tools;
 /// errors (<c>McpException</c>) keep the session; only transport failures force a reconnect. A session the
 /// server ended while nothing used it (for example its process exited while idle) is retired when the next
 /// operation needs it, and that operation reconnects instead of failing on the dead session.
+/// <para>
+/// A lease also owns the transport its client was created with (for HTTP, the transport and its HttpClient), which
+/// the client does not dispose: it is disposed after the client, and also when initialization fails. The HttpClient
+/// has no timeout of its own, so the registry's deadline governs and a long call is not cut off at HttpClient's
+/// 100-second default. A replacement client is given the tool definitions of the latest listing, so the SDK keeps
+/// sending the <c>Mcp-Param-*</c> headers that <c>x-mcp-header</c> schema annotations ask for.
+/// </para>
 /// </remarks>
 public sealed class McpToolSource : IToolSource
 {
     private readonly McpServerConfig _config;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger _logger;
-    private readonly Func<CancellationToken, Task<McpClient>> _connect;
+    private readonly Func<CancellationToken, Task<McpConnection>> _connect;
+    private readonly Func<HttpMessageHandler>? _httpHandler;
     private readonly object _gate = new();
 
     // Serializes connection attempts. Intentionally never disposed: callers may still be waiting on it when the
@@ -30,6 +38,7 @@ public sealed class McpToolSource : IToolSource
 
     private ClientLease? _current; // guarded by _gate
     private bool _disposed;        // guarded by _gate
+    private IReadOnlyList<Tool>? _knownTools; // definitions from the latest listing, given to a replacement client
 
     /// <summary>Creates a source for <paramref name="config"/>.</summary>
     public McpToolSource(McpServerConfig config, ILoggerFactory loggerFactory)
@@ -39,17 +48,22 @@ public sealed class McpToolSource : IToolSource
 
     /// <summary>
     /// Creates a source that opens sessions with <paramref name="connect"/>, or over the configured transport when it
-    /// is null. Tests pass a connection to an in-process server so they can end a session on purpose.
+    /// is null, sending HTTP requests through <paramref name="httpHandler"/> when one is given. Tests pass a connection
+    /// to an in-process server so they can end a session on purpose, or a handler that plays an HTTP server.
     /// </summary>
-    internal McpToolSource(McpServerConfig config, ILoggerFactory loggerFactory, Func<CancellationToken, Task<McpClient>>? connect)
+    internal McpToolSource(
+        McpServerConfig config,
+        ILoggerFactory loggerFactory,
+        Func<CancellationToken, Task<McpConnection>>? connect,
+        Func<HttpMessageHandler>? httpHandler = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(loggerFactory);
         _config = config;
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<McpToolSource>();
-        _connect = connect ?? (async ct =>
-            await McpClient.CreateAsync(CreateTransport(), loggerFactory: _loggerFactory, cancellationToken: ct).ConfigureAwait(false));
+        _httpHandler = httpHandler;
+        _connect = connect ?? ConnectAsync;
     }
 
     /// <inheritdoc />
@@ -62,6 +76,7 @@ public sealed class McpToolSource : IToolSource
         try
         {
             var tools = await lease.Client.ListToolsAsync(cancellationToken: ct).ConfigureAwait(false);
+            Volatile.Write(ref _knownTools, [.. tools.Select(t => t.ProtocolTool)]);
             var names = FilterToolNames(tools.Select(t => t.Name), _config.IncludeTools, _config.ExcludeTools);
             return tools
                 .Where(t => names.Contains(t.Name))
@@ -167,7 +182,7 @@ public sealed class McpToolSource : IToolSource
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        McpClient? toDispose = null;
+        ClientLease? toDispose = null;
         lock (_gate)
         {
             if (_disposed)
@@ -180,7 +195,7 @@ public sealed class McpToolSource : IToolSource
 
         // Operations still in flight keep their lease; the last one to finish disposes the client.
         if (toDispose is not null)
-            await DisposeClientAsync(toDispose).ConfigureAwait(false);
+            await DisposeConnectionAsync(toDispose).ConfigureAwait(false);
     }
 
     private async Task<ClientLease> AcquireAsync(CancellationToken ct)
@@ -195,9 +210,10 @@ public sealed class McpToolSource : IToolSource
                 return leased;
 
             _logger.LogInformation("Connecting to MCP server {Server} over {Transport}", _config.Name, _config.Transport);
-            var client = await _connect(ct).ConfigureAwait(false);
+            var connection = await _connect(ct).ConfigureAwait(false);
+            RestoreKnownTools(connection.Client);
 
-            var created = new ClientLease(client);
+            var created = new ClientLease(connection.Client, connection.Owned);
             bool disposedMeanwhile;
             lock (_gate)
             {
@@ -211,7 +227,7 @@ public sealed class McpToolSource : IToolSource
 
             if (disposedMeanwhile)
             {
-                await DisposeClientAsync(client).ConfigureAwait(false);
+                await DisposeConnectionAsync(created).ConfigureAwait(false);
                 throw new ObjectDisposedException(nameof(McpToolSource));
             }
 
@@ -227,7 +243,7 @@ public sealed class McpToolSource : IToolSource
     private async ValueTask<ClientLease?> TryLeaseCurrentAsync()
     {
         ClientLease ended;
-        McpClient? toDispose;
+        ClientLease? toDispose;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -250,7 +266,7 @@ public sealed class McpToolSource : IToolSource
         _logger.LogWarning(completion.IsCompletedSuccessfully ? completion.Result.Exception : null,
             "MCP server {Server} ended its session; reconnecting", _config.Name);
         if (toDispose is not null)
-            await DisposeClientAsync(toDispose).ConfigureAwait(false);
+            await DisposeConnectionAsync(toDispose).ConfigureAwait(false);
         return null;
     }
 
@@ -269,11 +285,11 @@ public sealed class McpToolSource : IToolSource
     }
 
     /// <summary>
-    /// Marks <paramref name="lease"/> retired and no longer current. Returns its client when no operation holds the
-    /// lease, so the caller disposes it (outside the gate); otherwise the last <see cref="ReleaseAsync"/> does.
+    /// Marks <paramref name="lease"/> retired and no longer current. Returns it when no operation holds it, so the
+    /// caller disposes its connection (outside the gate); otherwise the last <see cref="ReleaseAsync"/> does.
     /// </summary>
     /// <remarks>The caller holds <c>_gate</c>.</remarks>
-    private McpClient? RetireLocked(ClientLease lease)
+    private ClientLease? RetireLocked(ClientLease lease)
     {
         lease.Retired = true;
         if (ReferenceEquals(_current, lease))
@@ -283,62 +299,155 @@ public sealed class McpToolSource : IToolSource
             return null;
 
         lease.Disposed = true;
-        return lease.Client;
+        return lease;
     }
 
     private async ValueTask ReleaseAsync(ClientLease lease)
     {
-        McpClient? toDispose = null;
+        var dispose = false;
         lock (_gate)
         {
             lease.Active--;
             if (lease.Retired && lease.Active == 0 && !lease.Disposed)
             {
                 lease.Disposed = true;
-                toDispose = lease.Client;
+                dispose = true;
             }
         }
 
-        if (toDispose is not null)
-            await DisposeClientAsync(toDispose).ConfigureAwait(false);
+        if (dispose)
+            await DisposeConnectionAsync(lease).ConfigureAwait(false);
     }
 
-    private async ValueTask DisposeClientAsync(McpClient client)
+    // The client first, then what its transport owns (the client does not dispose an HttpClientTransport).
+    private async ValueTask DisposeConnectionAsync(ClientLease lease)
     {
         try
         {
-            await client.DisposeAsync().ConfigureAwait(false);
+            await lease.Client.DisposeAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Error disposing MCP client for {Server}", _config.Name);
         }
+
+        await DisposeOwnedAsync(lease.Owned).ConfigureAwait(false);
     }
 
-    private IClientTransport CreateTransport() => _config.Transport switch
+    private async ValueTask DisposeOwnedAsync(IAsyncDisposable? owned)
     {
-        McpTransportKind.Stdio => new StdioClientTransport(new StdioClientTransportOptions
+        if (owned is null)
+            return;
+
+        try
         {
-            Name = _config.Name,
-            Command = _config.Command!,
-            Arguments = [.. _config.Arguments],
-            WorkingDirectory = _config.WorkingDirectory,
-            EnvironmentVariables = _config.Environment.ToDictionary(kv => kv.Key, kv => (string?)kv.Value)
-        }, _loggerFactory),
-        McpTransportKind.Http => new HttpClientTransport(new HttpClientTransportOptions
+            await owned.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
         {
-            Name = _config.Name,
-            Endpoint = new Uri(_config.Url!),
-            TransportMode = HttpTransportMode.AutoDetect,
-            AdditionalHeaders = new Dictionary<string, string>(_config.Headers)
-        }, _loggerFactory),
-        _ => throw new InvalidOperationException($"Unsupported MCP transport '{_config.Transport}'.")
-    };
+            _logger.LogDebug(ex, "Error disposing MCP transport for {Server}", _config.Name);
+        }
+    }
+
+    // A replacement client starts with an empty tool cache, and the SDK sends Mcp-Param-* headers only for tools in it.
+    private void RestoreKnownTools(McpClient client)
+    {
+        if (Volatile.Read(ref _knownTools) is not { Count: > 0 } known)
+            return;
+
+        try
+        {
+            client.AddKnownTools(known);
+        }
+        catch (Exception)
+        {
+            // The SDK rejects the whole batch when one definition has invalid annotations; keep the valid ones.
+            foreach (var tool in known)
+            {
+                try
+                {
+                    client.AddKnownTools([tool]);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "MCP server {Server}: tool {Tool} was not restored on the new session", _config.Name, tool.Name);
+                }
+            }
+        }
+    }
+
+    private async Task<McpConnection> ConnectAsync(CancellationToken ct)
+    {
+        var (transport, owned) = CreateTransport();
+        try
+        {
+            var client = await McpClient.CreateAsync(transport, loggerFactory: _loggerFactory, cancellationToken: ct).ConfigureAwait(false);
+            return new McpConnection(client, owned);
+        }
+        catch
+        {
+            // A failed initialization still leaves the transport (and its HttpClient) to release.
+            await DisposeOwnedAsync(owned).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private (IClientTransport Transport, IAsyncDisposable? Owned) CreateTransport()
+    {
+        switch (_config.Transport)
+        {
+            case McpTransportKind.Stdio:
+                var stdio = new StdioClientTransport(new StdioClientTransportOptions
+                {
+                    Name = _config.Name,
+                    Command = _config.Command!,
+                    Arguments = [.. _config.Arguments],
+                    WorkingDirectory = _config.WorkingDirectory,
+                    EnvironmentVariables = _config.Environment.ToDictionary(kv => kv.Key, kv => (string?)kv.Value)
+                }, _loggerFactory);
+                return (stdio, null); // owns nothing outside its session, which (with the process) belongs to the client
+
+            case McpTransportKind.Http:
+                var http = CreateHttpClient(_httpHandler?.Invoke());
+                try
+                {
+                    var transport = new HttpClientTransport(new HttpClientTransportOptions
+                    {
+                        Name = _config.Name,
+                        Endpoint = new Uri(_config.Url!),
+                        TransportMode = HttpTransportMode.AutoDetect,
+                        AdditionalHeaders = new Dictionary<string, string>(_config.Headers)
+                    }, http, _loggerFactory, ownsHttpClient: true);
+                    return (transport, transport);
+                }
+                catch
+                {
+                    http.Dispose();
+                    throw;
+                }
+
+            default:
+                throw new InvalidOperationException($"Unsupported MCP transport '{_config.Transport}'.");
+        }
+    }
+
+    /// <summary>
+    /// An HttpClient with no timeout of its own, so the registry's deadline governs: the default 100 seconds would cut
+    /// off calls that <see cref="ToolAgentConfig.ToolCallTimeoutSeconds"/> (up to 600) allows.
+    /// </summary>
+    internal static HttpClient CreateHttpClient(HttpMessageHandler? handler) =>
+        new(handler ?? new SocketsHttpHandler(), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
+
+    /// <summary>
+    /// A connected client and what must be disposed after it: its transport, when the client does not own it.
+    /// </summary>
+    internal sealed record McpConnection(McpClient Client, IAsyncDisposable? Owned);
 
     /// <summary>A connected client plus the operations currently using it. Fields are guarded by the source's gate.</summary>
-    private sealed class ClientLease(McpClient client)
+    private sealed class ClientLease(McpClient client, IAsyncDisposable? owned)
     {
         public McpClient Client { get; } = client;
+        public IAsyncDisposable? Owned { get; } = owned;
         public int Active;
         public bool Retired;
         public bool Disposed;
