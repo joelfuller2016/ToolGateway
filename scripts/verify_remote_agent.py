@@ -68,16 +68,16 @@ def extract_stream(body):
         raise ValueError("Stream finished before its last chunk")
     content = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
     trace = next((chunk["tool_trace"] for chunk in reversed(chunks) if "tool_trace" in chunk), {})
-    return {"model": model, "choices": [{"message": {"content": content}, "finish_reason": choices[-1].get("finish_reason")}],
-            "tool_trace": trace}
+    return {"model": model, "tool_trace": trace,
+            "choices": [{"index": 0, "message": {"content": content}, "finish_reason": choices[-1].get("finish_reason")}]}
 
 
-def single_choice(chunk):
-    """Return the one choice, index 0, that each chunk of an agent stream carries."""
-    choices = chunk.get("choices")
+def single_choice(response):
+    """Return the one choice, index 0, of an agent completion or stream chunk; the agent never returns more."""
+    choices = response.get("choices")
     if (not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict)
             or type(choices[0].get("index")) is not int or choices[0]["index"] != 0):
-        raise ValueError("Each stream chunk must carry exactly one choice, index 0")
+        raise ValueError("A completion or stream chunk must carry exactly one choice, index 0")
     return choices[0]
 
 
@@ -144,7 +144,7 @@ def verify(base, token, model, timeout, generate=False, expected_tool="gateway__
                     # extract_stream() rejects error chunks; a JSON completion gets the same rule.
                     if not isinstance(result, dict) or "error" in result:
                         raise ValueError("Completion reports an error")
-                    choice = result["choices"][0]
+                    choice = single_choice(result)
                     content = choice["message"].get("content")
                     inference_calls, executed = trace_summary(result.get("tool_trace"))
                     passed = (media_type == ("text/event-stream" if stream else "application/json")

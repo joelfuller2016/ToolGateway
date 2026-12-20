@@ -54,7 +54,8 @@ def fake_agent(state):
                     body = "".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n"
                 else:
                     content_type = state.get("json_type", "application/json")
-                    result = {"model": model, "choices": [{"message": {"content": "Ready"}, "finish_reason": finish}], "tool_trace": trace}
+                    choice = {"index": 0, "message": {"role": "assistant", "content": "Ready"}, "finish_reason": finish}
+                    result = {"model": model, "choices": state.get("json_choices", lambda choice: [choice])(choice), "tool_trace": trace}
                     if state.get("json_error"):
                         result["error"] = {"message": "Upstream inference failed.", "type": "upstream_error"}
                     body = json.dumps(result)
@@ -484,6 +485,18 @@ class CandidateTests(unittest.TestCase):
             report = verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)
         self.assertEqual([False], [check["passed"] for check in report["checks"] if check["check"] == "authenticated_model"])
         self.assertEqual({}, agent_checks(report))
+
+    def test_http_verifier_requires_exactly_one_json_choice_at_index_0(self):
+        truncated = {"index": 1, "message": {"content": "Re"}, "finish_reason": "length"}
+        state = {"tool": True, "requests": []}
+        with fake_agent(state) as base:
+            for label, choices in {"second, truncated choice": lambda choice: [choice, truncated],
+                                   "lone choice at index 2": lambda choice: [{**choice, "index": 2}],
+                                   "no choice": lambda choice: []}.items():
+                state["json_choices"] = choices
+                with self.subTest(label):
+                    self.assertEqual({"agent_json": False, "agent_sse": True},
+                                     agent_checks(verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)))
 
     def test_http_verifier_rejects_a_model_list_that_reports_an_error(self):
         state = {"tool": True, "requests": [], "models_error": True}
