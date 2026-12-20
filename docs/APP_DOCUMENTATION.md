@@ -559,12 +559,12 @@ from `scope` (space-delimited) or `scp` claims.
 | Surface | Requirement |
 |---------|-------------|
 | `/health/live` | Anonymous |
-| `/mcp` (mapped only when `Mcp:ApiKey` is set) | The `Mcp:ApiKey` bearer, checked first, **and** the rule below |
+| `/mcp` (mapped only when `Mcp:ApiKey` is set) | The `Mcp:ApiKey` bearer, checked first; exempt from the rule below |
 | Everything else (`/api/*`, plugin routes, `/proxy/*`, `/health`, `/openapi`, dashboard) | `gateway.admin`, **or** a direct local caller |
 
-The `Mcp:ApiKey` bearer is not a gateway credential. An MCP client that is a direct local caller
-needs nothing more while `Auth:TrustLoopbackForInternal` is on; otherwise, or when `Auth:Jwt` is
-configured, it also sends a `gateway.admin` key in `X-API-Key`.
+The `Mcp:ApiKey` bearer is not a gateway credential and opens no other route. `/mcp` needs none:
+its own key is checked before gateway authentication runs, and gateway authorization exempts the
+endpoint, so an MCP client sends only that bearer. In account mode `Mcp:ApiKey` is the worker key.
 
 A *direct local caller* must satisfy all of: loopback remote address, a loopback `Host` header
 (`localhost`, `127.0.0.1`, `[::1]`), no forwarding headers (`X-Forwarded-For`, `Forwarded`,
