@@ -45,15 +45,19 @@ def sse_events(body):
 
 
 def extract_stream(body):
+    """Assemble the streamed chunks into the shape of a non-streaming completion."""
     events = sse_events(body)
     if events.count("[DONE]") != 1 or events[-1] != "[DONE]":
         raise ValueError("Stream must end with exactly one DONE event")
     chunks = [json.loads(event) for event in events[:-1]]
     if not chunks or any(not isinstance(chunk, dict) or "error" in chunk for chunk in chunks):
         raise ValueError("Stream ended without a successful completion")
+    model = chunks[0].get("model")
+    if any(chunk.get("model") != model for chunk in chunks):
+        raise ValueError("Stream chunks name different models")
     content = "".join(choice.get("delta", {}).get("content") or "" for chunk in chunks for choice in chunk.get("choices", []))
     trace = next((chunk["tool_trace"] for chunk in reversed(chunks) if "tool_trace" in chunk), {})
-    return content, trace
+    return {"model": model, "choices": [{"message": {"content": content}}], "tool_trace": trace}
 
 
 def verify(base, token, model, timeout, generate=False, expected_tool="gateway__gateway_status"):
@@ -93,12 +97,11 @@ def verify(base, token, model, timeout, generate=False, expected_tool="gateway__
             content, trace = "", {}
             try:
                 if status == 200:
-                    if stream:
-                        content, trace = extract_stream(body)
-                    else:
-                        result = json.loads(body)
-                        content = result["choices"][0]["message"].get("content") or ""
-                        trace = result.get("tool_trace", {})
+                    result = extract_stream(body) if stream else json.loads(body)
+                    if result.get("model") != model:
+                        raise ValueError("Completion names another model")
+                    content = result["choices"][0]["message"].get("content") or ""
+                    trace = result.get("tool_trace", {})
                 if not isinstance(content, str) or not isinstance(trace, dict) or not isinstance(trace.get("calls", []), list):
                     raise ValueError("Invalid completion or trace structure")
                 calls = trace.get("calls", [])

@@ -51,7 +51,8 @@ python scripts/verify_remote_agent.py --base-url http://127.0.0.1:5235/v1 --toke
 Check active Ollama requests and context before scheduling generation. Add `--generate`
 to execute two real tool loops, one JSON and one SSE; add `--model dell-qwen` to select
 Qwen. The verifier requires a successful tool trace, at least two inference calls and
-a nonempty final answer. It rejects missing/wrong tokens, malformed/truncated SSE,
+a nonempty final answer from the requested model: both the JSON and SSE responses must
+name that model. It rejects missing/wrong tokens, malformed/truncated SSE,
 and results that only describe a tool without executing it. SSE must arrive as
 complete `data:` events separated by blank lines and end with exactly one `[DONE]`;
 keep-alive comments are allowed. Redirects are disabled.

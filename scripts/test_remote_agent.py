@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -10,6 +11,51 @@ import unittest
 from unittest import mock
 from stage_dell_agent import candidate_config, publish_release, runtime_environment
 from verify_remote_agent import extract_stream, validate_base, verify
+
+
+@contextlib.contextmanager
+def fake_agent(state):
+    """Serve the agent's /v1 routes on loopback; state shapes the completions it returns."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def handle_request(self, post=False):
+            if self.headers.get("Authorization") != "Bearer tgk_fixture":
+                self.send_response(401); self.end_headers(); return
+            status, content_type = 200, "application/json"
+            if post:
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                state["requests"].append(request)
+                model = state.get("model", request["model"])
+                trace = {"inference_calls": 2, "calls": [{"name": "gateway__gateway_status", "is_error": False}] if state["tool"] else []}
+                if request["stream"]:
+                    content_type = "text/event-stream"
+                    body = 'data: ' + json.dumps({"model": model, "choices": [{"delta": {"content": "Ready"}}], "tool_trace": trace}) + '\n\ndata: [DONE]\n\n'
+                else:
+                    body = json.dumps({"model": model, "choices": [{"message": {"content": "Ready"}}], "tool_trace": trace})
+            else:
+                body = json.dumps({"data": [{"id": "dell-gpt-oss"}, {"id": "dell-qwen"}]})
+            self.send_response(status); self.send_header("Content-Type", content_type); self.end_headers()
+            self.wfile.write(body.encode())
+
+        def do_GET(self):
+            self.handle_request()
+
+        def do_POST(self):
+            self.handle_request(True)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1"
+    finally:
+        server.shutdown(); server.server_close(); thread.join(timeout=5)
+
+
+def agent_checks(report):
+    return {check["check"]: check["passed"] for check in report["checks"] if check["check"].startswith("agent_")}
 
 
 class CandidateTests(unittest.TestCase):
@@ -74,51 +120,27 @@ class CandidateTests(unittest.TestCase):
             with self.subTest(body=body), self.assertRaises(ValueError):
                 extract_stream(body)
         body = ": keep-alive\n\n" + chunk.replace("\n", "\r\n") + ": keep-alive\n\ndata: [DONE]\n\n: keep-alive\n\n"
-        self.assertEqual("Ready", extract_stream(body)[0])
+        self.assertEqual("Ready", extract_stream(body)["choices"][0]["message"]["content"])
 
     def test_http_verifier_requires_executed_tool_and_final_answer(self):
         state = {"tool": True, "requests": []}
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_):
-                pass
-
-            def handle_request(self, post=False):
-                if self.headers.get("Authorization") != "Bearer tgk_fixture":
-                    self.send_response(401); self.end_headers(); return
-                status, content_type = 200, "application/json"
-                if post:
-                    request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                    state["requests"].append(request)
-                    trace = {"inference_calls": 2, "calls": [{"name": "gateway__gateway_status", "is_error": False}] if state["tool"] else []}
-                    if request["stream"]:
-                        content_type = "text/event-stream"
-                        body = 'data: ' + json.dumps({"choices": [{"delta": {"content": "Ready"}}], "tool_trace": trace}) + '\n\ndata: [DONE]\n\n'
-                    else:
-                        body = json.dumps({"choices": [{"message": {"content": "Ready"}}], "tool_trace": trace})
-                else:
-                    body = json.dumps({"data": [{"id": "dell-gpt-oss"}]})
-                self.send_response(status); self.send_header("Content-Type", content_type); self.end_headers()
-                self.wfile.write(body.encode())
-
-            def do_GET(self):
-                self.handle_request()
-
-            def do_POST(self):
-                self.handle_request(True)
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
-        try:
-            base = f"http://127.0.0.1:{server.server_port}/v1"
+        with fake_agent(state) as base:
             report = verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)
             self.assertTrue(report["passed"])
             self.assertTrue(all("tools" not in request for request in state["requests"]))
             self.assertNotIn("tgk_fixture", json.dumps(report))
             state["tool"] = False
             self.assertFalse(verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)["passed"])
-        finally:
-            server.shutdown(); server.server_close(); thread.join(timeout=5)
+
+    def test_http_verifier_requires_the_requested_model(self):
+        with fake_agent({"tool": True, "requests": []}) as base:
+            self.assertTrue(verify(base, "tgk_fixture", "dell-qwen", 10, True)["passed"])
+        with fake_agent({"tool": True, "requests": [], "model": "dell-gpt-oss"}) as base:
+            report = verify(base, "tgk_fixture", "dell-qwen", 10, True)
+        self.assertEqual({"agent_json": False, "agent_sse": False}, agent_checks(report))
+        mixed = 'data: {"model":"dell-qwen","choices":[]}\n\ndata: {"model":"dell-gpt-oss","choices":[]}\n\ndata: [DONE]\n\n'
+        with self.assertRaises(ValueError):
+            extract_stream(mixed)
 
 
 if __name__ == "__main__":
