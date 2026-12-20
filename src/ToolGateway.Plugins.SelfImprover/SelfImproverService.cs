@@ -184,7 +184,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new RefineResponse(best.Output, best.Score, history.Count, best.Critique, history);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not ModelCallBudgetExceededException)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("refine", null, null, request.Input, sw, model, ex, ct);
             throw;
@@ -242,7 +242,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new ReflectResponse(reflectionId, reflection, suggestedFix, rootCause);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not ModelCallBudgetExceededException)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("reflect", request.AppName, request.TaskType, request.Error, sw, model, ex, ct);
             throw;
@@ -289,7 +289,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new EvaluateResponse(score, explanation, strengths, weaknesses);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not ModelCallBudgetExceededException)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("evaluate", null, null, request.Output, sw, model, ex, ct);
             throw;
@@ -383,7 +383,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new LearnResponse(true, summary, skillId, reflectionId);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not ModelCallBudgetExceededException)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("learn", request.AppName, request.TaskType, request.Input, sw, model, ex, ct);
             throw;
@@ -455,7 +455,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new RecallResponse(reflections, skills, activePrompt, sb.ToString());
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not ModelCallBudgetExceededException)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("recall", request.AppName, request.TaskType, request.Context, sw, null, ex, ct);
             throw;
@@ -547,7 +547,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new ResearchResponse(request.Query, summary, results, false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not ModelCallBudgetExceededException)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("research", null, null, request.Query, sw, model, ex, ct);
             throw;
@@ -586,7 +586,7 @@ public sealed partial class SelfImproverService : IDisposable
             };
 
             _activeBudget.Value?.ConsumeCall();
-            using var response = await _httpClient.PostAsJsonAsync("/v1/chat/completions", payload, JsonOpts, ct);
+            using var response = await SendCompletionAsync(payload, HttpCompletionOption.ResponseContentRead, ct);
             response.EnsureSuccessStatusCode();
 
             var json = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
@@ -614,7 +614,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new ChatResponse(content, modelUsed, tokensUsed);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not ModelCallBudgetExceededException)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("chat", null, null,
                 request.Messages.LastOrDefault()?.Content, sw, model, ex, ct);
@@ -642,12 +642,7 @@ public sealed partial class SelfImproverService : IDisposable
             stream = true
         };
 
-        var httpRequest = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions")
-        {
-            Content = JsonContent.Create(payload, options: JsonOpts)
-        };
-
-        var response = await _httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, ct);
+        var response = await SendCompletionAsync(payload, HttpCompletionOption.ResponseHeadersRead, ct);
         response.EnsureSuccessStatusCode();
         return response;
     }
@@ -798,7 +793,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new EvolvePromptResponse(versionId, best.PromptText, best.Score, generation, candidates);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not ModelCallBudgetExceededException)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("evolve-prompt", request.AppName, request.TaskType,
                 request.CurrentPrompt, sw, model, ex, ct);
@@ -907,7 +902,7 @@ public sealed partial class SelfImproverService : IDisposable
                                 $"Suggested action: {issue.Action}"), ct);
                         reflectionsCreated.Add($"reflection-{reflectResult.ReflectionId}: {Truncate(issue.Pattern, 60)}");
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException and not ModelCallBudgetExceededException)
+                    catch (Exception ex) when (!StopsWorkflow(ex, ct))
                     {
                         _logger.LogWarning(ex, "Auto-improve: reflection failed for issue: {Pattern}", issue.Pattern);
                     }
@@ -927,7 +922,7 @@ public sealed partial class SelfImproverService : IDisposable
                             SuggestedActions: new List<string> { issue.Action }), ct);
                         plansCreated.Add($"plan-{planId}: {Truncate(issue.Pattern, 60)}");
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException and not ModelCallBudgetExceededException)
+                    catch (Exception ex) when (!StopsWorkflow(ex, ct))
                     {
                         _logger.LogWarning(ex, "Auto-improve: plan creation failed for: {Pattern}", issue.Pattern);
                     }
@@ -948,7 +943,7 @@ public sealed partial class SelfImproverService : IDisposable
                         $"Root cause: {topIssue.RootCause}. Action: {topIssue.Action}"), ct);
                     actionsExecuted.Add($"learned: {learnResult.Summary}");
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException and not ModelCallBudgetExceededException)
+                catch (Exception ex) when (!StopsWorkflow(ex, ct))
                 {
                     _logger.LogWarning(ex, "Auto-improve: learn failed");
                 }
@@ -962,7 +957,7 @@ public sealed partial class SelfImproverService : IDisposable
                         0.8, "auto-improve", ct);
                     actionsExecuted.Add($"memorized: {Truncate(topIssue.Pattern, 60)}");
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException and not ModelCallBudgetExceededException)
+                catch (Exception ex) when (!StopsWorkflow(ex, ct))
                 {
                     _logger.LogWarning(ex, "Auto-improve: memory save failed");
                 }
@@ -1007,7 +1002,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new AutoImproveResponse(cycles.Count, cycles, summary);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not ModelCallBudgetExceededException)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("auto-improve", "self-improver", null,
                 request.FocusArea, sw, model, ex, ct);
@@ -1154,7 +1149,7 @@ public sealed partial class SelfImproverService : IDisposable
             : new { model, messages, temperature = _config.Temperature, max_tokens = _config.MaxTokens };
 
         _activeBudget.Value?.ConsumeCall();
-        using var response = await _httpClient.PostAsJsonAsync("/v1/chat/completions", payload, JsonOpts, ct);
+        using var response = await SendCompletionAsync(payload, HttpCompletionOption.ResponseContentRead, ct);
         response.EnsureSuccessStatusCode();
 
         var json = await response.Content.ReadFromJsonAsync<JsonElement>(ct);

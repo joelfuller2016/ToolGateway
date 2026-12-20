@@ -33,9 +33,11 @@ Default refinement counts are capped to fit. Prompt evolution likewise asks only
 variants (at most 3) the budget can score: one call writes them, then every candidate, the
 current prompt included, takes two calls per test case. The default 8 calls allow two
 variants for one test case; a run that cannot score one variant is rejected before
-inference. Budget exhaustion returns 422; deadline
-expiration returns 504. The raw `/chat` SSE passthrough is one inference request and is
-not a multi-step reasoning workflow.
+inference. Budget exhaustion returns 422; deadline expiration returns 504. A completion
+that outlasts `TimeoutSeconds` while the deadline still has time is an upstream failure,
+like an unreachable ZeroRouter: the endpoint returns 503, and optional steps such as
+auto-improve's reflections continue past it. The raw `/chat` SSE passthrough is one
+inference request and is not a multi-step reasoning workflow.
 
 Configure ToolAgent `InferenceBaseUrl` and SelfImprover `ZeroRouterUrl` to the **same direct
 ZeroRouter listener**, with the former including `/v1`. Supply their outbound client keys
