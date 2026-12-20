@@ -151,7 +151,10 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
               "Headers": { "Authorization": "Bearer <token>" } }
             ```
 
-            Tools are exposed as `<server>__<tool>`.
+            Tools are exposed as `<server>__<tool>`. A tool name that has characters other than letters, digits,
+            `_` and `-`, or that would pass 64 characters, is sanitized and given a short hash of its original
+            name (for example `weather__get_weather_1a2b3c4d` for `get.weather`), so a gateway name always
+            calls the same tool.
             """,
             InstructionCategory.Configuration, 1),
         new("Configure the chat agent",

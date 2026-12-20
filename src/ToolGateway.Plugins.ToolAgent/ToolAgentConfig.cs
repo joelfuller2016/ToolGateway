@@ -1,4 +1,6 @@
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using ToolGateway.Contracts;
 using ToolGateway.Plugins.ToolAgent.Agent;
 
@@ -37,8 +39,38 @@ public sealed class ToolAgentConfig : IPluginConfig
     /// <summary>How long a successful tool listing is cached.</summary>
     public int ToolListCacheSeconds { get; set; } = 300;
 
+    /// <summary>
+    /// How long the MCP health check waits for the tool catalog before it reports, by name, the servers that have not
+    /// answered. Keep it below the timeout of whatever polls the health endpoints; the listing itself carries on.
+    /// </summary>
+    public int HealthCheckTimeoutSeconds { get; set; } = 3;
+
     /// <summary>OpenAI-compatible chat-completions agent that runs tool loops server-side.</summary>
     public AgentOptions Agent { get; set; } = new();
+
+    /// <summary>
+    /// Problems found in the raw configuration this instance was bound from (see
+    /// <see cref="ToolAgentConfigValidator.ValidateBinding"/>); <see cref="ToolAgentConfigValidator.Validate"/> reports
+    /// them. Internal, so the configuration binder never reads or writes it.
+    /// </summary>
+    internal IReadOnlyList<string> BindingErrors { get; set; } = [];
+}
+
+/// <summary>Registers <see cref="ToolAgentConfig"/> with dependency injection.</summary>
+public static class ToolAgentConfigRegistration
+{
+    /// <summary>
+    /// Binds <see cref="ToolAgentConfig"/> from <paramref name="section"/> (<c>Plugins:ToolAgent</c>) and keeps the
+    /// problems the configuration binder hides, so the plugin reports them as configuration errors.
+    /// </summary>
+    public static IServiceCollection AddToolAgentConfig(this IServiceCollection services, IConfiguration section)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(section);
+        services.Configure<ToolAgentConfig>(section);
+        services.PostConfigure<ToolAgentConfig>(config => config.BindingErrors = ToolAgentConfigValidator.ValidateBinding(section, config));
+        return services;
+    }
 }
 
 /// <summary>Transport used to reach an MCP server.</summary>
@@ -94,11 +126,14 @@ public static partial class ToolAgentConfigValidator
     [GeneratedRegex("^[A-Za-z0-9-]{1,32}$")]
     private static partial Regex ServerNamePattern();
 
-    /// <summary>Returns human-readable errors; an empty list means the configuration is valid.</summary>
+    /// <summary>
+    /// Returns human-readable errors, including those <see cref="ValidateBinding"/> found when the configuration was
+    /// registered with <see cref="ToolAgentConfigRegistration.AddToolAgentConfig"/>; an empty list means it is valid.
+    /// </summary>
     public static IReadOnlyList<string> Validate(ToolAgentConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
-        var errors = new List<string>();
+        var errors = new List<string>(config.BindingErrors);
 
         if (config.ToolCallTimeoutSeconds is < 1 or > 600)
             errors.Add($"ToolCallTimeoutSeconds {config.ToolCallTimeoutSeconds} must be between 1 and 600");
@@ -106,6 +141,8 @@ public static partial class ToolAgentConfigValidator
             errors.Add($"MaxResultChars {config.MaxResultChars} must be between 500 and 200000");
         if (config.ToolListCacheSeconds is < 0 or > 86_400)
             errors.Add($"ToolListCacheSeconds {config.ToolListCacheSeconds} must be between 0 and 86400");
+        if (config.HealthCheckTimeoutSeconds is < 1 or > 30)
+            errors.Add($"HealthCheckTimeoutSeconds {config.HealthCheckTimeoutSeconds} must be between 1 and 30");
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < config.McpServers.Count; i++)
@@ -157,4 +194,73 @@ public static partial class ToolAgentConfigValidator
             errors.AddRange(AgentOptionsValidator.Validate(config.Agent));
         return errors;
     }
+
+    /// <summary>
+    /// Returns problems in the raw configuration <paramref name="section"/> that binding it to
+    /// <paramref name="bound"/> hides. The binder drops a server entry whose values fail to convert (an unknown
+    /// <c>Transport</c> removes the whole server) and binds a single value given for a list as an empty list (a scalar
+    /// <c>IncludeTools</c> would expose every tool instead of the subset), both without an error.
+    /// </summary>
+    public static IReadOnlyList<string> ValidateBinding(IConfiguration section, ToolAgentConfig bound)
+    {
+        ArgumentNullException.ThrowIfNull(section);
+        ArgumentNullException.ThrowIfNull(bound);
+        var errors = new List<string>();
+
+        var servers = section.GetSection(nameof(ToolAgentConfig.McpServers));
+        if (IsSingleValue(servers))
+        {
+            errors.Add("McpServers must be a list of server entries, not a single value");
+            return errors;
+        }
+
+        var expected = 0;
+        var entries = servers.GetChildren().ToList();
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            var name = entry[nameof(McpServerConfig.Name)];
+            var label = string.IsNullOrWhiteSpace(name) ? $"McpServers[{i}]" : $"McpServers['{name}']";
+            if (IsSingleValue(entry))
+            {
+                errors.Add($"{label}: must be an object with Name, Transport, and the transport's settings, not a single value");
+                continue;
+            }
+
+            // Disabled servers are ignored entirely, as in Validate.
+            var enabled = entry[nameof(McpServerConfig.Enabled)];
+            if (enabled is not null && bool.TryParse(enabled, out var isEnabled) && !isEnabled)
+                continue;
+
+            expected++;
+            if (enabled is not null && !bool.TryParse(enabled, out _))
+                errors.Add($"{label}: Enabled '{enabled}' must be true or false");
+
+            var transport = entry[nameof(McpServerConfig.Transport)];
+            if (transport is not null && !Enum.GetNames<McpTransportKind>().Contains(transport, StringComparer.OrdinalIgnoreCase))
+                errors.Add($"{label}: Transport '{transport}' must be one of {string.Join(", ", Enum.GetNames<McpTransportKind>())}");
+
+            foreach (var list in new[] { nameof(McpServerConfig.Arguments), nameof(McpServerConfig.IncludeTools), nameof(McpServerConfig.ExcludeTools) })
+            {
+                if (IsSingleValue(entry.GetSection(list)))
+                    errors.Add($"{label}: {list} must be a list, not a single value");
+            }
+
+            foreach (var map in new[] { nameof(McpServerConfig.Environment), nameof(McpServerConfig.Headers) })
+            {
+                if (IsSingleValue(entry.GetSection(map)))
+                    errors.Add($"{label}: {map} must be an object of names and values, not a single value");
+            }
+        }
+
+        // Anything else the binder dropped: every enabled entry must have been bound.
+        var boundCount = bound.McpServers.Count(s => s is not { Enabled: false });
+        if (errors.Count == 0 && boundCount != expected)
+            errors.Add($"McpServers: {expected} enabled server entries are configured but {boundCount} could be read; check each entry's values");
+
+        return errors;
+    }
+
+    // A single value where a list or object belongs. An empty JSON array arrives as "" and binds as an empty list.
+    private static bool IsSingleValue(IConfigurationSection section) => !string.IsNullOrEmpty(section.Value);
 }

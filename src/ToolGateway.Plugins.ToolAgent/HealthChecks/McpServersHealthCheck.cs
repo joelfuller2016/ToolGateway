@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
 using ToolGateway.Plugins.ToolAgent.Tools;
@@ -9,18 +10,24 @@ namespace ToolGateway.Plugins.ToolAgent.HealthChecks;
 /// <remarks>
 /// Healthy when every server lists its tools (or none are configured), Degraded when some fail,
 /// Unhealthy when all fail. The check never contacts MCP servers unless the plugin is ready, so a
-/// disabled or misconfigured plugin does not launch server processes from health probes.
+/// disabled or misconfigured plugin does not launch server processes from health probes. It waits for
+/// the catalog at most <see cref="ToolAgentConfig.HealthCheckTimeoutSeconds"/>, not the much longer
+/// tool-call timeout, and then reports the servers that have not answered; the listing carries on and
+/// later probes read its result from the catalog.
 /// </remarks>
 public sealed class McpServersHealthCheck : IPluginHealthCheck<ToolAgentPlugin>
 {
     private readonly ToolRegistry _registry;
     private readonly ToolAgentPlugin _plugin;
+    private readonly ToolAgentConfig _config;
 
     /// <summary>Creates the health check.</summary>
-    public McpServersHealthCheck(ToolRegistry registry, ToolAgentPlugin plugin)
+    public McpServersHealthCheck(ToolRegistry registry, ToolAgentPlugin plugin, IOptions<ToolAgentConfig> config)
     {
+        ArgumentNullException.ThrowIfNull(config);
         _registry = registry;
         _plugin = plugin;
+        _config = config.Value;
     }
 
     /// <inheritdoc />
@@ -42,10 +49,17 @@ public sealed class McpServersHealthCheck : IPluginHealthCheck<ToolAgentPlugin>
                 : HealthCheckResult.Healthy($"Tool Agent plugin is {_plugin.Status}; MCP servers were not contacted.");
         }
 
+        var timeout = TimeSpan.FromSeconds(_config.HealthCheckTimeoutSeconds);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(timeout);
         try
         {
-            var catalog = await _registry.GetCatalogAsync(false, cancellationToken).ConfigureAwait(false);
+            var catalog = await _registry.GetCatalogAsync(false, deadline.Token).ConfigureAwait(false);
             return Evaluate(catalog);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return NotAnswered(_registry.SourcesStillListing(), _registry.SourceCount, timeout);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -68,5 +82,21 @@ public sealed class McpServersHealthCheck : IPluginHealthCheck<ToolAgentPlugin>
         return failed.Count == catalog.Sources.Count
             ? HealthCheckResult.Unhealthy($"No MCP server is available; unavailable: {string.Join(", ", failed)}")
             : HealthCheckResult.Degraded($"{summary}; unavailable: {string.Join(", ", failed)}");
+    }
+
+    /// <summary>
+    /// The result when the catalog was not ready within <paramref name="timeout"/>: Unhealthy when no server answered,
+    /// Degraded when some did, naming the servers still listing.
+    /// </summary>
+    internal static HealthCheckResult NotAnswered(IReadOnlyList<string> stillListing, int serverCount, TimeSpan timeout)
+    {
+        var within = $"within {timeout.TotalSeconds:0.#}s";
+        if (stillListing.Count == 0)
+            return HealthCheckResult.Degraded($"The tool catalog was not ready {within}.");
+
+        var names = string.Join(", ", stillListing);
+        return stillListing.Count >= serverCount
+            ? HealthCheckResult.Unhealthy($"No MCP server answered {within}; not answering: {names}")
+            : HealthCheckResult.Degraded($"{serverCount - stillListing.Count}/{serverCount} MCP server(s) answered {within}; not answering: {names}");
     }
 }

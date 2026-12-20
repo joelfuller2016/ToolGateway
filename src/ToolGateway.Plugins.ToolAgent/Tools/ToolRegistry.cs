@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -9,6 +10,13 @@ namespace ToolGateway.Plugins.ToolAgent.Tools;
 /// Aggregates tools from all configured sources behind gateway-unique names, caches the catalog,
 /// and invokes tools with argument checks, timeouts, and output truncation.
 /// </summary>
+/// <remarks>
+/// Catalog refreshes are shared: callers that need one while it runs join it, and each waits with its own token. A
+/// caller that stops waiting (its deadline passed or its request ended) does not cancel the refresh, which still
+/// finishes within the per-source listing timeout and publishes the catalog, failed sources included. Otherwise a
+/// server that never answers would let every impatient caller abort the refresh, and the failure would never be
+/// recorded.
+/// </remarks>
 public sealed class ToolRegistry : IAsyncDisposable
 {
     /// <summary>Stable message returned to callers when a tool call throws; details are logged only.</summary>
@@ -31,12 +39,11 @@ public sealed class ToolRegistry : IAsyncDisposable
     private readonly ILogger<ToolRegistry> _logger;
     private readonly TimeProvider _timeProvider;
 
-    // Serializes catalog refreshes. Intentionally never disposed: a refresh may still hold or await it while the
-    // registry is being disposed, and SemaphoreSlim only needs disposal when its AvailableWaitHandle has been used.
-    private readonly SemaphoreSlim _refreshLock = new(1, 1);
+    private readonly object _refreshGate = new();
+    private Task<CatalogSnapshot>? _refresh; // guarded by _refreshGate: the refresh in flight, if any
 
     private CatalogSnapshot? _snapshot;
-    private long _refreshGeneration;
+    private ConcurrentDictionary<string, byte>? _stillListing; // sources whose listing has not finished in the latest refresh
     private int _disposed;
 
     /// <summary>Creates a registry with one <see cref="McpToolSource"/> per enabled server in configuration.</summary>
@@ -77,45 +84,76 @@ public sealed class ToolRegistry : IAsyncDisposable
     }
 
     /// <summary>Returns the tool catalog, refreshing it when expired or when <paramref name="forceRefresh"/> is set.</summary>
+    /// <remarks>Cancelling <paramref name="ct"/> stops this wait only; a refresh it started continues (see the class remarks).</remarks>
     /// <exception cref="ObjectDisposedException">The registry has been disposed.</exception>
     public async Task<ToolCatalog> GetCatalogAsync(bool forceRefresh, CancellationToken ct) =>
         (await GetSnapshotAsync(forceRefresh, ct).ConfigureAwait(false)).Catalog;
 
+    /// <summary>Number of configured sources.</summary>
+    internal int SourceCount => _sources.Count;
+
+    /// <summary>
+    /// Names of the sources, in order, whose listing has not finished in the refresh in flight; empty when none runs.
+    /// The MCP health check reports them when it stops waiting for the catalog.
+    /// </summary>
+    internal IReadOnlyList<string> SourcesStillListing() =>
+        Volatile.Read(ref _stillListing) is { } listing ? [.. listing.Keys.Order(StringComparer.Ordinal)] : [];
+
     /// <summary>
     /// Invokes a gateway tool. Tool-level failures (errors, timeouts, exceptions from the source) are
     /// returned as <see cref="ToolInvocationResult.IsError"/> results so callers can relay them to a model.
+    /// A timeout is reported only when the tool-call deadline expired; a cancellation the source raised on
+    /// its own is a failed call.
     /// </summary>
-    /// <exception cref="UnknownToolException">The tool is not in the catalog.</exception>
+    /// <exception cref="UnknownToolException">
+    /// The tool is not in the catalog, or <paramref name="name"/> cannot be a gateway tool name (for example blank).
+    /// </exception>
     /// <exception cref="ToolArgumentException">The arguments are not an object or miss required properties.</exception>
     /// <exception cref="ObjectDisposedException">The registry has been disposed.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled.</exception>
     public async Task<ToolInvocationResult> InvokeAsync(string name, JsonElement arguments, CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(name);
         ThrowIfDisposed();
 
-        var entry = await ResolveAsync(name, ct).ConfigureAwait(false);
-        var args = ParseArguments(entry.Descriptor, arguments);
+        // Every catalog name is a valid function name, so any other name (blank, spaces, dots) is unknown without a
+        // lookup and never causes a refresh. Route values reach here as typed, for example /v1/tools/%20/invoke.
+        if (!ToolNaming.IsValid(name))
+            throw new UnknownToolException(name);
 
+        // One budget covers the whole invocation: resolving the name, which can wait for a catalog refresh, and the call.
         var sw = Stopwatch.StartNew();
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(_config.ToolCallTimeoutSeconds));
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(_config.ToolCallTimeoutSeconds));
+
+        CatalogEntry entry;
+        try
+        {
+            entry = await ResolveAsync(name, deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            return TimedOut(name, sw);
+        }
+
+        var args = ParseArguments(entry.Descriptor, arguments);
 
         SourceToolResult raw;
         try
         {
-            raw = await entry.Source.CallToolAsync(entry.Descriptor.OriginalName, args, timeout.Token).ConfigureAwait(false);
+            // Resolution may have used up the budget; a tool operation is never started after it has expired.
+            deadline.Token.ThrowIfCancellationRequested();
+            raw = await entry.Source.CallToolAsync(entry.Descriptor.OriginalName, args, deadline.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
         {
-            sw.Stop();
-            _logger.LogWarning("Tool {Tool} timed out after {Timeout}s", name, _config.ToolCallTimeoutSeconds);
-            return new ToolInvocationResult(name, true,
-                $"Tool call timed out after {_config.ToolCallTimeoutSeconds} seconds.", false, sw.Elapsed);
+            return TimedOut(name, sw);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            // Exception text can contain executable paths, working directories, or remote endpoints;
-            // it stays in the log and callers get a stable message.
+            // Includes a cancellation that neither the caller nor the deadline requested. Exception text can contain
+            // executable paths, working directories, or remote endpoints; it stays in the log and callers get a
+            // stable message.
             sw.Stop();
             _logger.LogWarning(ex, "Tool {Tool} failed", name);
             return new ToolInvocationResult(name, true, ToolCallFailedMessage, false, sw.Elapsed);
@@ -124,6 +162,14 @@ public sealed class ToolRegistry : IAsyncDisposable
         sw.Stop();
         var (content, truncated) = Truncate(raw.Text, _config.MaxResultChars);
         return new ToolInvocationResult(name, raw.IsError, content, truncated, sw.Elapsed);
+    }
+
+    private ToolInvocationResult TimedOut(string name, Stopwatch sw)
+    {
+        sw.Stop();
+        _logger.LogWarning("Tool {Tool} timed out after {Timeout}s", name, _config.ToolCallTimeoutSeconds);
+        return new ToolInvocationResult(name, true,
+            $"Tool call timed out after {_config.ToolCallTimeoutSeconds} seconds.", false, sw.Elapsed);
     }
 
     /// <inheritdoc />
@@ -188,36 +234,57 @@ public sealed class ToolRegistry : IAsyncDisposable
     {
         ThrowIfDisposed();
 
-        // Observed before waiting: a refresh that completes while this call waits for the lock started after the
-        // call was made, so its result is fresh enough even for a forced refresh. Concurrent forced refreshes
-        // therefore coalesce into one fan-out instead of re-listing every source once per waiter.
-        var observedGeneration = Volatile.Read(ref _refreshGeneration);
-        var snapshot = _snapshot;
+        var snapshot = Volatile.Read(ref _snapshot);
         if (!forceRefresh && snapshot is not null && snapshot.ExpiresAt > _timeProvider.GetUtcNow())
             return snapshot;
 
-        await _refreshLock.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            ThrowIfDisposed();
+        // A caller that has already given up does not start a refresh it would never wait for.
+        ct.ThrowIfCancellationRequested();
 
-            snapshot = _snapshot;
-            if (snapshot is not null &&
-                (_refreshGeneration != observedGeneration ||
-                 (!forceRefresh && snapshot.ExpiresAt > _timeProvider.GetUtcNow())))
+        // A refresh in flight is joined even by a forced refresh, since it is listing the sources now, so concurrent
+        // callers cause one fan-out instead of re-listing every source once per caller.
+        TaskCompletionSource<CatalogSnapshot>? started = null;
+        Task<CatalogSnapshot> refresh;
+        lock (_refreshGate)
+        {
+            if (_refresh is null)
             {
-                return snapshot;
+                started = new TaskCompletionSource<CatalogSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _refresh = started.Task;
             }
 
-            snapshot = await BuildSnapshotAsync(ct).ConfigureAwait(false);
-            _snapshot = snapshot;
-            Interlocked.Increment(ref _refreshGeneration);
-            return snapshot;
+            refresh = _refresh;
         }
-        finally
+
+        if (started is not null)
+            _ = RefreshAsync(started);
+
+        // Waiting with the caller's token does not cancel the shared refresh (see the class remarks).
+        return await refresh.WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task RefreshAsync(TaskCompletionSource<CatalogSnapshot> completion)
+    {
+        CatalogSnapshot? snapshot = null;
+        Exception? failure = null;
+        try
         {
-            _refreshLock.Release();
+            snapshot = await BuildSnapshotAsync().ConfigureAwait(false);
+            Volatile.Write(ref _snapshot, snapshot);
         }
+        catch (Exception ex)
+        {
+            failure = ex;
+        }
+
+        // Cleared before completing, so a caller that continues and forces another refresh starts a new one.
+        lock (_refreshGate)
+            _refresh = null;
+
+        if (failure is null)
+            completion.SetResult(snapshot!);
+        else
+            completion.SetException(failure);
     }
 
     private async Task<CatalogEntry> ResolveAsync(string name, CancellationToken ct)
@@ -265,26 +332,30 @@ public sealed class ToolRegistry : IAsyncDisposable
         return args;
     }
 
-    private async Task<CatalogSnapshot> BuildSnapshotAsync(CancellationToken ct)
+    private async Task<CatalogSnapshot> BuildSnapshotAsync()
     {
+        var stillListing = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+        foreach (var source in _sources)
+            stillListing.TryAdd(source.Name, 0);
+        Volatile.Write(ref _stillListing, stillListing);
+
         var listings = await Task.WhenAll(_sources.Select(async source =>
         {
             try
             {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeout.CancelAfter(TimeSpan.FromSeconds(_config.ToolCallTimeoutSeconds));
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(_config.ToolCallTimeoutSeconds));
                 var tools = await source.ListToolsAsync(timeout.Token).ConfigureAwait(false);
                 return (Source: source, Tools: tools, Error: (string?)null);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
             }
             catch (Exception ex)
             {
                 // Details (paths, endpoints) stay in the log; the catalog exposes a stable message.
                 _logger.LogWarning(ex, "Tool source {Source} failed to list tools", source.Name);
                 return (Source: source, Tools: (IReadOnlyList<SourceTool>)[], Error: ToolListingFailedMessage);
+            }
+            finally
+            {
+                stillListing.TryRemove(source.Name, out _);
             }
         })).ConfigureAwait(false);
 
@@ -295,27 +366,26 @@ public sealed class ToolRegistry : IAsyncDisposable
         {
             var exposed = 0;
 
-            // Tools whose names are already valid claim their exact qualified name first, so a tool
-            // named "get_weather" is never displaced by "get.weather" (which sanitizes to the same
-            // name) and models calling the obvious name reach the obvious tool.
-            var ordered = tools
-                .OrderBy(t => ToolNaming.IsValid(t.Name) ? 0 : 1)
-                .ThenBy(t => t.Name, StringComparer.Ordinal);
+            // A gateway name depends only on the source and the tool's own name (see ToolNaming.Qualify), so it keeps
+            // calling the same tool across refreshes. If two different tools still map to one name, neither is
+            // exposed: which one won would depend on the other tools listed at the time.
+            var claims = tools
+                .Where(t => !string.IsNullOrWhiteSpace(t.Name))
+                .GroupBy(t => ToolNaming.Qualify(source.Name, t.Name), StringComparer.Ordinal)
+                .OrderBy(g => g.Key, StringComparer.Ordinal);
 
-            foreach (var tool in ordered)
+            foreach (var claim in claims)
             {
-                if (string.IsNullOrWhiteSpace(tool.Name))
-                    continue;
-
-                var name = ToolNaming.Qualify(source.Name, tool.Name);
-                if (entries.ContainsKey(name))
-                    name = ToolNaming.Disambiguate(name, $"{source.Name}/{tool.Name}");
-                if (entries.ContainsKey(name))
+                var name = claim.Key;
+                var claimants = claim.DistinctBy(t => t.Name, StringComparer.Ordinal).ToList(); // a repeated listing is one tool
+                if (claimants.Count > 1 || entries.ContainsKey(name))
                 {
-                    _logger.LogWarning("Skipping tool {Tool} from {Source}: name collision", tool.Name, source.Name);
+                    _logger.LogWarning("Skipping tool(s) {Tools} from {Source}: they map to the gateway name {Name} more than once",
+                        string.Join(", ", claimants.Select(t => t.Name)), source.Name, name);
                     continue;
                 }
 
+                var tool = claimants[0];
                 var descriptor = new ToolDescriptor(
                     name,
                     source.Name,

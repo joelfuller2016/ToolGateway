@@ -12,13 +12,16 @@ namespace ToolGateway.Plugins.ToolAgent.Tools;
 /// The client connects lazily. Every operation holds a lease on the client it uses, so a client that is
 /// retired (after a transport failure) or released at shutdown is disposed only when its last in-flight
 /// operation completes — concurrent callers never see a client disposed underneath them. Protocol-level
-/// errors (<c>McpException</c>) keep the session; only transport failures force a reconnect.
+/// errors (<c>McpException</c>) keep the session; only transport failures force a reconnect. A session the
+/// server ended while nothing used it (for example its process exited while idle) is retired when the next
+/// operation needs it, and that operation reconnects instead of failing on the dead session.
 /// </remarks>
 public sealed class McpToolSource : IToolSource
 {
     private readonly McpServerConfig _config;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger _logger;
+    private readonly Func<CancellationToken, Task<McpClient>> _connect;
     private readonly object _gate = new();
 
     // Serializes connection attempts. Intentionally never disposed: callers may still be waiting on it when the
@@ -30,12 +33,23 @@ public sealed class McpToolSource : IToolSource
 
     /// <summary>Creates a source for <paramref name="config"/>.</summary>
     public McpToolSource(McpServerConfig config, ILoggerFactory loggerFactory)
+        : this(config, loggerFactory, connect: null)
+    {
+    }
+
+    /// <summary>
+    /// Creates a source that opens sessions with <paramref name="connect"/>, or over the configured transport when it
+    /// is null. Tests pass a connection to an in-process server so they can end a session on purpose.
+    /// </summary>
+    internal McpToolSource(McpServerConfig config, ILoggerFactory loggerFactory, Func<CancellationToken, Task<McpClient>>? connect)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(loggerFactory);
         _config = config;
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<McpToolSource>();
+        _connect = connect ?? (async ct =>
+            await McpClient.CreateAsync(CreateTransport(), loggerFactory: _loggerFactory, cancellationToken: ct).ConfigureAwait(false));
     }
 
     /// <inheritdoc />
@@ -54,7 +68,7 @@ public sealed class McpToolSource : IToolSource
                 .Select(t => new SourceTool(t.Name, t.Description, t.ProtocolTool.InputSchema))
                 .ToList();
         }
-        catch (Exception ex) when (IsTransportFailure(ex))
+        catch (Exception ex) when (IsTransportFailure(ex, lease.Client.Completion.IsCompleted, ct))
         {
             Retire(lease, ex);
             throw;
@@ -81,7 +95,7 @@ public sealed class McpToolSource : IToolSource
             var result = await lease.Client.CallToolAsync(toolName, args, cancellationToken: ct).ConfigureAwait(false);
             return new SourceToolResult(result.IsError == true, RenderContent(result));
         }
-        catch (Exception ex) when (IsTransportFailure(ex))
+        catch (Exception ex) when (IsTransportFailure(ex, lease.Client.Completion.IsCompleted, ct))
         {
             Retire(lease, ex);
             throw;
@@ -106,20 +120,29 @@ public sealed class McpToolSource : IToolSource
         return result;
     }
 
-    /// <summary>Flattens MCP content blocks into text; non-text blocks are summarized, not inlined.</summary>
+    /// <summary>
+    /// Flattens MCP content blocks into text; non-text blocks are summarized, not inlined. When no block carries text,
+    /// the structured result (JSON) is added, so an image plus structured data still returns the data.
+    /// </summary>
     internal static string RenderContent(CallToolResult result)
     {
         var parts = new List<string>();
+        var hasText = false;
         foreach (var block in result.Content)
         {
-            parts.Add(block switch
+            if (block is TextContentBlock text)
             {
-                TextContentBlock text => text.Text,
-                _ => $"[{block.Type} content omitted]"
-            });
+                parts.Add(text.Text);
+                hasText |= !string.IsNullOrWhiteSpace(text.Text);
+            }
+            else
+            {
+                parts.Add($"[{block.Type} content omitted]");
+            }
         }
 
-        if (parts.Count == 0 && result.StructuredContent is { } structured)
+        // Servers that return structured content normally repeat it as text, so it is added only when no text came.
+        if (!hasText && result.StructuredContent is { } structured)
             parts.Add(structured.ToString());
 
         return string.Join("\n", parts);
@@ -129,8 +152,17 @@ public sealed class McpToolSource : IToolSource
     /// True for failures of the underlying transport (process exited, pipe or socket closed, HTTP failure),
     /// which require a new connection. MCP protocol and server errors leave the session usable.
     /// </summary>
-    internal static bool IsTransportFailure(Exception ex) =>
-        ex is IOException or ObjectDisposedException or InvalidOperationException or HttpRequestException;
+    /// <remarks>
+    /// The SDK cancels requests that are pending, or sent, once the server has ended the session, so a cancellation
+    /// that <paramref name="ct"/> did not request (neither the caller nor the registry deadline) on an ended session
+    /// is a transport failure too.
+    /// </remarks>
+    /// <param name="ex">The exception thrown by the operation.</param>
+    /// <param name="sessionEnded">Whether the client's session had completed when the operation failed.</param>
+    /// <param name="ct">The token the operation ran with.</param>
+    internal static bool IsTransportFailure(Exception ex, bool sessionEnded, CancellationToken ct) =>
+        ex is IOException or ObjectDisposedException or InvalidOperationException or HttpRequestException ||
+        (ex is OperationCanceledException && sessionEnded && !ct.IsCancellationRequested);
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
@@ -143,15 +175,7 @@ public sealed class McpToolSource : IToolSource
             _disposed = true;
 
             if (_current is { } current)
-            {
-                current.Retired = true;
-                _current = null;
-                if (current.Active == 0 && !current.Disposed)
-                {
-                    current.Disposed = true;
-                    toDispose = current.Client;
-                }
-            }
+                toDispose = RetireLocked(current);
         }
 
         // Operations still in flight keep their lease; the last one to finish disposes the client.
@@ -161,18 +185,17 @@ public sealed class McpToolSource : IToolSource
 
     private async Task<ClientLease> AcquireAsync(CancellationToken ct)
     {
-        if (TryLeaseCurrent(out var lease))
+        if (await TryLeaseCurrentAsync().ConfigureAwait(false) is { } lease)
             return lease;
 
         await _connectLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (TryLeaseCurrent(out lease))
-                return lease;
+            if (await TryLeaseCurrentAsync().ConfigureAwait(false) is { } leased)
+                return leased;
 
             _logger.LogInformation("Connecting to MCP server {Server} over {Transport}", _config.Name, _config.Transport);
-            var client = await McpClient.CreateAsync(CreateTransport(), loggerFactory: _loggerFactory, cancellationToken: ct)
-                .ConfigureAwait(false);
+            var client = await _connect(ct).ConfigureAwait(false);
 
             var created = new ClientLease(client);
             bool disposedMeanwhile;
@@ -200,21 +223,35 @@ public sealed class McpToolSource : IToolSource
         }
     }
 
-    private bool TryLeaseCurrent(out ClientLease lease)
+    /// <summary>Leases the current session, or returns null when there is none to use and a connection is needed.</summary>
+    private async ValueTask<ClientLease?> TryLeaseCurrentAsync()
     {
+        ClientLease ended;
+        McpClient? toDispose;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_current is { Retired: false } current)
+            if (_current is not { Retired: false } current)
+                return null;
+
+            if (!current.Client.Completion.IsCompleted)
             {
                 current.Active++;
-                lease = current;
-                return true;
+                return current;
             }
+
+            // The server ended the session while no operation was using it, so no failure retired it. Retire it now,
+            // through the same lease accounting, and let this operation reconnect before it dispatches anything.
+            ended = current;
+            toDispose = RetireLocked(current);
         }
 
-        lease = null!;
-        return false;
+        var completion = ended.Client.Completion;
+        _logger.LogWarning(completion.IsCompletedSuccessfully ? completion.Result.Exception : null,
+            "MCP server {Server} ended its session; reconnecting", _config.Name);
+        if (toDispose is not null)
+            await DisposeClientAsync(toDispose).ConfigureAwait(false);
+        return null;
     }
 
     private void Retire(ClientLease lease, Exception reason)
@@ -223,12 +260,30 @@ public sealed class McpToolSource : IToolSource
         {
             if (lease.Retired)
                 return;
-            lease.Retired = true;
-            if (ReferenceEquals(_current, lease))
-                _current = null;
+
+            // The failed operation still holds its lease, so its ReleaseAsync disposes the client.
+            _ = RetireLocked(lease);
         }
 
         _logger.LogWarning(reason, "MCP server {Server} connection failed; it will reconnect on next use", _config.Name);
+    }
+
+    /// <summary>
+    /// Marks <paramref name="lease"/> retired and no longer current. Returns its client when no operation holds the
+    /// lease, so the caller disposes it (outside the gate); otherwise the last <see cref="ReleaseAsync"/> does.
+    /// </summary>
+    /// <remarks>The caller holds <c>_gate</c>.</remarks>
+    private McpClient? RetireLocked(ClientLease lease)
+    {
+        lease.Retired = true;
+        if (ReferenceEquals(_current, lease))
+            _current = null;
+
+        if (lease.Active != 0 || lease.Disposed)
+            return null;
+
+        lease.Disposed = true;
+        return lease.Client;
     }
 
     private async ValueTask ReleaseAsync(ClientLease lease)
