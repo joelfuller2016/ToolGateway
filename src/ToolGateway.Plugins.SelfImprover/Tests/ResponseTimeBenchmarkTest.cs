@@ -21,7 +21,7 @@ public sealed class ResponseTimeBenchmarkTest : IPluginTest<SelfImproverPlugin>
         var sw = Stopwatch.StartNew();
         try
         {
-            using var client = _httpClientFactory.CreateClient("ToolGateway");
+            using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
 
             // 1. GET /status
             var statusSw = Stopwatch.StartNew();

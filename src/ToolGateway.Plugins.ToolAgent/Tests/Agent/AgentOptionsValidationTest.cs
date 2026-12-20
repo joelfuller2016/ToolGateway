@@ -105,6 +105,10 @@ public sealed class AgentOptionsValidationTest : IPluginTest<ToolAgentPlugin>
             ("ToolRoundTemperature=2", o => o.ToolRoundTemperature = 2, null),
             ("ToolRoundTemperature=-0.001", o => o.ToolRoundTemperature = -0.001, "Agent.ToolRoundTemperature "),
             ("ToolRoundTemperature=2.001", o => o.ToolRoundTemperature = 2.001, "Agent.ToolRoundTemperature "),
+            ("ToolRoundTemperature=NaN", o => o.ToolRoundTemperature = double.NaN, "Agent.ToolRoundTemperature "),
+            ("ToolRoundTemperature=+Infinity", o => o.ToolRoundTemperature = double.PositiveInfinity, "Agent.ToolRoundTemperature "),
+            ("ToolRoundTemperature=-Infinity", o => o.ToolRoundTemperature = double.NegativeInfinity, "Agent.ToolRoundTemperature "),
+            ("ToolRoundTemperature=null", o => o.ToolRoundTemperature = null, null),
             ("StreamKeepAliveInterval=100ms", o => o.StreamKeepAliveInterval = TimeSpan.FromMilliseconds(100), null),
             ("StreamKeepAliveInterval=5min", o => o.StreamKeepAliveInterval = TimeSpan.FromMinutes(5), null),
             ("StreamKeepAliveInterval=99ms", o => o.StreamKeepAliveInterval = TimeSpan.FromMilliseconds(99), "Agent.StreamKeepAliveInterval "),
@@ -131,6 +135,16 @@ public sealed class AgentOptionsValidationTest : IPluginTest<ToolAgentPlugin>
 
         var nullAgent = ToolAgentConfigValidator.Validate(new ToolAgentConfig { Agent = null! });
         Check(nullAgent.Contains("Agent is required"), $"A null Agent section was not rejected: [{string.Join("; ", nullAgent)}]");
+
+        // Settings of a disabled agent are not validated (the tools API must not fail over them); enabled, they are.
+        var stale = new AgentOptions { Enabled = false, InferenceBaseUrl = "", DefaultModelId = "retired-model" };
+        var disabledErrors = ToolAgentConfigValidator.Validate(new ToolAgentConfig { Agent = stale });
+        Check(disabledErrors.Count == 0, $"Settings of a disabled agent failed plugin validation: [{string.Join("; ", disabledErrors)}]");
+        stale.Enabled = true;
+        var enabledErrors = ToolAgentConfigValidator.Validate(new ToolAgentConfig { Agent = stale });
+        Check(enabledErrors.Any(e => e.StartsWith("Agent.InferenceBaseUrl", StringComparison.Ordinal)) &&
+              enabledErrors.Any(e => e.Contains("DefaultModelId 'retired-model'", StringComparison.Ordinal)),
+            $"The same settings with the agent enabled were not rejected: [{string.Join("; ", enabledErrors)}]");
 
         sw.Stop();
         return Task.FromResult(new TestResult(errors.Count == 0, TestName, PluginName, Category,

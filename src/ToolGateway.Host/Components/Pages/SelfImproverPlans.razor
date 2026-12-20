@@ -2,7 +2,6 @@
 @rendermode InteractiveServer
 @using ToolGateway.Host.Services
 @inject IHttpClientFactory HttpClientFactory
-@inject NavigationManager Nav
 
 <PageTitle>ToolGateway - Self-Improver Plans</PageTitle>
 
@@ -278,8 +277,7 @@ else
 
         try
         {
-            var baseUri = Nav.BaseUri.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(30);
 
             var queryParams = new List<string>();
@@ -289,7 +287,7 @@ else
                 queryParams.Add($"priority={Uri.EscapeDataString(_filterPriority)}");
 
             var query = queryParams.Count > 0 ? "?" + string.Join("&", queryParams) : "";
-            var response = await client.GetAsync($"{baseUri}/api/self-improver/plans{query}");
+            var response = await client.GetAsync($"/api/self-improver/plans{query}");
 
             if (response.IsSuccessStatusCode)
             {
@@ -356,11 +354,10 @@ else
                 SuggestedActions = suggestedActions
             };
 
-            var baseUri = Nav.BaseUri.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(30);
 
-            var response = await client.PostAsJsonAsync($"{baseUri}/api/self-improver/plans", createRequest);
+            var response = await client.PostAsJsonAsync($"/api/self-improver/plans", createRequest);
 
             if (response.IsSuccessStatusCode)
             {
@@ -393,12 +390,11 @@ else
 
         try
         {
-            var baseUri = Nav.BaseUri.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(15);
 
             var payload = new { status = newStatus };
-            var response = await client.PutAsJsonAsync($"{baseUri}/api/self-improver/plans/{planId}", payload);
+            var response = await client.PutAsJsonAsync($"/api/self-improver/plans/{planId}", payload);
 
             if (response.IsSuccessStatusCode)
             {

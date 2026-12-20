@@ -5,10 +5,22 @@ Decision for review issue #100, dated 2026-09-13.
 ## Request path
 
 A remote OpenAI-compatible client submits a task to ToolGateway's authenticated
-`/v1/chat/completions`. ToolGateway selects tools and runs the model/tool loop on
-the Dell. Its inference client calls ZeroRouter's private `/v1` endpoint;
-ZeroRouter selects the inference provider, including private Ollama. A client
-does not need to stay open in a browser to execute tools.
+`/v1/chat/completions`. Unless the request brings its own non-empty `tools` or
+`functions` array or sets `tool_choice` or the legacy `function_call` to
+`"none"`, ToolGateway runs it in agent mode: it selects tools and runs the
+model/tool loop on the Dell. A `tools` or `functions` value that is not an
+array is rejected with `invalid_request_error`. A request that does any of
+these is passed through to the inference endpoint instead; ToolGateway
+runs no tool loop for it and returns any tool calls to the client to execute
+(`AgentLoop.Prepare` in `src/ToolGateway.Plugins.ToolAgent/Agent/AgentLoop.cs`).
+In both modes ToolGateway's inference client calls ZeroRouter's private `/v1`
+endpoint; ZeroRouter selects the inference provider, including private Ollama.
+
+Agent-mode tool calls execute on the server, not in a browser, but the run is
+bound to the HTTP request: `AgentEndpoints.cs` passes `HttpContext.RequestAborted`
+to `AgentLoop.RunAsync` for streamed and non-streamed requests, so a client
+disconnect cancels the run and no result is kept. The client must keep the
+request open until the response completes.
 
 The ToolGateway agent is implemented by PR #99, on the registry in #98 and
 authentication in #97. These are the implementation to integrate. Additional
@@ -18,7 +30,7 @@ refinement or model debate requires an explicit request and a bounded budget.
 | --- | --- | --- |
 | Model execution and model storage | Ollama | Private `127.0.0.1:11434`; never expose raw Ollama for remote access |
 | Provider selection, fallback and inference credentials | ZeroRouter | Private Dell listener `127.0.0.1:3000`; public inference uses the existing authenticated edge |
-| Agent execution, tool selection and request budgets | ToolGateway ToolAgent | Authenticated `/v1/chat/completions`; all tool execution occurs on the server |
+| Agent execution, tool selection and request budgets | ToolGateway ToolAgent | Authenticated `/v1/chat/completions`; in agent mode all tool execution occurs on the server while the request stays open; ToolGateway executes no tools for passthrough requests |
 | Tool catalog and tool permissions | ToolGateway ToolRegistry | One named source per MCP server, filtered operational tools, explicit credentials |
 | Browser chat and user sessions | Open WebUI | Existing login at the HTTPS site; API clients may call the agent independently |
 | Project tasks, decisions and project knowledge | KanbanFlow | Its project API/MCP is authoritative; other stores hold references, not competing project records |
@@ -63,6 +75,12 @@ Open WebUI access and startup supervisors. A release needs an isolated build,
 authentication and MCP/REST checks, a recorded prior revision, protected data
 backups and a rollback procedure before a scheduled cutover. Never restart
 Ollama or interrupt an active generation just to verify a PR.
+
+For a ToolGateway release, record the full SHA and `dotnet --info`, publish into
+a new release directory, and keep the current `LocalAI/routing/toolgateway`
+release and its protected configuration in place. Drain active requests before
+a scheduled cutover. Roll back by restoring the supervisor's previous release
+path and the matching configuration and data backup.
 
 Remote acceptance must record the public URL, full deployed SHA, selected model,
 actual tool name and successful final response. Unauthorized requests must fail.
