@@ -6,6 +6,7 @@ file outside a Git checkout, in an operator-protected configuration directory.
 import argparse
 import ipaddress
 import json
+import ntpath
 import re
 import string
 from pathlib import Path
@@ -149,8 +150,12 @@ def connection_identity(item):
         identity["Url"] = http_endpoint(item["Url"])
         identity["Headers"] = {key.casefold(): value for key, value in item["Headers"].items()}
     else:
-        # Windows, where ToolGateway runs, reads environment names without regard to case. The emitted names are kept.
+        # Windows, where ToolGateway runs, reads environment names without regard to case and resolves a path the same
+        # whatever its case, separators, trailing separator or . and .. segments. The emitted values are kept.
         identity["Environment"] = {key.casefold(): value for key, value in item["Environment"].items()}
+        for key in ("Command", "WorkingDirectory"):
+            if key in item:
+                identity[key] = ntpath.normcase(ntpath.normpath(item[key]))
     return json.dumps(identity, sort_keys=True)
 
 

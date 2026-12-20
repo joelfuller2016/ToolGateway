@@ -244,6 +244,21 @@ class CatalogImportTests(unittest.TestCase):
             with self.subTest(source=source), self.assertRaises(CatalogError):
                 convert({"mcpServers": {"bad": source}})
 
+    def test_stdio_duplicates_compare_windows_paths(self):
+        # Windows resolves each pair to one folder or program, so both entries would start the same server.
+        folder = str(Path(Path.cwd().anchor, "Tools"))
+        alias = folder.replace("\\", "/").upper() + "/"
+        program = str(Path(folder, "server.exe"))
+        for first, second in [({"command": "server", "cwd": folder}, {"command": "server", "cwd": alias}),
+                              ({"command": program}, {"command": program.replace("\\", "/").upper()}),
+                              ({"command": "server"}, {"command": "SERVER"})]:
+            with self.subTest(first=first, second=second), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"one": first, "two": second}})
+        # The emitted paths keep their spelling, and arguments stay case-sensitive.
+        catalog = convert({"mcpServers": {"one": {"command": "server", "cwd": alias, "args": ["Read"]},
+                                          "two": {"command": "server", "cwd": folder, "args": ["read"]}}})["Plugins"]["ToolAgent"]["McpServers"]
+        self.assertEqual([(entry["WorkingDirectory"], entry["Arguments"]) for entry in catalog], [(alias, ["Read"]), (folder, ["read"])])
+
     def test_disabled_entries_do_not_start(self):
         self.assertEqual(convert({"mcpServers": {"inactive": {"disabled": True}}})["Plugins"]["ToolAgent"]["McpServers"], [])
 
