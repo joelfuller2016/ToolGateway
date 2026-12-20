@@ -36,10 +36,11 @@ python scripts/run_dell_agent.py $taskRelease --check
 ```
 
 For an approved candidate run, `python scripts/run_dell_agent.py $taskRelease`
-verifies the assemblies, removes inherited listener, environment, `Auth`, `Mcp`,
-`Plugins`, `Proxy` and `Kestrel` overrides in every form .NET reads (`Section:Key`,
-`Section__Key`, or either with a `DOTNET_` or `ASPNETCORE_` prefix) and starts that
-isolated host in the foreground. Ctrl+C stops the owned candidate. Logs and its
+verifies the assembly hashes (`ToolGateway.Host.dll` itself must have an entry),
+removes inherited listener, environment, `Auth`, `Mcp`, `Plugins`, `Proxy` and
+`Kestrel` overrides in every form .NET reads (`Section:Key`, `Section__Key`, or either
+with a `DOTNET_` or `ASPNETCORE_` prefix) and starts that isolated host in the
+foreground. Ctrl+C stops the owned candidate. Logs and its
 own SQLite database remain inside the candidate directory. This is not a boot task.
 
 Both the run and `--check` first require the staged `appsettings.json`; without it the

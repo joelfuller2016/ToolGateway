@@ -184,6 +184,18 @@ class CandidateTests(unittest.TestCase):
                     self.assertIsInstance(code, str)
                     self.assertEqual([], started)
 
+    def test_launcher_requires_a_verified_host_assembly_entry(self):
+        with staged_release() as (root, config):
+            manifest = json.loads((root / "release.json").read_text(encoding="utf-8"))
+            host = manifest["dll_sha256"].pop("ToolGateway.Host.dll")
+            write_json(root / "release.json", manifest)
+            for options in [("--check",), ()]:
+                self.assertEqual(("The host assembly has no manifest entry", []), launch(root, *options))
+            manifest["dll_sha256"]["ToolGateway.Host.dll"] = host
+            write_json(root / "release.json", manifest)
+            (root / "ToolGateway.Host.dll").write_bytes(b"changed host")
+            self.assertEqual(("Published assembly verification failed", []), launch(root))
+
     def test_client_rejects_insecure_remote_or_credential_urls(self):
         for value in ["http://192.0.2.1/v1", "https://user:secret@example.com/v1", "https://example.com/v1?token=secret", "https://example.com/"]:
             with self.subTest(value=value), self.assertRaises(ValueError):

@@ -37,12 +37,13 @@ def main():
     args = parser.parse_args()
     root = args.release.resolve()
     manifest = json.loads((root / "release.json").read_text(encoding="utf-8"))
+    # The assembly that runs must itself be hashed; dependency entries alone prove nothing about it.
+    if "ToolGateway.Host.dll" not in manifest["dll_sha256"]:
+        raise SystemExit("The host assembly has no manifest entry")
     for relative, digest in manifest["dll_sha256"].items():
         path = (root / relative).resolve()
-        if not path.is_relative_to(root) or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        if not path.is_relative_to(root) or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise SystemExit("Published assembly verification failed")
-    if not manifest["dll_sha256"] or not (root / "ToolGateway.Host.dll").exists():
-        raise SystemExit("No published host assemblies")
     check_isolation(root, manifest)
     if args.check:
         print(json.dumps({"revision": manifest["revision"], "assemblies_verified": len(manifest["dll_sha256"])}))
