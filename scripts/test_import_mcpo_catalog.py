@@ -1,7 +1,22 @@
+import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
-from import_mcpo_catalog import convert, write_private_output
+from import_mcpo_catalog import CatalogError, convert, write_private_output
+
+SCRIPT = Path(__file__).with_name("import_mcpo_catalog.py")
+
+
+def run_cli(source_text):
+    """Runs the importer on raw JSON text in a new temporary folder; returns the process and written text."""
+    with tempfile.TemporaryDirectory() as directory:
+        source, target = Path(directory) / "mcpo-config.json", Path(directory) / "catalog.json"
+        source.write_text(source_text, encoding="utf-8")
+        process = subprocess.run([sys.executable, str(SCRIPT), str(source), str(target)],
+                                 capture_output=True, text=True, check=False)
+        return process, target.read_text(encoding="utf-8") if target.exists() else None
 
 
 class CatalogImportTests(unittest.TestCase):
@@ -44,6 +59,28 @@ class CatalogImportTests(unittest.TestCase):
             (root / ".git").write_text("gitdir: fixture")
             with self.assertRaises(ValueError):
                 write_private_output(root / "another.json", {})
+
+    def test_cli_writes_catalog_without_printing_values(self):
+        process, output = run_cli(json.dumps({"mcpServers": {"kanban": {"url": "https://example.com/mcp",
+            "headers": {"Authorization": "Bearer fixture-secret"}}}}))
+        self.assertEqual(process.returncode, 0)
+        self.assertNotIn("fixture-secret", process.stdout + process.stderr)
+        entry = json.loads(output)["Plugins"]["ToolAgent"]["McpServers"][0]
+        self.assertEqual(entry["Headers"], {"Authorization": "Bearer fixture-secret"})
+
+    def test_cli_names_the_failed_rule_and_entry_but_no_values(self):
+        process, output = run_cli(json.dumps({"mcpServers": {"time": {"command": "server"},
+            "secret-name": {"url": "file:///fixture-secret"}}}))
+        self.assertEqual(process.returncode, 2)
+        self.assertIsNone(output)
+        self.assertIn("mcpServers entry 2: Use an HTTP(S) URL", process.stderr)
+        self.assertNotIn("fixture-secret", process.stdout + process.stderr)
+        self.assertNotIn("secret-name", process.stdout + process.stderr)
+
+    def test_document_must_be_an_object_with_servers(self):
+        for document in [[], {"mcpServers": []}, {}]:
+            with self.subTest(document=document), self.assertRaises(CatalogError):
+                convert(document)
 
 
 if __name__ == "__main__":
