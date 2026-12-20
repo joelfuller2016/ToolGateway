@@ -144,6 +144,14 @@ public sealed class LoopbackAndScopeTest : IPluginTest<ProxyGatewayMarker>
 
         Check(await GuardAllows(new StaticOptionsMonitor<GatewayAuthOptions>(new GatewayAuthOptions())), "Guard denied a valid configuration");
         Check(!await GuardAllows(new ThrowingOptionsMonitor<GatewayAuthOptions>()), "Guard allowed a request while the Auth configuration was invalid");
+        var unbindable = new ThrowingOptionsMonitor<GatewayAuthOptions>(() =>
+            new InvalidOperationException("Failed to convert configuration value at 'Auth:Enabled' to type 'System.Boolean'."));
+        Check(!await GuardAllows(unbindable), "Guard allowed a request while the Auth configuration could not be bound");
+        var unbindableInternal = new InternalAccessAuthorizationHandler(unbindable,
+            new HttpContextAccessor { HttpContext = Ctx(IPAddress.Loopback, "localhost:5234") });
+        var unbindableInternalContext = new AuthorizationHandlerContext([new InternalAccessRequirement()], anonymous, Ctx(IPAddress.Loopback, "localhost:5234"));
+        await unbindableInternal.HandleAsync(unbindableInternalContext);
+        Check(!unbindableInternalContext.HasSucceeded, "Loopback trust was granted while the Auth configuration could not be bound");
         Check(await InternalAllowed(trusting, anonymous, Ctx(IPAddress.Loopback, "localhost:5234")),
             "Trusted loopback was denied although the Auth configuration is valid");
         var invalidInternal = new InternalAccessAuthorizationHandler(new ThrowingOptionsMonitor<GatewayAuthOptions>(),

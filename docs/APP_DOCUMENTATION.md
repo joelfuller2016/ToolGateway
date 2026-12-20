@@ -614,8 +614,9 @@ works. Grant the scopes above to client applications in the identity provider.
 
 `Auth:Enabled` and `Auth:Jwt` are applied once at startup, because the authorization policies and
 JWT bearer validation cannot be rebuilt at runtime. `appsettings.json` reloads are validated: a
-reload that changes either setting, or that is otherwise invalid (for example a malformed key hash
-or a key entry that cannot be read), is rejected. While a rejected configuration is in place, every protected request is denied with
+reload that changes either setting, or that is otherwise invalid (for example a malformed key hash,
+a key entry that cannot be read, or a value that cannot be converted, such as a non-boolean
+`Auth:Enabled`), is rejected. While a rejected configuration is in place, every protected request is denied with
 401/403 (including JWT-authenticated requests and hosts that started with auth disabled) until the
 gateway is restarted or the previous values are restored; `/health/live` stays available. Valid API
 key changes apply without a restart.

@@ -122,6 +122,22 @@ public sealed class ApiKeyAuthenticationTest : IPluginTest<ProxyGatewayMarker>
         Check(!failing.Succeeded && failing.Failure?.Message.Contains("configuration is invalid", StringComparison.Ordinal) == true,
             $"Invalid Auth configuration did not fail API key authentication cleanly: {failing.Failure?.Message}");
 
+        // 12. A reloaded configuration the binder cannot convert fails the same way instead of throwing
+        var unbindableHandler = new ApiKeyAuthenticationHandler(
+            new StaticOptionsMonitor<ApiKeyAuthenticationSchemeOptions>(new ApiKeyAuthenticationSchemeOptions()),
+            NullLoggerFactory.Instance,
+            UrlEncoder.Default,
+            new ThrowingOptionsMonitor<GatewayAuthOptions>(() =>
+                new InvalidOperationException("Failed to convert configuration value at 'Auth:Enabled' to type 'System.Boolean'.")));
+        var unbindableContext = new DefaultHttpContext();
+        unbindableContext.Request.Headers[ApiKeyAuthenticationHandler.HeaderName] = validKey;
+        await unbindableHandler.InitializeAsync(
+            new AuthenticationScheme(ApiKeyAuthenticationHandler.SchemeName, null, typeof(ApiKeyAuthenticationHandler)),
+            unbindableContext);
+        var unbindable = await unbindableHandler.AuthenticateAsync();
+        Check(!unbindable.Succeeded && unbindable.Failure?.Message.Contains("configuration is invalid", StringComparison.Ordinal) == true,
+            $"An Auth configuration that cannot be bound did not fail API key authentication cleanly: {unbindable.Failure?.Message}");
+
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
             errors.Count == 0 ? "API key handler authenticates and rejects credentials correctly" : $"{errors.Count} check(s) failed",

@@ -126,7 +126,11 @@ public sealed class AuthConfigurationGuardHandler : AuthorizationHandler<AuthCon
         return Task.CompletedTask;
     }
 
-    /// <summary>Reads the current options, returning false (with the validation message) when they fail validation.</summary>
+    /// <summary>
+    /// Reads the current options, returning false (with the error message) when the current configuration is
+    /// rejected: it fails validation, or a value cannot be converted while binding (for example a non-boolean
+    /// <c>Auth:Enabled</c>), which the binder reports before validation runs.
+    /// </summary>
     internal static bool TryGetCurrent(IOptionsMonitor<GatewayAuthOptions> monitor, out GatewayAuthOptions options, out string? error)
     {
         try
@@ -136,6 +140,12 @@ public sealed class AuthConfigurationGuardHandler : AuthorizationHandler<AuthCon
             return true;
         }
         catch (OptionsValidationException ex)
+        {
+            options = null!;
+            error = ex.Message;
+            return false;
+        }
+        catch (InvalidOperationException ex)
         {
             options = null!;
             error = ex.Message;

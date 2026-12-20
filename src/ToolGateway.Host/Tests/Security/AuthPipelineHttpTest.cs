@@ -85,6 +85,18 @@ public sealed class AuthPipelineHttpTest : IPluginTest<ProxyGatewayMarker>
                 await gateway.ExpectAsync("/internal", HttpStatusCode.OK, "internal, forwarded, admin key after the key entry is fixed", errors, ct, Forwarded, ("X-API-Key", adminKey));
                 await gateway.ExpectAsync("/chat", HttpStatusCode.OK, "chat, forwarded, chat key after the key entry is fixed", errors, ct, Forwarded, ("X-API-Key", chatKey));
 
+                // A reload the binder cannot convert at all (a non-boolean Auth:Enabled) fails closed with 401, not a
+                // 500, and the host recovers once the value is valid again.
+                gateway.Reload(new Dictionary<string, string?> { ["Auth:Enabled"] = "not-a-boolean" });
+                await gateway.ExpectAsync("/internal", HttpStatusCode.Unauthorized, "internal, direct, anonymous after an unconvertible reload", errors, ct);
+                await gateway.ExpectAsync("/internal", HttpStatusCode.Unauthorized, "internal, forwarded, admin key after an unconvertible reload", errors, ct, Forwarded, ("X-API-Key", adminKey));
+                await gateway.ExpectAsync("/chat", HttpStatusCode.Unauthorized, "chat, forwarded, chat key after an unconvertible reload", errors, ct, Forwarded, ("X-API-Key", chatKey));
+                await gateway.ExpectAsync("/live", HttpStatusCode.OK, "live with a key after an unconvertible reload", errors, ct, Forwarded, ("X-API-Key", chatKey));
+                gateway.Reload(new Dictionary<string, string?> { ["Auth:Enabled"] = "true" });
+                await gateway.ExpectAsync("/internal", HttpStatusCode.OK, "internal, direct, anonymous after Auth:Enabled is valid again", errors, ct);
+                await gateway.ExpectAsync("/internal", HttpStatusCode.OK, "internal, forwarded, admin key after Auth:Enabled is valid again", errors, ct, Forwarded, ("X-API-Key", adminKey));
+                await gateway.ExpectAsync("/chat", HttpStatusCode.OK, "chat, forwarded, chat key after Auth:Enabled is valid again", errors, ct, Forwarded, ("X-API-Key", chatKey));
+
                 // A rejected reload fails closed: nothing that was allowed stays allowed, and nothing becomes a 500.
                 gateway.Reload(new Dictionary<string, string?> { ["Auth:ApiKeys:0:KeyHash"] = "not-a-valid-hash" });
                 await gateway.ExpectDeniedAsync("/internal", "internal, forwarded, admin key after invalid reload", errors, ct, Forwarded, ("X-API-Key", adminKey));
@@ -116,12 +128,16 @@ public sealed class AuthPipelineHttpTest : IPluginTest<ProxyGatewayMarker>
             sw.Elapsed, errors.Count == 0 ? null : string.Join("\n", errors));
     }
 
-    /// <summary>True when <paramref name="ex"/> is, or wraps, an options validation failure.</summary>
-    private static bool ContainsValidationFailure(Exception ex) => ex switch
+    /// <summary>
+    /// True when <paramref name="ex"/> is, or wraps, the rejection of reloaded options: a validation failure, or a
+    /// value the configuration binder cannot convert.
+    /// </summary>
+    private static bool IsRejectedReload(Exception ex) => ex switch
     {
         OptionsValidationException => true,
-        AggregateException aggregate => aggregate.Flatten().InnerExceptions.Any(ContainsValidationFailure),
-        { InnerException: { } inner } => ContainsValidationFailure(inner),
+        InvalidOperationException => true,
+        AggregateException aggregate => aggregate.Flatten().InnerExceptions.Any(IsRejectedReload),
+        { InnerException: { } inner } => IsRejectedReload(inner),
         _ => false
     };
 
@@ -183,16 +199,16 @@ public sealed class AuthPipelineHttpTest : IPluginTest<ProxyGatewayMarker>
             }
         }
 
-        /// <summary>Applies configuration overrides; a reload rejected by the validator is the expected outcome.</summary>
+        /// <summary>Applies configuration overrides; a reload the options reject is an expected outcome.</summary>
         public void Reload(Dictionary<string, string?> overrides)
         {
             try
             {
                 ((IConfigurationBuilder)_app.Configuration).AddInMemoryCollection(overrides);
             }
-            catch (Exception ex) when (ContainsValidationFailure(ex))
+            catch (Exception ex) when (IsRejectedReload(ex))
             {
-                // The options monitor re-validates immediately and the validator rejects the change — expected.
+                // The options monitor rebinds immediately, and the binder or the validator rejects the change — expected.
             }
         }
 
