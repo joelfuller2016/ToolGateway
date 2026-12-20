@@ -288,6 +288,50 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
             Check(h.Source.Calls.Count == 0, $"D3 ({reason}): {h.Source.Calls.Count} call(s) from an incomplete completion reached the tool source");
         }
 
+        // --- D4. A completion that reports tool calls but has none that can run and no answer is an error ---
+        foreach (var (label, finishReason, toolCalls) in new (string, string, JsonNode?)[]
+                 {
+                     ("tool_calls missing", "tool_calls", null),
+                     ("tool_calls empty", "tool_calls", new JsonArray()),
+                     ("no call objects", "stop", new JsonArray(1, "x"))
+                 })
+        {
+            await using var h = Harness.Create();
+            var reported = FakeChatInference.Text("unused");
+            var choice = (JsonObject)reported["choices"]![0]!;
+            choice["finish_reason"] = finishReason;
+            var message = new JsonObject { ["role"] = "assistant", ["content"] = null };
+            if (toolCalls is not null)
+                message["tool_calls"] = toolCalls;
+            choice["message"] = message;
+            h.Inference.Then(reported).Then(FakeChatInference.Text("A later answer."));
+            var request = Json("""{"model":"agent-small","messages":[{"role":"user","content":"What is the weather in Oslo?"}]}""");
+            try
+            {
+                var result = await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+                errors.Add($"D4 ({label}): the run returned '{result.Content}' with finish_reason '{S(result.Response["choices"]?[0]?["finish_reason"])}' instead of failing");
+            }
+            catch (InferenceException ex)
+            {
+                Check(ex.Message.Contains("no call that can run", StringComparison.Ordinal), $"D4 ({label}): error was '{ex.Message}'");
+            }
+
+            Check(h.Source.Calls.Count == 0 && h.Inference.Requests.Count == 1,
+                $"D4 ({label}): {h.Source.Calls.Count} tool call(s) and {h.Inference.Requests.Count} inference request(s); expected none and 1");
+        }
+
+        // With an answer beside it, a finish_reason of "tool_calls" and no calls is the answer.
+        await using (var h = Harness.Create())
+        {
+            var mislabelled = FakeChatInference.Text("Sunny in Oslo.");
+            mislabelled["choices"]![0]!["finish_reason"] = "tool_calls";
+            h.Inference.Then(mislabelled);
+            var request = Json("""{"model":"agent-small","messages":[{"role":"user","content":"What is the weather in Oslo?"}]}""");
+            var result = await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+            Check(result.Content == "Sunny in Oslo." && S(result.Response["choices"]?[0]?["finish_reason"]) == "stop",
+                $"D4: an answer with finish_reason 'tool_calls' and no calls was not returned as the answer: {result.Response.ToJsonString()}");
+        }
+
         // --- E. Empty catalog: no tools, no system prompt; content arrays supported ---
         await using (var h = Harness.Create(tools: []))
         {

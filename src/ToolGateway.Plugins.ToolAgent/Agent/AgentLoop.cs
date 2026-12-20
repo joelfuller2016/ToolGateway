@@ -218,8 +218,18 @@ public sealed class AgentLoop
             inferenceCalls++;
 
             var message = FirstMessage(response)!;
-            if (message["tool_calls"] is not JsonArray { Count: > 0 } rawCalls)
+            var calls = message["tool_calls"] is JsonArray rawCalls ? NormalizeToolCalls(rawCalls) : new JsonArray();
+            if (calls.Count == 0)
             {
+                // A completion that reports tool calls but has none that can run, and no answer, is not a final answer
+                // either: returned, it would read as an empty success once its finish_reason became "stop".
+                if (ReportsToolCalls(response, message) && !HasAnswer(message))
+                {
+                    if (!offerTools)
+                        break; // tools were withheld; ask for a plain final answer below
+                    throw new InferenceException("The model reported tool calls but sent no call that can run and no answer.");
+                }
+
                 final = response;
                 break;
             }
@@ -239,7 +249,6 @@ public sealed class AgentLoop
 
             // The tool-call turn is replayed as the model sent it, with only its tool calls normalized: providers can
             // require their own fields on it (DeepSeek's thinking mode needs reasoning_content on the follow-up).
-            var calls = NormalizeToolCalls(rawCalls);
             var turn = (JsonObject)message.DeepClone();
             turn["role"] = "assistant";
             if (!turn.ContainsKey("content"))
@@ -274,9 +283,7 @@ public sealed class AgentLoop
             // A model that ignores the prompt can answer with another tool request and nothing else. Its calls are
             // removed from the response, so returning it would look like a completed answer with no content.
             var forced = FirstMessage(final)!;
-            if (forced["tool_calls"] is JsonArray { Count: > 0 } &&
-                string.IsNullOrWhiteSpace(ContentText(forced["content"])) &&
-                string.IsNullOrWhiteSpace(GetString(forced["refusal"])))
+            if (ReportsToolCalls(final, forced) && !HasAnswer(forced))
             {
                 throw new InferenceException(
                     "The model requested more tools after the tool budget was exhausted and gave no answer.");
@@ -537,6 +544,14 @@ public sealed class AgentLoop
         (response["choices"] as JsonArray) is { Count: > 0 } choices && choices[0] is JsonObject choice
             ? GetString(choice["finish_reason"])
             : null;
+
+    // finish_reason "tool_calls", or a non-empty tool_calls array, whether or not its entries can run.
+    private static bool ReportsToolCalls(JsonObject response, JsonObject message) =>
+        FinishReason(response) == "tool_calls" || message["tool_calls"] is JsonArray { Count: > 0 };
+
+    // Text content or a refusal: something the client can be given as the answer.
+    private static bool HasAnswer(JsonObject message) =>
+        !string.IsNullOrWhiteSpace(ContentText(message["content"])) || !string.IsNullOrWhiteSpace(GetString(message["refusal"]));
 
     private static JsonObject ToolMessage(string id, string content) =>
         new() { ["role"] = "tool", ["tool_call_id"] = id, ["content"] = content };
