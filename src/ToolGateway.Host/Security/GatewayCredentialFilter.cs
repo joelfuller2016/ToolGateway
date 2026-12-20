@@ -1,0 +1,54 @@
+namespace ToolGateway.Host.Security;
+
+/// <summary>
+/// Removes the gateway's own credential from requests the proxy forwards. A gateway API key or an OAuth token
+/// issued for the gateway must never reach a proxied backend, and it must not take the place of the credential
+/// configured for that backend in its default headers.
+/// </summary>
+public sealed class GatewayCredentialFilter
+{
+    private const string AuthorizationHeader = "Authorization";
+    private const string BearerPrefix = "Bearer ";
+
+    /// <summary>Creates the filter for the authentication schemes configured at startup.</summary>
+    /// <param name="jwtEnabled">True when OAuth JWT bearer authentication is configured (<c>Auth:Jwt:Authority</c> set).</param>
+    public GatewayCredentialFilter(bool jwtEnabled) => JwtEnabled = jwtEnabled;
+
+    /// <summary>True when OAuth JWT bearer authentication is configured.</summary>
+    public bool JwtEnabled { get; }
+
+    /// <summary>
+    /// Removes the gateway credential from <paramref name="outgoing"/>: <c>X-API-Key</c> always, and
+    /// <c>Authorization</c> when <paramref name="incoming"/> used it to authenticate with the gateway. An
+    /// <c>Authorization</c> header the client sent for the backend (alongside <c>X-API-Key</c>, or as a direct
+    /// local caller) is kept.
+    /// </summary>
+    public void RemoveGatewayCredentials(HttpRequest incoming, HttpRequestMessage outgoing)
+    {
+        ArgumentNullException.ThrowIfNull(incoming);
+        ArgumentNullException.ThrowIfNull(outgoing);
+
+        outgoing.Headers.Remove(ApiKeyAuthenticationHandler.HeaderName);
+        if (AuthorizationCarriesGatewayCredential(incoming))
+            outgoing.Headers.Remove(AuthorizationHeader);
+    }
+
+    /// <summary>
+    /// True when the gateway authenticates the request with its <c>Authorization</c> header, mirroring
+    /// <see cref="GatewayAuthExtensions.SelectScheme"/>: <c>X-API-Key</c> takes precedence; otherwise a bearer
+    /// gateway key goes to the API key handler and, with JWT enabled, any other bearer token to JWT validation.
+    /// </summary>
+    internal bool AuthorizationCarriesGatewayCredential(HttpRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (request.Headers.ContainsKey(ApiKeyAuthenticationHandler.HeaderName))
+            return false;
+
+        var authorization = request.Headers.Authorization.ToString();
+        if (!authorization.StartsWith(BearerPrefix, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return JwtEnabled || ApiKeyHasher.IsGatewayKey(authorization[BearerPrefix.Length..].Trim());
+    }
+}

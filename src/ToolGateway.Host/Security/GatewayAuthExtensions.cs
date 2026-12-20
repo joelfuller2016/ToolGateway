@@ -45,6 +45,9 @@ public static class GatewayAuthExtensions
 
         var jwtEnabled = !string.IsNullOrWhiteSpace(authOptions.Jwt?.Authority);
 
+        // The proxy strips whichever credential the scheme selection below authenticates with.
+        services.AddSingleton(new GatewayCredentialFilter(jwtEnabled));
+
         var authentication = services
             .AddAuthentication(PolicySchemeName)
             .AddPolicyScheme(PolicySchemeName, "API key or OAuth bearer token", options =>

@@ -892,6 +892,7 @@ app.Map("/proxy/{apiName}/{**catchAll}", async (
     HttpContext httpContext,
     IHttpForwarder forwarder,
     ProxyApiRegistry registry,
+    GatewayCredentialFilter credentialFilter,
     string apiName,
     string? catchAll) =>
 {
@@ -924,8 +925,8 @@ app.Map("/proxy/{apiName}/{**catchAll}", async (
         httpContext.Request.Path = remainder.HasValue ? remainder : "/";
     }
 
-    // Custom transformer injects default headers on the outgoing request
-    var transformer = new ProxyHttpTransformer(apiName, apiConfig.DefaultHeaders);
+    // Custom transformer drops the gateway's own credential and injects default headers on the outgoing request
+    var transformer = new ProxyHttpTransformer(apiName, apiConfig.DefaultHeaders, credentialFilter);
 
     var error = await forwarder.SendAsync(httpContext, apiConfig.BaseUrl.TrimEnd('/'),
         proxyHttpClient, requestConfig, transformer);
