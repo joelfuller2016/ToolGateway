@@ -54,8 +54,9 @@ health URL alone does not configure the Python backend's inference providers.
 
 ## Evaluation before enabling extra loops
 
-Keep SelfImprover and AI Counsel opt-in. No quality or speed improvement is asserted by
-the deterministic budget tests. Before changing this default, compare at least ten real
+Keep SelfImprover and AI Counsel opt-in. Their live tests, which call ZeroRouter or the
+Python backend, pass as skipped while the plugin is disabled. No quality or speed improvement
+is asserted by the deterministic budget tests. Before changing this default, compare at least ten real
 tasks, including a calculation with a known answer, code with runnable checks, a sourced
 question checked against its retrieved document, and representative project work.
 
