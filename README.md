@@ -61,3 +61,5 @@ forwards authenticated `/mcp` requests and keeps the remaining host routes local
 See [component ownership and deployment boundaries](docs/COMPONENT_OWNERSHIP.md)
 for the remote agent request path and responsibilities shared with ZeroRouter,
 Ollama, Open WebUI and KanbanFlow.
+
+Reasoning workflow triggers, call budgets and evaluation gates: [Reasoning workflows](docs/REASONING_WORKFLOWS.md).

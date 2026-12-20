@@ -67,7 +67,7 @@ public sealed class ResearchCacheExactMatchTest : IPluginTest<SelfImproverPlugin
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
             using var service = new SelfImproverService(NullLogger<SelfImproverService>.Instance,
-                Options.Create(new SelfImproverConfig { ZeroRouterUrl = address }), new SelfImproverDataService(factory));
+                Options.Create(new SelfImproverConfig { Enabled = true, ZeroRouterUrl = address }), new SelfImproverDataService(factory));
 
             var hit = await service.ResearchAsync(new ResearchRequest("kubernetes Autoscaling", null), ct);
             Check(hit.FromCache && calls == 0 && await CountAsync(factory, ct) == 8,

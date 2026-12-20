@@ -85,14 +85,16 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
             [$"{Section}:Agent:DefaultModelId"] = "local-agent",
             [$"{Section}:Agent:AlwaysIncludeTools:0"] = "time__get_current_time",
             [$"{Section}:Agent:StreamKeepAliveInterval"] = "00:00:10",
-            [$"{Section}:Agent:ToolRoundTemperature"] = "0.5"
+            [$"{Section}:Agent:ToolRoundTemperature"] = "0.5",
+            [$"{Section}:Agent:MaxModelCalls"] = "4",
+            [$"{Section}:Agent:RequestTimeoutSeconds"] = "120"
         });
         var validErrors = ToolAgentConfigValidator.Validate(valid);
         Check(validErrors.Count == 0, $"Valid in-memory settings reported errors: [{string.Join("; ", validErrors)}]");
         Check(valid.McpServers.Count >= 2 && valid.McpServers[0].IncludeTools.SequenceEqual(["get_current_time"]) &&
               valid.McpServers[1].Transport == McpTransportKind.Http && valid.McpServers[1].Headers["Authorization"] == "Bearer token",
             "Valid in-memory settings did not bind as configured");
-        Check(valid.Agent is { StreamKeepAliveInterval.TotalSeconds: 10, ToolRoundTemperature: 0.5, DefaultModelId: "local-agent" } &&
+        Check(valid.Agent is { StreamKeepAliveInterval.TotalSeconds: 10, ToolRoundTemperature: 0.5, DefaultModelId: "local-agent", MaxModelCalls: 4, RequestTimeoutSeconds: 120 } &&
               valid.Agent.Models is [{ Id: "local-agent", MaxToolRounds: 3 }] && valid.Agent.AlwaysIncludeTools.SequenceEqual(["time__get_current_time"]),
             "Valid agent settings did not bind as configured");
 
@@ -102,14 +104,15 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
               {"Name":"remote","Transport":"Http","Url":"https://mcp.example.com/mcp","Headers":{"Authorization":"Bearer token"}},
               {"Name":"draft","Enabled":false,"Transport":"StreamableHttp","Unknown":1}
             ],"Agent":{"Models":[{"Id":"local-agent","InferenceModel":"ollama/gpt-oss:20b","MaxToolRounds":3}],
-              "DefaultModelId":"local-agent","StreamKeepAliveInterval":"00:00:10","ToolRoundTemperature":0.5}}}}
+              "DefaultModelId":"local-agent","StreamKeepAliveInterval":"00:00:10","ToolRoundTemperature":0.5,
+              "MaxModelCalls":4,"RequestTimeoutSeconds":120}}}}
             """);
         var validJsonErrors = ToolAgentConfigValidator.Validate(validJson);
         Check(validJsonErrors.Count == 0, $"Valid JSON settings reported errors: [{string.Join("; ", validJsonErrors)}]");
         Check(validJson.ToolCallTimeoutSeconds == 30 && validJson.McpServers.Count == 2 &&
               validJson.McpServers[0].IncludeTools.SequenceEqual(["get_current_time"]) && validJson.McpServers[0].Arguments.Count == 0,
             "Valid JSON settings did not bind as configured");
-        Check(validJson.Agent is { StreamKeepAliveInterval.TotalSeconds: 10, ToolRoundTemperature: 0.5 } &&
+        Check(validJson.Agent is { StreamKeepAliveInterval.TotalSeconds: 10, ToolRoundTemperature: 0.5, MaxModelCalls: 4, RequestTimeoutSeconds: 120 } &&
               validJson.Agent.Models is [{ Id: "local-agent", MaxToolRounds: 3 }],
             "Valid JSON agent settings did not bind as configured");
         var validPlugin = new ToolAgentPlugin(NullLogger<ToolAgentPlugin>.Instance);
@@ -269,6 +272,12 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
         // These convert, so the shape check passes them; the agent validator must not.
         yield return ("agent temperature NaN", Plugin(("Agent:ToolRoundTemperature", "NaN")), "must be a finite number between 0 and 2");
         yield return ("agent temperature infinite", Plugin(("Agent:ToolRoundTemperature", "Infinity")), "must be a finite number between 0 and 2");
+        // The total call budget and request deadline are agent settings like the others: their shape is checked, and a
+        // value that converts but is out of range fails the agent validator.
+        yield return ("agent MaxModelCalls not a number", Plugin(("Agent:MaxModelCalls", "six")), "Agent.MaxModelCalls: 'six' must be a whole number");
+        yield return ("agent RequestTimeoutSeconds as a list", Plugin(("Agent:RequestTimeoutSeconds:0", "600")), "Agent.RequestTimeoutSeconds: must be a single value");
+        yield return ("agent MaxModelCalls above its ceiling", Plugin(("Agent:MaxModelCalls", "22")), "Agent.MaxModelCalls 22 must be between 1 and 21");
+        yield return ("agent RequestTimeoutSeconds zero", Plugin(("Agent:RequestTimeoutSeconds", "0")), "Agent.RequestTimeoutSeconds 0 must be between 1 and 1800");
         yield return ("unknown agent setting", Plugin(("Agent:MaxTools", "4")), "Agent.MaxTools: unknown setting");
         yield return ("agent Models as a single value", Plugin(("Agent:Models", "local-agent")), "Agent.Models: must be a list, not a single value");
         yield return ("unknown model setting", Plugin(("Agent:Models:0:Id", "m"), ("Agent:Models:0:InferenceModel", "x"), ("Agent:Models:0:Rounds", "2")),
@@ -290,6 +299,8 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
         yield return ("JSON server Enabled as an array", Server("""  "Enabled":[false]  """), "McpServers['time'].Enabled: must be a single value");
         yield return ("JSON IncludeTools of objects", Server("""  "IncludeTools":[{"Name":"get_current_time"}]  """), "McpServers['time'].IncludeTools[0]: must be a single value");
         yield return ("JSON IncludeTools as a string", Server("""  "IncludeTools":"get_current_time"  """), "McpServers['time'].IncludeTools: must be a list, not a single value");
+        yield return ("JSON agent MaxModelCalls as an object", """{"Plugins":{"ToolAgent":{"Agent":{"MaxModelCalls":{"Value":4}}}}}""",
+            "Agent.MaxModelCalls: must be a single value");
         yield return ("JSON plugin Enabled as an array", """{"Plugins":{"ToolAgent":{"Enabled":[false]}}}""", "Enabled: must be a single value");
     }
 

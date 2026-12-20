@@ -29,7 +29,7 @@ public sealed class ResearchInferenceFallbackTest : IPluginTest<SelfImproverPlug
         var fetcher = new ResearchFetcherFake { Documents = [new(url, "Measured value: 42", DateTimeOffset.UtcNow, null)] };
         using var inference = new ScriptedInferenceHandler();
         using var service = new SelfImproverService(NullLogger<SelfImproverService>.Instance,
-            Options.Create(new SelfImproverConfig()), data, fetcher, inference);
+            Options.Create(new SelfImproverConfig { Enabled = true }), data, fetcher, inference);
 
         static HttpResponseMessage Json(string body, HttpStatusCode status = HttpStatusCode.OK) =>
             new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };

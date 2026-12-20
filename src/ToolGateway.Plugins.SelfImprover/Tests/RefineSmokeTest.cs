@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
 
@@ -9,7 +10,13 @@ namespace ToolGateway.Plugins.SelfImprover.Tests;
 public sealed class RefineSmokeTest : IPluginTest<SelfImproverPlugin>
 {
     private readonly IHttpClientFactory _httpClientFactory;
-    public RefineSmokeTest(IHttpClientFactory httpClientFactory) => _httpClientFactory = httpClientFactory;
+    private readonly SelfImproverConfig _config;
+
+    public RefineSmokeTest(IHttpClientFactory httpClientFactory, IOptions<SelfImproverConfig> config)
+    {
+        _httpClientFactory = httpClientFactory;
+        _config = config.Value;
+    }
 
     public string TestName => "refine-smoke";
     public string Description => "Submits a refinement request and verifies output, score, iterations, and history";
@@ -18,6 +25,9 @@ public sealed class RefineSmokeTest : IPluginTest<SelfImproverPlugin>
 
     public async Task<TestResult> RunAsync(CancellationToken ct)
     {
+        if (LiveTestGate.SkipWhenDisabled(_config, this) is { } skipped)
+            return skipped;
+
         var sw = Stopwatch.StartNew();
         try
         {

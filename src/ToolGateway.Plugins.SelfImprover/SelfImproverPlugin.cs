@@ -47,7 +47,15 @@ public sealed class SelfImproverPlugin : PluginBase<SelfImproverConfig>
     public override void RegisterRoutes(IEndpointRouteBuilder routes)
     {
         var group = routes.MapGroup("/api/self-improver")
-            .WithTags("SelfImproverAI");
+            .WithTags("SelfImproverAI")
+            .AddEndpointFilter(async (context, next) =>
+            {
+                try { return await next(context); }
+                catch (OperationCanceledException) when (!context.HttpContext.RequestAborted.IsCancellationRequested)
+                {
+                    return Results.Json(new { error = "Workflow request deadline exceeded." }, statusCode: 504);
+                }
+            });
 
         // ── POST /refine ──────────────────────────────────────────────
         group.MapPost("/refine", async Task<IResult> (

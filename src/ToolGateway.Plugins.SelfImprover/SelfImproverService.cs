@@ -56,7 +56,9 @@ public sealed partial class SelfImproverService : IDisposable
         _researchSources = researchSources;
         _httpClient = inferenceHandler is null ? new HttpClient() : new HttpClient(inferenceHandler, disposeHandler: false);
         _httpClient.BaseAddress = new Uri(_config.ZeroRouterUrl.TrimEnd('/'));
-        _httpClient.Timeout = TimeSpan.FromSeconds(_config.TimeoutSeconds + 10);
+        _httpClient.Timeout = TimeSpan.FromSeconds(Math.Clamp(_config.TimeoutSeconds, 1, 1800));
+        if (!string.IsNullOrWhiteSpace(_config.ZeroRouterApiKey))
+            _httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _config.ZeroRouterApiKey);
     }
 
     /// <summary>
@@ -104,9 +106,15 @@ public sealed partial class SelfImproverService : IDisposable
     /// </summary>
     public async Task<RefineResponse> RefineAsync(RefineRequest request, CancellationToken ct = default)
     {
+        using var workflow = BeginBudget(ct);
+        ct = workflow.Token;
         var sw = Stopwatch.StartNew();
         var model = request.Model ?? await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
         var maxIter = request.MaxIterations ?? await GetIntSettingAsync("MaxRefineIterations", _config.MaxRefineIterations, ct);
+        var affordableIterations = workflow.RemainingCalls / 2;
+        if (maxIter < 1 || affordableIterations < 1 || request.MaxIterations > affordableIterations)
+            throw new InvalidOperationException("Requested refinement exceeds the model-call budget (two calls per iteration).");
+        maxIter = Math.Min(maxIter, affordableIterations);
         var scoreThreshold = await GetIntSettingAsync("ScoreThreshold", _config.ScoreThreshold, ct);
         var criteria = request.Criteria ?? "quality, accuracy, completeness, clarity";
         var history = new List<RefineIteration>();
@@ -176,7 +184,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new RefineResponse(best.Output, best.Score, history.Count, best.Critique, history);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("refine", null, null, request.Input, sw, model, ex, ct);
             throw;
@@ -193,6 +201,8 @@ public sealed partial class SelfImproverService : IDisposable
     /// </summary>
     public async Task<ReflectResponse> ReflectAsync(ReflectRequest request, CancellationToken ct = default)
     {
+        using var workflow = BeginBudget(ct);
+        ct = workflow.Token;
         var sw = Stopwatch.StartNew();
         var model = await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
 
@@ -232,7 +242,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new ReflectResponse(reflectionId, reflection, suggestedFix, rootCause);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("reflect", request.AppName, request.TaskType, request.Error, sw, model, ex, ct);
             throw;
@@ -249,6 +259,8 @@ public sealed partial class SelfImproverService : IDisposable
     /// </summary>
     public async Task<EvaluateResponse> EvaluateAsync(EvaluateRequest request, CancellationToken ct = default)
     {
+        using var workflow = BeginBudget(ct);
+        ct = workflow.Token;
         var sw = Stopwatch.StartNew();
         var model = request.Model ?? await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
 
@@ -277,7 +289,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new EvaluateResponse(score, explanation, strengths, weaknesses);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("evaluate", null, null, request.Output, sw, model, ex, ct);
             throw;
@@ -294,6 +306,8 @@ public sealed partial class SelfImproverService : IDisposable
     /// </summary>
     public async Task<LearnResponse> LearnAsync(LearnRequest request, CancellationToken ct = default)
     {
+        using var workflow = BeginBudget(ct);
+        ct = workflow.Token;
         var sw = Stopwatch.StartNew();
         var model = await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
         int? skillId = null;
@@ -369,7 +383,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new LearnResponse(true, summary, skillId, reflectionId);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("learn", request.AppName, request.TaskType, request.Input, sw, model, ex, ct);
             throw;
@@ -441,7 +455,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new RecallResponse(reflections, skills, activePrompt, sb.ToString());
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("recall", request.AppName, request.TaskType, request.Context, sw, null, ex, ct);
             throw;
@@ -462,8 +476,12 @@ public sealed partial class SelfImproverService : IDisposable
         if (request.Mode is not ("model_summary" or "sourced"))
             throw new InvalidOperationException("Research mode must be model_summary or sourced.");
         var sw = Stopwatch.StartNew();
+        // A disabled plugin keeps the disabled provenance response; no workflow starts, so nothing is retrieved or inferred.
         if (!_config.Enabled || !_config.EnableResearch)
             return Disabled("Research is disabled in configuration.");
+
+        using var workflow = BeginBudget(ct);
+        ct = workflow.Token;
 
         // The settings page saves the research switch at runtime. It is read fresh, not from the 30-second settings
         // cache, so turning research off stops the next request before any retrieval or inference; startup
@@ -531,7 +549,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new ResearchResponse(request.Query, summary, results, false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("research", null, null, request.Query, sw, model, ex, ct);
             throw;
@@ -551,6 +569,8 @@ public sealed partial class SelfImproverService : IDisposable
     /// </summary>
     public async Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
     {
+        using var workflow = BeginBudget(ct);
+        ct = workflow.Token;
         var sw = Stopwatch.StartNew();
         var model = request.Model ?? await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
 
@@ -567,7 +587,8 @@ public sealed partial class SelfImproverService : IDisposable
                 stream = false // streaming handled separately in the endpoint
             };
 
-            var response = await _httpClient.PostAsJsonAsync("/v1/chat/completions", payload, JsonOpts, ct);
+            _activeBudget.Value?.ConsumeCall();
+            using var response = await SendCompletionAsync(payload, HttpCompletionOption.ResponseContentRead, ct);
             response.EnsureSuccessStatusCode();
 
             var json = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
@@ -595,7 +616,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new ChatResponse(content, modelUsed, tokensUsed);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("chat", null, null,
                 request.Messages.LastOrDefault()?.Content, sw, model, ex, ct);
@@ -609,6 +630,7 @@ public sealed partial class SelfImproverService : IDisposable
     /// </summary>
     public async Task<HttpResponseMessage> ChatStreamAsync(ChatRequest request, CancellationToken ct = default)
     {
+        if (!_config.Enabled) throw new InvalidOperationException("SelfImprover is disabled; enable it explicitly after evaluation.");
         var model = request.Model ?? _config.DefaultModel;
 
         var messages = request.Messages.Select(m => new { role = m.Role, content = m.Content }).ToList();
@@ -622,12 +644,7 @@ public sealed partial class SelfImproverService : IDisposable
             stream = true
         };
 
-        var httpRequest = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions")
-        {
-            Content = JsonContent.Create(payload, options: JsonOpts)
-        };
-
-        var response = await _httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, ct);
+        var response = await SendCompletionAsync(payload, HttpCompletionOption.ResponseHeadersRead, ct);
         response.EnsureSuccessStatusCode();
         return response;
     }
@@ -636,6 +653,9 @@ public sealed partial class SelfImproverService : IDisposable
     // 8. EVOLVE PROMPT — OPRO-style prompt optimization
     // ────────────────────────────────────────────────────────────────────
 
+    /// <summary>Most variants one prompt evolution asks the model for.</summary>
+    private const int MaxPromptVariants = 3;
+
     /// <summary>
     /// Evolves a prompt using OPRO-style optimization: generates variant prompts,
     /// evaluates each against test cases, scores and ranks them, and saves the
@@ -643,9 +663,23 @@ public sealed partial class SelfImproverService : IDisposable
     /// </summary>
     public async Task<EvolvePromptResponse> EvolvePromptAsync(EvolvePromptRequest request, CancellationToken ct = default)
     {
+        using var workflow = BeginBudget(ct);
+        ct = workflow.Token;
+        if (request.TestCases is not { Count: > 0 })
+            throw new InvalidOperationException("Prompt evolution requires at least one test case.");
+
+        // One completion writes the variants; then every candidate, the current prompt included, takes two completions
+        // per test case (an output and its score). Only as many variants are requested as the budget can score, so a run
+        // that starts can save its result, and a run that cannot score one variant is refused before any inference.
+        var callsPerCandidate = 2 * request.TestCases.Count;
+        var candidateCount = Math.Min(MaxPromptVariants, (workflow.RemainingCalls - 1) / callsPerCandidate - 1);
+        if (candidateCount < 1)
+            throw new InvalidOperationException(
+                $"Prompt evolution exceeds the model-call budget: comparing one variant with the current prompt on " +
+                $"{request.TestCases.Count} test case(s) takes {1 + 2 * callsPerCandidate} calls; {workflow.RemainingCalls} are allowed.");
+
         var sw = Stopwatch.StartNew();
         var model = await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
-        const int candidateCount = 3;
 
         try
         {
@@ -677,6 +711,7 @@ public sealed partial class SelfImproverService : IDisposable
             {
                 foreach (var v in variantsArr.EnumerateArray())
                 {
+                    if (variants.Count == candidateCount) break; // extra variants would not fit the budget
                     var prompt = GetStringProp(v, "prompt", null);
                     if (prompt == null) continue;
                     var rationale = GetStringProp(v, "rationale", null);
@@ -760,7 +795,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new EvolvePromptResponse(versionId, best.PromptText, best.Score, generation, candidates);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("evolve-prompt", request.AppName, request.TaskType,
                 request.CurrentPrompt, sw, model, ex, ct);
@@ -783,6 +818,8 @@ public sealed partial class SelfImproverService : IDisposable
     /// </summary>
     public async Task<AutoImproveResponse> AutoImproveAsync(AutoImproveRequest request, CancellationToken ct = default)
     {
+        using var workflow = BeginBudget(ct);
+        ct = workflow.Token;
         var sw = Stopwatch.StartNew();
         var model = await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
         var maxCycles = request.MaxCycles ?? 3;
@@ -867,7 +904,7 @@ public sealed partial class SelfImproverService : IDisposable
                                 $"Suggested action: {issue.Action}"), ct);
                         reflectionsCreated.Add($"reflection-{reflectResult.ReflectionId}: {Truncate(issue.Pattern, 60)}");
                     }
-                    catch (Exception ex)
+                    catch (Exception ex) when (!StopsWorkflow(ex, ct))
                     {
                         _logger.LogWarning(ex, "Auto-improve: reflection failed for issue: {Pattern}", issue.Pattern);
                     }
@@ -887,7 +924,7 @@ public sealed partial class SelfImproverService : IDisposable
                             SuggestedActions: new List<string> { issue.Action }), ct);
                         plansCreated.Add($"plan-{planId}: {Truncate(issue.Pattern, 60)}");
                     }
-                    catch (Exception ex)
+                    catch (Exception ex) when (!StopsWorkflow(ex, ct))
                     {
                         _logger.LogWarning(ex, "Auto-improve: plan creation failed for: {Pattern}", issue.Pattern);
                     }
@@ -908,7 +945,7 @@ public sealed partial class SelfImproverService : IDisposable
                         $"Root cause: {topIssue.RootCause}. Action: {topIssue.Action}"), ct);
                     actionsExecuted.Add($"learned: {learnResult.Summary}");
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!StopsWorkflow(ex, ct))
                 {
                     _logger.LogWarning(ex, "Auto-improve: learn failed");
                 }
@@ -922,7 +959,7 @@ public sealed partial class SelfImproverService : IDisposable
                         0.8, "auto-improve", ct);
                     actionsExecuted.Add($"memorized: {Truncate(topIssue.Pattern, 60)}");
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!StopsWorkflow(ex, ct))
                 {
                     _logger.LogWarning(ex, "Auto-improve: memory save failed");
                 }
@@ -967,7 +1004,7 @@ public sealed partial class SelfImproverService : IDisposable
 
             return new AutoImproveResponse(cycles.Count, cycles, summary);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!StopsWorkflow(ex, ct))
         {
             await LogErrorAsync("auto-improve", "self-improver", null,
                 request.FocusArea, sw, model, ex, ct);
@@ -1113,7 +1150,8 @@ public sealed partial class SelfImproverService : IDisposable
             ? new { model, messages, temperature = _config.Temperature, max_tokens = _config.MaxTokens, response_format = new { type = "json_object" } }
             : new { model, messages, temperature = _config.Temperature, max_tokens = _config.MaxTokens };
 
-        var response = await _httpClient.PostAsJsonAsync("/v1/chat/completions", payload, JsonOpts, ct);
+        _activeBudget.Value?.ConsumeCall();
+        using var response = await SendCompletionAsync(payload, HttpCompletionOption.ResponseContentRead, ct);
         response.EnsureSuccessStatusCode();
 
         var json = await response.Content.ReadFromJsonAsync<JsonElement>(ct);

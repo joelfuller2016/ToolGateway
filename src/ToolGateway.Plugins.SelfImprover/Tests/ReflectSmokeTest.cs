@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
 
@@ -9,7 +10,13 @@ namespace ToolGateway.Plugins.SelfImprover.Tests;
 public sealed class ReflectSmokeTest : IPluginTest<SelfImproverPlugin>
 {
     private readonly IHttpClientFactory _httpClientFactory;
-    public ReflectSmokeTest(IHttpClientFactory httpClientFactory) => _httpClientFactory = httpClientFactory;
+    private readonly SelfImproverConfig _config;
+
+    public ReflectSmokeTest(IHttpClientFactory httpClientFactory, IOptions<SelfImproverConfig> config)
+    {
+        _httpClientFactory = httpClientFactory;
+        _config = config.Value;
+    }
 
     public string TestName => "reflect-smoke";
     public string Description => "Submits an error for reflection and verifies reflectionId, reflection text, and root cause or suggested fix";
@@ -18,6 +25,9 @@ public sealed class ReflectSmokeTest : IPluginTest<SelfImproverPlugin>
 
     public async Task<TestResult> RunAsync(CancellationToken ct)
     {
+        if (LiveTestGate.SkipWhenDisabled(_config, this) is { } skipped)
+            return skipped;
+
         var sw = Stopwatch.StartNew();
         try
         {

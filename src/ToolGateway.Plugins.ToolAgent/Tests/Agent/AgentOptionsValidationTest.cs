@@ -77,6 +77,14 @@ public sealed class AgentOptionsValidationTest : IPluginTest<ToolAgentPlugin>
         // Every numeric range: both accepted endpoints and both adjacent rejections, each isolated from a valid baseline.
         var boundaries = new (string Case, Action<AgentOptions> Apply, string? ExpectedErrorPrefix)[]
         {
+            ("MaxModelCalls=0", o => o.MaxModelCalls = 0, "Agent.MaxModelCalls "),
+            ("MaxModelCalls=22", o => o.MaxModelCalls = 22, "Agent.MaxModelCalls "),
+            ("MaxModelCalls=1", o => o.MaxModelCalls = 1, null),
+            ("MaxModelCalls=21", o => o.MaxModelCalls = 21, null),
+            ("RequestTimeoutSeconds=0", o => o.RequestTimeoutSeconds = 0, "Agent.RequestTimeoutSeconds "),
+            ("RequestTimeoutSeconds=1801", o => o.RequestTimeoutSeconds = 1801, "Agent.RequestTimeoutSeconds "),
+            ("RequestTimeoutSeconds=1", o => o.RequestTimeoutSeconds = 1, null),
+            ("RequestTimeoutSeconds=1800", o => o.RequestTimeoutSeconds = 1800, null),
             ("InferenceTimeoutSeconds=5", o => o.InferenceTimeoutSeconds = 5, null),
             ("InferenceTimeoutSeconds=1800", o => o.InferenceTimeoutSeconds = 1800, null),
             ("InferenceTimeoutSeconds=4", o => o.InferenceTimeoutSeconds = 4, "Agent.InferenceTimeoutSeconds "),

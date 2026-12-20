@@ -28,7 +28,7 @@ public sealed class ResearchCitationValidationTest : IPluginTest<SelfImproverPlu
         var fetcher = new ResearchFetcherFake();
         using var inference = new ResearchInferenceFake();
         using var service = new SelfImproverService(NullLogger<SelfImproverService>.Instance,
-            Options.Create(new SelfImproverConfig()), data, fetcher, inference);
+            Options.Create(new SelfImproverConfig { Enabled = true }), data, fetcher, inference);
 
         async Task ExpectAsync(string answer, bool kept, params string[] urls)
         {

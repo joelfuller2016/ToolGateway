@@ -29,7 +29,7 @@ public sealed class ResearchSettingsToggleTest : IPluginTest<SelfImproverPlugin>
         var fetcher = new ResearchFetcherFake { Documents = [new(url, "Measured value: 42", DateTimeOffset.UtcNow, null)] };
         using var inference = new ResearchInferenceFake();
         using var service = new SelfImproverService(NullLogger<SelfImproverService>.Instance,
-            Options.Create(new SelfImproverConfig()), data, fetcher, inference);
+            Options.Create(new SelfImproverConfig { Enabled = true }), data, fetcher, inference);
 
         // Off in saved settings while the startup configuration leaves research on.
         state.Settings = new() { ["SelfImprover:EnableResearch"] = "false" };
@@ -63,7 +63,7 @@ public sealed class ResearchSettingsToggleTest : IPluginTest<SelfImproverPlugin>
 
         // Startup configuration stays a hard disable even when the saved switch is on.
         using var hardOff = new SelfImproverService(NullLogger<SelfImproverService>.Instance,
-            Options.Create(new SelfImproverConfig { EnableResearch = false }), data, fetcher, inference);
+            Options.Create(new SelfImproverConfig { Enabled = true, EnableResearch = false }), data, fetcher, inference);
         state.Settings = new() { ["SelfImprover:EnableResearch"] = "true" };
         fetches = fetcher.Calls;
         var configOff = await hardOff.ResearchAsync(new("topic", [url], "sourced"), ct);

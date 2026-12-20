@@ -120,6 +120,10 @@ internal static class AgentEndpoints
             http.Response.ContentType = "application/json";
             await http.Response.WriteAsync(result.Response.ToJsonString(), ct).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            await WriteErrorAsync(http, StatusCodes.Status504GatewayTimeout, "Agent request deadline exceeded.", "request_timeout").ConfigureAwait(false);
+        }
         catch (InferenceException ex)
         {
             logger.LogWarning(ex, "Agent inference failed");
@@ -205,6 +209,12 @@ internal static class AgentEndpoints
         try
         {
             result = await run.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            await WriteDataAsync(http, new JsonObject { ["error"] = new JsonObject { ["message"] = "Agent request deadline exceeded.", ["type"] = "request_timeout" } }, ct).ConfigureAwait(false);
+            await WriteRawAsync(http, "data: [DONE]\n\n", ct).ConfigureAwait(false);
+            return;
         }
         catch (InferenceException ex)
         {

@@ -181,6 +181,19 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
             Check(status2f == 200 && S(JsonNode.Parse(body2f)?["choices"]?[0]?["logprobs"]?["content"]?[0]?["token"]) == "Hi.",
                 $"2e: the JSON response lost its log probabilities: {body2f}");
 
+            // 2g. A request deadline must produce a complete JSON or SSE error, not a truncated body.
+            config.Agent.RequestTimeoutSeconds = 1;
+            inference.Delay = TimeSpan.FromSeconds(10);
+            var (timeoutStatus, timeoutBody, _) = await PostAsync(client, """{"model":"agent-small","messages":[{"role":"user","content":"slow"}]}""", ct);
+            Check(timeoutStatus == 504 && ErrorType(timeoutBody) == "request_timeout",
+                $"2g: the request deadline returned status {timeoutStatus}, body {timeoutBody}, expected a JSON 504 request_timeout");
+            var (streamTimeoutStatus, streamTimeoutBody, _) = await PostAsync(client, """{"model":"agent-small","stream":true,"messages":[{"role":"user","content":"slow"}]}""", ct);
+            Check(streamTimeoutStatus == 200 && streamTimeoutBody.Contains("request_timeout", StringComparison.Ordinal) &&
+                  streamTimeoutBody.EndsWith("data: [DONE]\n\n", StringComparison.Ordinal),
+                $"2g: the streamed request deadline omitted its error or DONE terminator (status {streamTimeoutStatus}, body {streamTimeoutBody})");
+            config.Agent.RequestTimeoutSeconds = 600;
+            inference.Delay = TimeSpan.Zero;
+
             // 3. Passthrough stream when the client brings its own tools
             const string upstreamSse = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
             var upstreamRequestContent = new TrackingContent("{}");

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -70,6 +71,14 @@ public sealed class AiCounselService : IDisposable
         IReadOnlyList<(string adapter, string model)>? participants = null,
         CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+        if (!_config.Enabled) throw new InvalidOperationException("AI Counsel is disabled; enable it explicitly after evaluation.");
+        if (rounds < 1 || rounds > Math.Clamp(_config.MaxRounds, 1, 5))
+            throw new InvalidOperationException("Requested rounds exceed the deliberation budget.");
+        if (participants is not { Count: > 0 } || participants.Count > Math.Clamp(_config.MaxParticipants, 1, 4) ||
+            participants.Any(p => string.IsNullOrWhiteSpace(p.adapter) || string.IsNullOrWhiteSpace(p.model) ||
+                p.adapter.Contains(',') || p.adapter.Contains(':') || p.model.Contains(',')))
+            throw new InvalidOperationException("Deliberation requires explicit adapter/model participants within the configured budget.");
         var localPath = _config.LocalPath ?? throw new InvalidOperationException("LocalPath not configured");
         var pythonPath = _config.PythonPath;
 
@@ -120,26 +129,19 @@ public sealed class AiCounselService : IDisposable
         // Read stdout and stderr concurrently to prevent deadlock.
         // If we read them sequentially, a full stderr buffer blocks the process
         // from writing stdout, causing an indefinite hang.
-        var timeoutSeconds = _config.TimeoutSeconds > 0 ? _config.TimeoutSeconds : 120;
+        var timeoutSeconds = Math.Clamp(_config.TimeoutSeconds, 1, 600);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
         var stdoutTask = process.StandardOutput.ReadToEndAsync(cts.Token);
         var stderrTask = process.StandardError.ReadToEndAsync(cts.Token);
 
-        try
+        await AwaitOwnedProcessAsync(OutputAndExitAsync(), () => process.Kill(entireProcessTree: true), timeoutSeconds, _logger, ct);
+
+        async Task OutputAndExitAsync()
         {
             await Task.WhenAll(stdoutTask, stderrTask);
             await process.WaitForExitAsync(cts.Token);
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            // Our timeout fired, not the caller's cancellation
-            try { process.Kill(entireProcessTree: true); } catch { /* best effort */ }
-            var partialStderr = stderrTask.IsCompletedSuccessfully ? stderrTask.Result : "";
-            throw new TimeoutException(
-                $"ai-counsel deliberation timed out after {timeoutSeconds}s. " +
-                $"Stderr: {Truncate(partialStderr, 500)}");
         }
 
         var stdout = stdoutTask.Result;
@@ -153,6 +155,35 @@ public sealed class AiCounselService : IDisposable
 
         _logger.LogInformation("Deliberation completed successfully ({Bytes} bytes output)", stdout.Length);
         return stdout;
+    }
+
+    /// <summary>
+    /// Waits for an owned process's output and exit. When the wait is cancelled, by the caller or at the deadline, the
+    /// process tree is ended, then the caller's cancellation or a <see cref="TimeoutException"/> is reported. A failure
+    /// to end the tree (any exception <see cref="Process.Kill(bool)"/> documents) is logged and never replaces either.
+    /// </summary>
+    internal static async Task AwaitOwnedProcessAsync(
+        Task completion, Action endProcessTree, int timeoutSeconds, ILogger logger, CancellationToken ct)
+    {
+        try
+        {
+            await completion;
+        }
+        catch (OperationCanceledException)
+        {
+            // This process belongs to this request; cancellation must not leave it running.
+            try
+            {
+                endProcessTree();
+            }
+            catch (Exception ex) when (ex is Win32Exception or AggregateException or InvalidOperationException or NotSupportedException)
+            {
+                logger.LogWarning(ex, "Could not end the ai-counsel process tree after the deliberation was cancelled or timed out");
+            }
+
+            if (ct.IsCancellationRequested) throw;
+            throw new TimeoutException($"ai-counsel deliberation timed out after {timeoutSeconds}s.");
+        }
     }
 
     public void Dispose() => _httpClient.Dispose();

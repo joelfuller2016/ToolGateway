@@ -32,7 +32,7 @@ public sealed class ResearchProcessLogTest : IPluginTest<SelfImproverPlugin>
 
         var data = DispatchProxy.Create<ISelfImproverDataService, ResearchDataFake>();
         var state = (ResearchDataFake)(object)data;
-        var config = Options.Create(new SelfImproverConfig { DefaultModel = "test-model" });
+        var config = Options.Create(new SelfImproverConfig { Enabled = true, DefaultModel = "test-model" });
         var fetcher = new ResearchFetcherFake { Documents = [new(url, evidence, DateTimeOffset.UtcNow, null)] };
         using var inference = new ResearchInferenceFake { Answer = "The measured value is 42 [S1]." };
         using var service = new SelfImproverService(NullLogger<SelfImproverService>.Instance, config, data, fetcher, inference);

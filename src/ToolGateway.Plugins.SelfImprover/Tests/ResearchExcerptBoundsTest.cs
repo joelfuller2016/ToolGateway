@@ -31,7 +31,7 @@ public sealed class ResearchExcerptBoundsTest : IPluginTest<SelfImproverPlugin>
             var fetcher = new ResearchFetcherFake { Documents = [new(url, document, DateTimeOffset.UtcNow, null)] };
             using var inference = new ResearchInferenceFake();
             using var service = new SelfImproverService(NullLogger<SelfImproverService>.Instance,
-                Options.Create(new SelfImproverConfig { MaxResearchSourceChars = maxChars }), data, fetcher, inference);
+                Options.Create(new SelfImproverConfig { Enabled = true, MaxResearchSourceChars = maxChars }), data, fetcher, inference);
             var response = await service.ResearchAsync(new("topic", [url], "sourced"), ct);
             return (response.Sources.Single().Excerpt, inference.LastBody);
         }
