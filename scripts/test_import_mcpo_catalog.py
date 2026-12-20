@@ -20,6 +20,11 @@ def run_cli(source_text):
         return process, target.read_text(encoding="utf-8") if target.exists() else None
 
 
+def streamable(url, **settings):
+    """An mcpo Streamable HTTP entry. (mcpo reads a url without a type as SSE, which the catalog cannot keep.)"""
+    return {"type": "streamable-http", "url": url, **settings}
+
+
 class CatalogImportTests(unittest.TestCase):
     def test_stdio_preserves_arguments_environment_and_filters(self):
         result = convert({"mcpServers": {"files": {"command": "server", "args": ["C:/allowed root"],
@@ -30,16 +35,16 @@ class CatalogImportTests(unittest.TestCase):
         self.assertEqual(entry["IncludeTools"], ["read_file"])
 
     def test_http_preserves_auth_and_transport(self):
-        entry = convert({"mcpServers": {"kanban": {"url": "https://example.com/mcp", "type": "sse",
-            "headers": {"Authorization": "Bearer fixture"}}}})["Plugins"]["ToolAgent"]["McpServers"][0]
+        entry = convert({"mcpServers": {"kanban": streamable("https://example.com/mcp",
+            headers={"Authorization": "Bearer fixture"})}})["Plugins"]["ToolAgent"]["McpServers"][0]
         self.assertEqual(entry["Transport"], "Http")
         self.assertEqual(entry["Headers"]["Authorization"], "Bearer fixture")
 
-    def test_every_mcpo_remote_type_spelling_converts(self):
-        # mcpo's normalize_server_type accepts three spellings of Streamable HTTP; ToolAgent auto-detects SSE.
-        for transport in ["sse", "streamable-http", "streamable_http", "streamablehttp", "http"]:
+    def test_every_mcpo_streamable_http_spelling_converts(self):
+        # mcpo's normalize_server_type accepts three spellings of Streamable HTTP.
+        for transport in ["streamable-http", "streamable_http", "streamablehttp", "http"]:
             with self.subTest(transport=transport):
-                entry = convert({"mcpServers": {"remote": {"url": "https://example.com/mcp", "type": transport}}})[
+                entry = convert({"mcpServers": {"remote": streamable("https://example.com/mcp", type=transport)}})[
                     "Plugins"]["ToolAgent"]["McpServers"][0]
                 self.assertEqual((entry["Transport"], entry["Url"]), ("Http", "https://example.com/mcp"))
 
@@ -48,11 +53,11 @@ class CatalogImportTests(unittest.TestCase):
         longest = ".".join(["a" * 63] * 3 + ["b" * 61])
         for host in ["1" * 63 + ".example", longest]:
             with self.subTest(host=host):
-                self.assertEqual(len(convert({"mcpServers": {"remote": {"url": f"https://{host}/mcp"}}})["Plugins"]["ToolAgent"][
+                self.assertEqual(len(convert({"mcpServers": {"remote": streamable(f"https://{host}/mcp")}})["Plugins"]["ToolAgent"][
                     "McpServers"]), 1)
         for host in ["1" * 64 + ".example", "example." + "a" * 64, longest + "b"]:
             with self.subTest(host=host), self.assertRaises(CatalogError):
-                convert({"mcpServers": {"remote": {"url": f"https://{host}/mcp"}}})
+                convert({"mcpServers": {"remote": streamable(f"https://{host}/mcp")}})
 
     def test_numeric_hosts_must_be_plain_dotted_quads(self):
         # .NET's Uri reads all-numeric hosts in shorthand, octal, hex or one-number form as IPv4 and rewrites them,
@@ -60,10 +65,10 @@ class CatalogImportTests(unittest.TestCase):
         for host in ["127.1", "0x7f000001", "0x7f.0.0.1", "2130706433", "0177.0.0.1", "127.000.000.001", "1.2.3.4.5", "256.1.1.1",
                      "0x"]:
             with self.subTest(host=host), self.assertRaises(CatalogError):
-                convert({"mcpServers": {"remote": {"url": f"https://{host}/mcp"}}})
+                convert({"mcpServers": {"remote": streamable(f"https://{host}/mcp")}})
         for host in ["127.0.0.1", "10.20.30.40", "1e10.example", "0x7f.example", "123.example"]:
             with self.subTest(host=host):
-                self.assertEqual(len(convert({"mcpServers": {"remote": {"url": f"https://{host}/mcp"}}})["Plugins"]["ToolAgent"][
+                self.assertEqual(len(convert({"mcpServers": {"remote": streamable(f"https://{host}/mcp")}})["Plugins"]["ToolAgent"][
                     "McpServers"]), 1)
 
     def test_declared_type_must_match_the_connection_fields(self):
@@ -73,12 +78,19 @@ class CatalogImportTests(unittest.TestCase):
                        {"type": "stdio", "url": "https://example.com/mcp"}, {"type": 5, "url": "https://example.com/mcp"}]:
             with self.subTest(source=source), self.assertRaises(CatalogError):
                 convert({"mcpServers": {"bad": source}})
-        # A missing or null type means stdio for a command and SSE for a url, as in mcpo.
-        for source, transport in [({"type": "stdio", "command": "server"}, "Stdio"), ({"type": None, "command": "server"}, "Stdio"),
-                                  ({"type": None, "url": "https://example.com/mcp"}, "Http")]:
+        # A missing or null type means stdio for a command, as in mcpo.
+        for source in [{"type": "stdio", "command": "server"}, {"type": None, "command": "server"}]:
             with self.subTest(source=source):
                 self.assertEqual(convert({"mcpServers": {"ok": source}})["Plugins"]["ToolAgent"]["McpServers"][0]["Transport"],
-                                 transport)
+                                 "Stdio")
+
+    def test_sse_servers_are_refused(self):
+        # mcpo connects to an sse entry, and to a url without a type, with an SSE GET. The catalog has no SSE-only mode,
+        # and ToolAgent's auto-detection POSTs first and keeps any successful reply, such as a proxy's HTML page.
+        for source in [{"type": "sse", "url": "https://example.com/sse"}, {"url": "https://example.com/sse"},
+                       {"type": None, "url": "https://example.com/sse"}]:
+            with self.subTest(source=source), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"events": source}})
 
     def test_http_urls_are_limited_to_what_tool_agent_accepts(self):
         for url in ["https://example.com/mcp", "HTTPS://Example.com:8443/mcp", "https://example.com:/mcp",
@@ -86,7 +98,7 @@ class CatalogImportTests(unittest.TestCase):
                     "http://127.10.20.30/mcp", "http://[::1]:8000/mcp", "https://[2001:db8::1]/mcp",
                     "https://my_host.example/mcp"]:
             with self.subTest(url=url):
-                entry = convert({"mcpServers": {"remote": {"url": url}}})["Plugins"]["ToolAgent"]["McpServers"][0]
+                entry = convert({"mcpServers": {"remote": streamable(url)}})["Plugins"]["ToolAgent"]["McpServers"][0]
                 self.assertEqual(entry["Url"], url)
         # ToolAgentConfigValidator rejects these, and one invalid server stops the whole plugin.
         rejected_by_tool_agent = ["http://192.168.1.20:8000/mcp", "http://example.com/mcp", "http://localhost.:8000/mcp",
@@ -99,7 +111,7 @@ class CatalogImportTests(unittest.TestCase):
                    "https://@example.org/mcp"]
         for url in rejected_by_tool_agent + unclear:
             with self.subTest(url=url), self.assertRaises(CatalogError):
-                convert({"mcpServers": {"remote": {"url": url}}})
+                convert({"mcpServers": {"remote": streamable(url)}})
 
     def test_authentication_the_catalog_cannot_carry_is_rejected(self):
         remote = {"type": "streamable-http", "url": "https://example.com/mcp"}
@@ -117,7 +129,7 @@ class CatalogImportTests(unittest.TestCase):
 
     def test_header_and_environment_names_survive_aspnet_configuration(self):
         # The JSON configuration provider throws on keys that differ only in case and reads ':' as a section path.
-        for field, source in [("headers", {"url": "https://example.com/mcp"}), ("env", {"command": "server"})]:
+        for field, source in [("headers", streamable("https://example.com/mcp")), ("env", {"command": "server"})]:
             for names in [{"X-Test": "1", "x-test": "2"}, {"\u03c3": "1", "\u03c2": "2"}, {"A:B": "1"}, {"": "1"}]:
                 with self.subTest(field=field, names=names), self.assertRaises(CatalogError):
                     convert({"mcpServers": {"bad": {**source, field: names}}})
@@ -125,7 +137,7 @@ class CatalogImportTests(unittest.TestCase):
     def test_headers_must_be_sendable_by_the_mcp_transport(self):
         # The SDK adds Headers with HttpRequestHeaders.TryAddWithoutValidation, which refuses content headers and
         # non-token names; its own MCP headers would get a second value; .NET sends CR or LF raw and refuses non-ASCII.
-        remote = {"url": "https://example.com/mcp"}
+        remote = streamable("https://example.com/mcp")
         for headers in [{"Content-Type": "application/json"}, {"content-length": "1"}, {"Expires": "0"}, {"Allow": "GET"},
                         {"Accept": "text/plain"}, {"Mcp-Session-Id": "x"}, {"mcp-protocol-version": "2025-06-18"},
                         {"Last-Event-ID": "1"}, {"Mcp-Method": "x"}, {"Mcp-Param-Region": "x"}, {"X Api": "x"}, {"X-Api(1)": "x"},
@@ -171,16 +183,16 @@ class CatalogImportTests(unittest.TestCase):
                               ("http://localhost:80/mcp", "http://LOCALHOST/mcp"),
                               ("http://[0:0:0:0:0:0:0:1]:8000/mcp", "http://[::1]:8000/mcp")]:
             with self.subTest(first=first, second=second), self.assertRaises(CatalogError):
-                convert({"mcpServers": {"one": {"url": first}, "two": {"url": second}}})
+                convert({"mcpServers": {"one": streamable(first), "two": streamable(second)}})
         with self.assertRaises(CatalogError):
-            convert({"mcpServers": {"one": {"url": "https://example.org/mcp", "headers": {"Authorization": "Bearer a"}},
-                                    "two": {"url": "https://example.org/mcp", "headers": {"authorization": "Bearer a"}}}})
+            convert({"mcpServers": {"one": streamable("https://example.org/mcp", headers={"Authorization": "Bearer a"}),
+                                    "two": streamable("https://example.org/mcp", headers={"authorization": "Bearer a"})}})
         # Paths, ports, credential values and filters still describe distinct connections.
-        for first, second in [({"url": "https://example.org/mcp"}, {"url": "https://example.org/MCP"}),
-                              ({"url": "https://example.org/mcp"}, {"url": "https://example.org:8443/mcp"}),
-                              ({"url": "https://example.org/mcp", "headers": {"Authorization": "Bearer a"}},
-                               {"url": "https://example.org/mcp", "headers": {"Authorization": "Bearer b"}}),
-                              ({"url": "https://example.org/mcp"}, {"url": "https://example.org/mcp", "disabledTools": ["write"]})]:
+        for first, second in [(streamable("https://example.org/mcp"), streamable("https://example.org/MCP")),
+                              (streamable("https://example.org/mcp"), streamable("https://example.org:8443/mcp")),
+                              (streamable("https://example.org/mcp", headers={"Authorization": "Bearer a"}),
+                               streamable("https://example.org/mcp", headers={"Authorization": "Bearer b"})),
+                              (streamable("https://example.org/mcp"), streamable("https://example.org/mcp", disabledTools=["write"]))]:
             with self.subTest(first=first, second=second):
                 catalog = convert({"mcpServers": {"one": first, "two": second}})["Plugins"]["ToolAgent"]["McpServers"]
                 self.assertEqual(len(catalog), 2)
@@ -192,28 +204,28 @@ class CatalogImportTests(unittest.TestCase):
         for first, second in aliases + [("https://example.org/mcp?x=m", "https://example.org/mcp?x=%6D"),
                                         ("https://example.org/caf\u00e9", "https://example.org/caf%c3%a9")]:
             with self.subTest(first=first, second=second), self.assertRaises(CatalogError):
-                convert({"mcpServers": {"one": {"url": first}, "two": {"url": second}}})
+                convert({"mcpServers": {"one": streamable(first), "two": streamable(second)}})
         for first, second in [("https://example.org/mcp", "https://example.org/mcp/"), ("https://example.org/a%2Fb", "https://example.org/a/b"),
                               ("https://example.org/mcp?a=1", "https://example.org/mcp?a=2"),
                               ("https://example.org/mcp", "https://example.org/mcp?a=1")]:
             with self.subTest(first=first, second=second):
-                catalog = convert({"mcpServers": {"one": {"url": first}, "two": {"url": second}}})["Plugins"]["ToolAgent"]["McpServers"]
+                catalog = convert({"mcpServers": {"one": streamable(first), "two": streamable(second)}})["Plugins"]["ToolAgent"]["McpServers"]
                 self.assertEqual(len(catalog), 2)
         # After a "%" that starts no escape, .NET stops decoding the rest of the URL in a way not worth modelling.
         for url in ["https://example.org/100%", "https://example.org/a%zz/%61", "https://example.org/mcp?q=%4"]:
             with self.subTest(url=url), self.assertRaises(CatalogError):
-                convert({"mcpServers": {"one": {"url": url}}})
+                convert({"mcpServers": {"one": streamable(url)}})
 
     def test_http_paths_mean_the_same_to_httpx_and_dotnet(self):
         # mcpo's HTTPX sends %2E escapes and backslashes as written and drops the trailing slash when it removes a final
         # "..", while .NET's Uri decodes %2E, removes dot segments and reads "\" as "/".
         for path in ["/a/%2E%2E/mcp", "/a/%2e/mcp", "/a/.%2E/mcp", "/a/../mcp", "/./mcp", "/a/b/..", "/a/.", "/x\\mcp"]:
             with self.subTest(path=path), self.assertRaises(CatalogError):
-                convert({"mcpServers": {"remote": {"url": "https://example.org" + path}}})
+                convert({"mcpServers": {"remote": streamable("https://example.org" + path)}})
         # Other escapes, dots inside a segment and anything in the query mean the same to both.
         for path in ["/a%2Eb/mcp", "/.../mcp", "/..a/mcp", "/.well-known/mcp", "/%6dcp", "/mcp?next=../x", "/mcp?q=a\\b"]:
             with self.subTest(path=path):
-                entry = convert({"mcpServers": {"remote": {"url": "https://example.org" + path}}})["Plugins"]["ToolAgent"][
+                entry = convert({"mcpServers": {"remote": streamable("https://example.org" + path)}})["Plugins"]["ToolAgent"][
                     "McpServers"][0]
                 self.assertEqual(entry["Url"], "https://example.org" + path)
 
@@ -260,11 +272,11 @@ class CatalogImportTests(unittest.TestCase):
         # mcpo's validator accepts both and treats them like missing keys.
         local = convert({"mcpServers": {"local": {"command": "server", "cwd": None}}})["Plugins"]["ToolAgent"]["McpServers"][0]
         self.assertNotIn("WorkingDirectory", local)
-        remote = convert({"mcpServers": {"remote": {"url": "https://example.com/mcp", "headers": None}}})["Plugins"]["ToolAgent"][
+        remote = convert({"mcpServers": {"remote": streamable("https://example.com/mcp", headers=None)}})["Plugins"]["ToolAgent"][
             "McpServers"][0]
         self.assertEqual(remote["Headers"], {})
         # Other types are still rejected; mcpo fails on a null env itself.
-        for source in [{"command": "server", "cwd": 5}, {"url": "https://example.com/mcp", "headers": []},
+        for source in [{"command": "server", "cwd": 5}, streamable("https://example.com/mcp", headers=[]),
                        {"command": "server", "env": None}]:
             with self.subTest(source=source), self.assertRaises(CatalogError):
                 convert({"mcpServers": {"bad": source}})
@@ -308,7 +320,7 @@ class CatalogImportTests(unittest.TestCase):
 
     def test_malformed_or_ambiguous_input_fails(self):
         for source in [{"command": "x", "url": "https://example.com"}, {"command": "x", "args": "shell text"},
-                       {"url": "https://user:password@example.com/mcp"}, {"env": {}}, {"url": "file:///private"}]:
+                       streamable("https://user:password@example.com/mcp"), {"env": {}}, streamable("file:///private")]:
             with self.subTest(source=source), self.assertRaises(ValueError):
                 convert({"mcpServers": {"bad": source}})
 
@@ -324,8 +336,8 @@ class CatalogImportTests(unittest.TestCase):
                 write_private_output(root / "another.json", {})
 
     def test_cli_writes_catalog_without_printing_values(self):
-        process, output = run_cli(json.dumps({"mcpServers": {"kanban": {"url": "https://example.com/mcp",
-            "headers": {"Authorization": "Bearer fixture-secret"}}, "retired": {"disabled": True}}}))
+        process, output = run_cli(json.dumps({"mcpServers": {"kanban": streamable("https://example.com/mcp",
+            headers={"Authorization": "Bearer fixture-secret"}), "retired": {"disabled": True}}}))
         self.assertEqual(process.returncode, 0)
         self.assertIn("Converted 1 enabled MCP sources; left out 1 disabled.", process.stdout)
         self.assertNotIn("fixture-secret", process.stdout + process.stderr)
@@ -334,7 +346,7 @@ class CatalogImportTests(unittest.TestCase):
 
     def test_cli_names_the_failed_rule_and_entry_but_no_values(self):
         process, output = run_cli(json.dumps({"mcpServers": {"time": {"command": "server"},
-            "secret-name": {"url": "file:///fixture-secret"}}}))
+            "secret-name": streamable("file:///fixture-secret")}}))
         self.assertEqual(process.returncode, 2)
         self.assertIsNone(output)
         self.assertIn("mcpServers entry 2: Use an HTTP(S) URL", process.stderr)
