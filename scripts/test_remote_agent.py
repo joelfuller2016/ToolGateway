@@ -180,6 +180,20 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertEqual(config["Urls"], started[0][started[0].index("--urls") + 1])
 
+    def test_launcher_pins_the_isolation_settings_on_the_command_line(self):
+        with staged_release() as (root, config):
+            code, started = launch(root)
+        command = set(started[0])
+        flags = {f"--Plugins:{name}:{flag}={'true' if (name, flag) == ('ToolAgent', 'Enabled') else 'false'}"
+                 for name in config["Plugins"] for flag in run_dell_agent.STARTUP_FLAGS}
+        self.assertEqual(0, code)
+        self.assertTrue({"--Plugins:OpenCli:DaemonAutoStart=false", "--Plugins:FlareSolverr:AutoStart=false"} <= flags)
+        self.assertTrue(flags <= command)
+        self.assertTrue({"--Auth:Enabled=true", "--Auth:TrustLoopbackForInternal=false", "--Auth:ApiKeys:0:Name=dell-agent-client",
+                         "--Auth:ApiKeys:0:Enabled=true", "--Auth:ApiKeys:0:KeyHash=" + config["Auth"]["ApiKeys"][0]["KeyHash"],
+                         "--Auth:ApiKeys:0:Scopes:0=chat", "--Auth:Jwt:Authority="} <= command)
+        self.assertNotIn("--Auth:ApiKeys:0:Scopes:1", " ".join(started[0]))
+
     def test_launcher_refuses_a_release_whose_files_differ_from_the_manifest(self):
         def rewrite(change):
             def apply(root, config):

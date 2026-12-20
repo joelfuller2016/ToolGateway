@@ -6,6 +6,27 @@ import re
 import subprocess
 from stage_dell_agent import file_hashes, runtime_environment
 
+STARTUP_FLAGS = ("Enabled", "AutoStart", "DaemonAutoStart", "ContainerAutoStart")
+
+
+def configuration_arguments(key, value):
+    """Flatten a staged JSON value into the --Key=value form of .NET command-line configuration."""
+    if isinstance(value, dict):
+        return [argument for name, item in value.items() for argument in configuration_arguments(f"{key}:{name}", item)]
+    if isinstance(value, list):
+        return [argument for index, item in enumerate(value) for argument in configuration_arguments(f"{key}:{index}", item)]
+    return [f"--{key}=" + ("" if value is None else str(value).lower() if isinstance(value, bool) else str(value))]
+
+
+def isolation_arguments(listener, config):
+    """Pin the isolation settings on the command line, which outranks every file and environment variable."""
+    arguments = ["--urls", listener]
+    for name in config["Plugins"]:
+        for flag in STARTUP_FLAGS:
+            arguments.append(f"--Plugins:{name}:{flag}={str(name == 'ToolAgent' and flag == 'Enabled').lower()}")
+    # An empty authority keeps JWT bearer off, as staged; a staged Jwt entry would follow and take precedence.
+    return arguments + ["--Auth:Jwt:Authority="] + configuration_arguments("Auth", config["Auth"])
+
 
 def configuration_keys(value, prefix=""):
     """Yield the lowercase keys .NET reads from a JSON value; a ':' inside a property name also nests."""
@@ -47,13 +68,13 @@ def main():
     args = parser.parse_args()
     root = args.release.resolve()
     manifest = json.loads((root / "release.json").read_text(encoding="utf-8"))
-    check_release(root, manifest)
+    config = check_release(root, manifest)
     if args.check:
         print(json.dumps({"revision": manifest["revision"], "files_verified": len(manifest["files_sha256"])}))
         return
     with (root / "candidate.log").open("a", encoding="utf-8") as log:
         process = subprocess.Popen(["dotnet", str(root / "ToolGateway.Host.dll"), "--contentRoot", str(root),
-                                    "--urls", manifest["listener"]], cwd=root, env=runtime_environment(),
+                                    *isolation_arguments(manifest["listener"], config)], cwd=root, env=runtime_environment(),
                                    stdout=log, stderr=subprocess.STDOUT)
         try:
             raise SystemExit(process.wait())

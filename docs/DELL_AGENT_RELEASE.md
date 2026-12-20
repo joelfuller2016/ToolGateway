@@ -51,6 +51,10 @@ that enable OpenCli with a checkout in the user's profile. The release may conta
 `appsettings.*.json` file, which the host would layer over the staged settings. The
 recorded listener must be on `http://127.0.0.1`, and the staged configuration may
 define no Kestrel settings in any key form, because Kestrel endpoints replace `--urls`.
+As defense in depth, the launch also passes the isolation settings as command-line
+configuration, which outranks every file and environment variable: the listener,
+`Enabled` and every AutoStart flag of each staged plugin (only ToolAgent on), the staged
+`Auth` profile, and an empty `Auth:Jwt:Authority`, which keeps JWT bearer off.
 
 In another terminal, first check authentication/models without generating:
 
