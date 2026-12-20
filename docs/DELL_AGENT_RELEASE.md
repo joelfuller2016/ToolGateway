@@ -62,8 +62,10 @@ and a missing, extra or changed file stops the launcher before anything starts.
 `appsettings.json`; without the staged file the host would fall back to code defaults
 that enable OpenCli with a checkout in the user's profile. Neither folder may contain
 an `appsettings.*.json` file, which the host would layer over the staged settings. The
-recorded listener must be on `http://127.0.0.1`, and the staged configuration may
-define no Kestrel settings in any key form, because Kestrel endpoints replace `--urls`.
+listener is the hashed `Urls` value, which must be on `http://127.0.0.1` and a port
+staging allows (1024-65535, none of 3000, 5123, 5234, 8080 or 11434); `release.json`
+may only repeat it. The staged configuration may define no Kestrel settings in any key
+form, because Kestrel endpoints replace `--urls`.
 As defense in depth, the launch also passes the isolation settings as command-line
 configuration, which outranks every file and environment variable: the listener,
 `Enabled` and every AutoStart flag of each staged plugin (only ToolAgent on), the staged

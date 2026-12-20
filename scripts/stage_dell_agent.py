@@ -16,6 +16,12 @@ PROJECT = "src/ToolGateway.Host/ToolGateway.Host.csproj"
 # Secrets live only in runtime/credentials.json; the launcher passes them to the host as environment variables.
 CREDENTIAL_KEYS = ("Mcp:ApiKey", "Plugins:ToolAgent:Agent:InferenceApiKey",
                    "Plugins:ToolAgent:McpServers:0:Headers:Authorization")
+LIVE_PORTS = {3000, 5234, 5123, 8080, 11434}
+
+
+def candidate_port(port):
+    """Whether a candidate may listen on port: unprivileged and distinct from the live services."""
+    return 1024 <= port <= 65535 and port not in LIVE_PORTS
 
 
 def candidate_config(template, runtime, client_key, port=5235):
@@ -140,7 +146,7 @@ def main():
     target = args.output.resolve()
     if any((parent / ".git").exists() for parent in [target, *target.parents]):
         parser.error("Candidate configuration contains credentials and must be outside Git")
-    if args.port in {3000, 5234, 5123, 8080, 11434} or not 1024 <= args.port <= 65535:
+    if not candidate_port(args.port):
         parser.error("Select an unused candidate port distinct from the live services")
     router_token = args.router_token_file.read_text(encoding="utf-8-sig").strip()
     mcp_token = json.loads(args.gateway_secrets_file.read_text(encoding="utf-8-sig"))["gateway_token"]

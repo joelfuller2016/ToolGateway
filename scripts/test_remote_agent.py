@@ -303,6 +303,13 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual("router-fixture", started[0]["env"]["Plugins__ToolAgent__Agent__InferenceApiKey"])
         self.assertFalse(any("router-fixture" in argument or "mcp-fixture" in argument for argument in command))
 
+    def test_launcher_takes_the_listener_from_the_hashed_settings(self):
+        for listener in ["http://127.0.0.1:3000", "http://127.0.0.1:0", "http://127.0.0.1:99999", "http://127.0.0.1:5236"]:
+            with self.subTest(listener), staged_release() as (root, config):
+                manifest = json.loads((root / "release.json").read_text(encoding="utf-8"))
+                write_json(root / "release.json", {**manifest, "listener": listener})
+                self.assert_refused(root)
+
     def test_launcher_refuses_a_runtime_folder_that_is_not_as_staged(self):
         def credentials(change):
             def apply(runtime):
@@ -356,6 +363,8 @@ class CandidateTests(unittest.TestCase):
     def test_launcher_refuses_a_staged_release_that_could_leave_loopback(self):
         public = "http://0.0.0.0:5235"
         changes = {"public listener": lambda root, config: config.update(Urls=public),
+                   "live service port": lambda root, config: config.update(Urls="http://127.0.0.1:3000"),
+                   "port out of range": lambda root, config: config.update(Urls="http://127.0.0.1:99999"),
                    "colon-form Kestrel key": lambda root, config: config.update({"Kestrel:Endpoints:Public:Url": public}),
                    "Kestrel section": lambda root, config: config.update(Kestrel={"Endpoints": {"Public": {"Url": public}}}),
                    "listed environment file": lambda root, config: write_json(root / "appsettings.Production.json", {}),

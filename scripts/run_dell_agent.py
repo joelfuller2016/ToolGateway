@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from stage_dell_agent import CREDENTIAL_KEYS, file_hashes, runtime_environment
+from stage_dell_agent import CREDENTIAL_KEYS, candidate_port, file_hashes, runtime_environment
 
 STARTUP_FLAGS = ("Enabled", "AutoStart", "DaemonAutoStart", "ContainerAutoStart")
 
@@ -58,9 +58,12 @@ def check_release(root, manifest):
     # Staging writes only appsettings.json; the host would layer an environment file over it.
     if environment_files(actual):
         raise SystemExit("The release contains an environment configuration file")
-    if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", manifest["listener"]):
-        raise SystemExit("Candidate listener is not a loopback address")
     config = json.loads((root / "appsettings.json").read_text(encoding="utf-8"))
+    # --urls takes the hashed Urls value; the unhashed release.json may only repeat it.
+    listener = config.get("Urls")
+    port = re.fullmatch(r"http://127\.0\.0\.1:([0-9]{1,5})", listener) if isinstance(listener, str) else None
+    if not port or not candidate_port(int(port[1])) or manifest.get("listener") != listener:
+        raise SystemExit("The listener must be the staged loopback address on an allowed candidate port")
     # Kestrel endpoints replace --urls, and later configuration cannot remove them, so none may be staged.
     if any(key == "kestrel" or key.startswith("kestrel:") for key in configuration_keys(config)):
         raise SystemExit("The staged configuration defines Kestrel settings")
@@ -101,7 +104,7 @@ def main():
     shutil.copyfile(release / "appsettings.json", settings)
     with (runtime / "candidate.log").open("a", encoding="utf-8") as log:
         process = subprocess.Popen(["dotnet", str(release / "ToolGateway.Host.dll"), "--contentRoot", str(runtime),
-                                    "--webroot", str(release / "wwwroot"), *isolation_arguments(manifest["listener"], config)],
+                                    "--webroot", str(release / "wwwroot"), *isolation_arguments(config["Urls"], config)],
                                    cwd=runtime, env=runtime_environment() | credentials, stdout=log, stderr=subprocess.STDOUT)
         try:
             raise SystemExit(process.wait())
