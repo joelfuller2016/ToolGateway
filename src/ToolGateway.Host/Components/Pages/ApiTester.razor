@@ -2,7 +2,6 @@
 @rendermode InteractiveServer
 @implements IDisposable
 @inject ProxyApiRegistry Registry
-@inject NavigationManager Nav
 @inject IHttpClientFactory HttpClientFactory
 
 <PageTitle>ToolGateway - API Tester</PageTitle>
@@ -215,10 +214,9 @@
 
         try
         {
-            // Build the proxy URL through our own gateway
-            var baseUri = Nav.BaseUri.TrimEnd('/');
-            var proxyPath = $"/proxy/{_selectedApi}{(_path.StartsWith('/') ? _path : "/" + _path)}";
-            var url = baseUri + proxyPath;
+            // Send through our own gateway: the path is relative to the self client's base address, the gateway's own
+            // loopback address, whatever address the browser used to open this page.
+            var url = $"/proxy/{_selectedApi}{(_path.StartsWith('/') ? _path : "/" + _path)}";
 
             using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(60);

@@ -4,7 +4,6 @@
 @using ToolGateway.Host.Services
 @using Markdig
 @inject IHttpClientFactory HttpClientFactory
-@inject NavigationManager Nav
 @inject SettingsService SettingsService
 @inject IJSRuntime JS
 
@@ -282,7 +281,6 @@
 
         try
         {
-            var baseUri = Nav.BaseUri.TrimEnd('/');
             using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(120);
 
@@ -297,7 +295,7 @@
             };
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var response = await client.PostAsJsonAsync($"{baseUri}/api/self-improver/chat", requestBody);
+            var response = await client.PostAsJsonAsync($"/api/self-improver/chat", requestBody);
             sw.Stop();
 
             if (response.IsSuccessStatusCode)

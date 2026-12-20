@@ -2,7 +2,6 @@
 @rendermode InteractiveServer
 @using ToolGateway.Host.Services
 @inject IHttpClientFactory HttpClientFactory
-@inject NavigationManager Nav
 @inject SettingsService SettingsService
 
 <PageTitle>ToolGateway - Self-Improver Dashboard</PageTitle>
@@ -171,13 +170,12 @@
         _healthChecking = true;
         StateHasChanged();
 
-        var baseUri = Nav.BaseUri.TrimEnd('/');
-
-        // Load all data in parallel
-        var healthTask = CheckHealthAsync(baseUri);
-        var statusTask = LoadStatusAsync(baseUri);
-        var logsTask = LoadRecentLogsAsync(baseUri);
-        var plansTask = LoadActivePlansAsync(baseUri);
+        // Load all data in parallel. Gateway API calls use paths relative to the self client's base address, the
+        // gateway's own loopback address, whatever address the browser used to open the dashboard.
+        var healthTask = CheckHealthAsync();
+        var statusTask = LoadStatusAsync();
+        var logsTask = LoadRecentLogsAsync();
+        var plansTask = LoadActivePlansAsync();
 
         await Task.WhenAll(healthTask, statusTask, logsTask, plansTask);
 
@@ -185,7 +183,7 @@
         StateHasChanged();
     }
 
-    private async Task CheckHealthAsync(string baseUri)
+    private async Task CheckHealthAsync()
     {
         try
         {
@@ -209,13 +207,13 @@
         }
     }
 
-    private async Task LoadStatusAsync(string baseUri)
+    private async Task LoadStatusAsync()
     {
         try
         {
             using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(10);
-            var response = await client.GetAsync($"{baseUri}/api/self-improver/status");
+            var response = await client.GetAsync("/api/self-improver/status");
             if (response.IsSuccessStatusCode)
             {
                 var json = await response.Content.ReadFromJsonAsync<StatusResponse>();
@@ -225,13 +223,13 @@
         catch { /* non-critical */ }
     }
 
-    private async Task LoadRecentLogsAsync(string baseUri)
+    private async Task LoadRecentLogsAsync()
     {
         try
         {
             using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(10);
-            var response = await client.GetAsync($"{baseUri}/api/self-improver/logs?limit=10");
+            var response = await client.GetAsync("/api/self-improver/logs?limit=10");
             if (response.IsSuccessStatusCode)
             {
                 _recentLogs = await response.Content.ReadFromJsonAsync<List<LogEntry>>() ?? new();
@@ -240,13 +238,13 @@
         catch { /* non-critical */ }
     }
 
-    private async Task LoadActivePlansAsync(string baseUri)
+    private async Task LoadActivePlansAsync()
     {
         try
         {
             using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(10);
-            var response = await client.GetAsync($"{baseUri}/api/self-improver/plans");
+            var response = await client.GetAsync("/api/self-improver/plans");
             if (response.IsSuccessStatusCode)
             {
                 var all = await response.Content.ReadFromJsonAsync<List<PlanEntry>>() ?? new();

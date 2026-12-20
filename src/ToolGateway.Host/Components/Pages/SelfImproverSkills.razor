@@ -2,7 +2,6 @@
 @rendermode InteractiveServer
 @using ToolGateway.Host.Services
 @inject IHttpClientFactory HttpClientFactory
-@inject NavigationManager Nav
 
 <PageTitle>ToolGateway - Self-Improver Skills</PageTitle>
 
@@ -240,11 +239,10 @@ else
 
         try
         {
-            var baseUri = Nav.BaseUri.TrimEnd('/');
             using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(30);
 
-            var response = await client.GetAsync($"{baseUri}/api/self-improver/skills");
+            var response = await client.GetAsync($"/api/self-improver/skills");
 
             if (response.IsSuccessStatusCode)
             {
@@ -348,11 +346,10 @@ else
                 ExampleOutput = _newSkill.ExampleOutput
             };
 
-            var baseUri = Nav.BaseUri.TrimEnd('/');
             using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(15);
 
-            var response = await client.PostAsJsonAsync($"{baseUri}/api/self-improver/skills", createRequest);
+            var response = await client.PostAsJsonAsync($"/api/self-improver/skills", createRequest);
 
             if (response.IsSuccessStatusCode)
             {
@@ -385,11 +382,10 @@ else
 
         try
         {
-            var baseUri = Nav.BaseUri.TrimEnd('/');
             using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(15);
 
-            var response = await client.DeleteAsync($"{baseUri}/api/self-improver/skills/{skillId}");
+            var response = await client.DeleteAsync($"/api/self-improver/skills/{skillId}");
 
             if (response.IsSuccessStatusCode)
             {
