@@ -30,14 +30,12 @@ def convert(document):
     catalog, names, connections = [], set(), set()
     for position, (name, source) in enumerate(servers.items(), start=1):
         try:
-            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,32}", name):
-                raise CatalogError("Server names must be 1-32 letters, digits or hyphens")
-            if name.lower() in names:
-                raise CatalogError("Duplicate server name (case-insensitive)")
-            names.add(name.lower())
             item = convert_source(name, source)
             if item is None:
                 continue
+            if name.lower() in names:
+                raise CatalogError("Duplicate server name (case-insensitive)")
+            names.add(name.lower())
             # Do not register the same source under two aliases. Credentials and tool
             # filters are part of identity because they can describe distinct permissions.
             identity = json.dumps({k: v for k, v in item.items() if k != "Name"}, sort_keys=True)
@@ -54,8 +52,14 @@ def convert(document):
 def convert_source(name, source):
     if not isinstance(source, dict):
         raise CatalogError("Each server must be an object")
-    if source.get("disabled", False) is True:
+    disabled = source.get("disabled", False)
+    if not isinstance(disabled, bool):
+        raise CatalogError("disabled must be true or false")
+    if disabled:
+        # Left out unchecked, as ToolAgentConfigValidator ignores disabled servers; it reserves no name.
         return None
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,32}", name):
+        raise CatalogError("Server names must be 1-32 letters, digits or hyphens")
     # mcpo can sign in with OAuth and forward caller headers, but ToolAgent sends only the static Headers,
     # so a converted entry would connect differently. Those credentials must be migrated by hand.
     if source.get("oauth"):
@@ -168,13 +172,17 @@ def main():
     args = parser.parse_args()
     try:
         with args.source.open(encoding="utf-8-sig") as source:
-            result = convert(json.load(source))
+            document = json.load(source)
+        result = convert(document)
         write_private_output(args.output, result)
     except CatalogError as error:
         parser.exit(2, f"Catalog conversion failed: {error}. Input values were not logged.\n")
     except (ValueError, OSError):
         parser.exit(2, "Catalog conversion failed. Check input shape, duplicate sources and the protected output path. Input values were not logged.\n")
-    print(f"Converted {len(result['Plugins']['ToolAgent']['McpServers'])} enabled MCP sources. Credentials were not printed.")
+    converted = len(result["Plugins"]["ToolAgent"]["McpServers"])
+    # mcpo itself does not read "disabled", so say how many sources the catalog leaves out.
+    print(f"Converted {converted} enabled MCP sources; left out {len(document['mcpServers']) - converted} disabled. "
+          "Credentials were not printed.")
 
 
 if __name__ == "__main__":

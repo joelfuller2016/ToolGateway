@@ -96,6 +96,17 @@ class CatalogImportTests(unittest.TestCase):
     def test_disabled_entries_do_not_start(self):
         self.assertEqual(convert({"mcpServers": {"inactive": {"disabled": True}}})["Plugins"]["ToolAgent"]["McpServers"], [])
 
+    def test_disabled_flag_is_checked_before_names(self):
+        # Like ToolAgentConfigValidator, disabled entries are left out unchecked and reserve no name.
+        servers = {"old_server": {"disabled": True}, "old": {"disabled": True, "command": "old"}, "Old": {"command": "server"}}
+        catalog = convert({"mcpServers": servers})["Plugins"]["ToolAgent"]["McpServers"]
+        self.assertEqual([entry["Name"] for entry in catalog], ["Old"])
+        on = convert({"mcpServers": {"on": {"command": "server", "disabled": False}}})["Plugins"]["ToolAgent"]["McpServers"]
+        self.assertEqual([entry["Name"] for entry in on], ["on"])
+        for flag in ["true", 1, None]:
+            with self.subTest(flag=flag), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"maybe": {"command": "server", "disabled": flag}}})
+
     def test_malformed_or_ambiguous_input_fails(self):
         for source in [{"command": "x", "url": "https://example.com"}, {"command": "x", "args": "shell text"},
                        {"url": "https://user:password@example.com/mcp"}, {"env": {}}, {"url": "file:///private"}]:
@@ -115,8 +126,9 @@ class CatalogImportTests(unittest.TestCase):
 
     def test_cli_writes_catalog_without_printing_values(self):
         process, output = run_cli(json.dumps({"mcpServers": {"kanban": {"url": "https://example.com/mcp",
-            "headers": {"Authorization": "Bearer fixture-secret"}}}}))
+            "headers": {"Authorization": "Bearer fixture-secret"}}, "retired": {"disabled": True}}}))
         self.assertEqual(process.returncode, 0)
+        self.assertIn("Converted 1 enabled MCP sources; left out 1 disabled.", process.stdout)
         self.assertNotIn("fixture-secret", process.stdout + process.stderr)
         entry = json.loads(output)["Plugins"]["ToolAgent"]["McpServers"][0]
         self.assertEqual(entry["Headers"], {"Authorization": "Bearer fixture-secret"})
