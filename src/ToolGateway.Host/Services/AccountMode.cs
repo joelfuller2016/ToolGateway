@@ -109,13 +109,17 @@ public sealed class AccountMode(string id, string directory, string accessKey)
     }
 
     /// <summary>
-    /// Whether a setting key or connection name saved under <paramref name="collection"/> can be read and
-    /// deleted again. <see cref="RouteAllowed"/> sees the unescaped path, so a name it refuses would be stranded.
+    /// Why a setting key or connection name saved under <paramref name="collection"/> could not be read and
+    /// deleted again through this worker, or null when it can.
     /// </summary>
-    public static bool IdentifierRoutable(string collection, string identifier) =>
-        RouteAllowed("GET", $"{collection}/{identifier}") && RouteAllowed("DELETE", $"{collection}/{identifier}");
-
-    /// <summary>The 400 message for a name that <see cref="IdentifierRoutable"/> rejects.</summary>
-    public static string IdentifierRule(string field) =>
-        $"{field} cannot contain '/', '\\', '%' or control characters, or be '.' or '..': account workers could not read or delete it.";
+    public static string? IdentifierError(string field, string collection, string identifier)
+    {
+        // ASP.NET matches the literal GET /api/settings/categories before {key}, ignoring case.
+        if (collection == "/api/settings" && identifier.Equals("categories", StringComparison.OrdinalIgnoreCase))
+            return $"{field} 'categories' is reserved in any letter case: GET /api/settings/categories returns the category list.";
+        // RouteAllowed sees the unescaped path, so a name it refuses would be stranded.
+        return RouteAllowed("GET", $"{collection}/{identifier}") && RouteAllowed("DELETE", $"{collection}/{identifier}")
+            ? null
+            : $"{field} cannot contain '/', '\\', '%' or control characters, or be '.' or '..': account workers could not read or delete it.";
+    }
 }

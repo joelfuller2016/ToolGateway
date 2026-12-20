@@ -176,18 +176,22 @@ def main() -> None:
                                            for plugin in plugin_data), "Plugins must remain disabled and uninitialized"
 
             alice, bob = workers
-            # Names the account route filter would refuse later are rejected on save; others round-trip.
-            for route, field, body in [("/api/settings", "key", {"value": "50", "category": "Personal"}),
-                                       ("/api/proxy/apis", "name", {"baseUrl": "https://example.test"})]:
-                for name in ["Tax%", "QA (50%)", "a/b", "a\\b", ".", "..", "tab\tname"]:
+            # A saved name must stay readable and deletable, so names the worker could not route back are refused.
+            # The literal GET /api/settings/categories wins over {key} in any ASCII letter case.
+            for route, field, body, refused, accepted in [
+                    ("/api/settings", "key", {"value": "50", "category": "Personal"},
+                     ["categories", "Categories", "CATEGORIES"], ["categor\u0131es"]),
+                    ("/api/proxy/apis", "name", {"baseUrl": "https://example.test"}, [], ["categories"])]:
+                for name in ["Tax%", "QA (50%)", "a/b", "a\\b", ".", "..", "tab\tname", *refused]:
                     alice.request(route, {field: name, **body}, "POST", expected=400)
                     assert all(row[field] != name for row in alice.request(route)), f"{route} stored {name!r}"
-                name = "QA (50 percent) & tax"
-                path = route + "/" + urllib.parse.quote(name, safe="")
-                alice.request(route, {field: name, **body}, "POST")
-                assert alice.request(path)[field] == name
-                alice.request(path, method="DELETE")
-                alice.request(path, expected=404)
+                for name in ["QA (50 percent) & tax", *accepted]:
+                    path = route + "/" + urllib.parse.quote(name, safe="")
+                    alice.request(route, {field: name, **body}, "POST")
+                    row = alice.request(path)
+                    assert isinstance(row, dict) and row[field] == name, f"GET {path} did not return the saved {field}"
+                    alice.request(path, method="DELETE")
+                    alice.request(path, expected=404)
             alice.request("/api/settings", key=bob.key, expected=401)
             bob.request("/api/settings", key=alice.key, expected=401)
 
