@@ -32,6 +32,10 @@ UNSENDABLE_HEADERS = frozenset(name.casefold() for name in (
     "Allow", "Content-Disposition", "Content-Encoding", "Content-Language", "Content-Length", "Content-Location",
     "Content-MD5", "Content-Range", "Content-Type", "Expires", "Last-Modified",
     "Accept", "Mcp-Session-Id", "MCP-Protocol-Version", "Last-Event-ID", "Mcp-Method", "Mcp-Name"))
+# cmd.exe expands % and ! (delayed expansion), pairs quotes its own way and treats & | < > ^ as operators; in the
+# command itself , ; = ( ) also stop it from starting.
+CMD_SPECIAL = frozenset('"%!&|<>^')
+COMMAND_SPECIAL = CMD_SPECIAL | frozenset(",;=()")
 
 
 class CatalogError(ValueError):
@@ -95,6 +99,7 @@ def convert_source(name, source):
         arguments = source.get("args", [])
         if not isinstance(arguments, list) or any(not isinstance(a, str) for a in arguments):
             raise CatalogError("Stdio args must be an array of strings")
+        check_command_line(source["command"], arguments)
         item.update(Transport="Stdio", Command=source["command"], Arguments=arguments)
         # mcpo treats a null cwd or headers value like a missing one.
         if source.get("cwd") is not None:
@@ -119,6 +124,19 @@ def convert_source(name, source):
         raise CatalogError("Use include_tools or an exclusion list (disabledTools, disabled_tools, exclude_tools), not both")
     item.update(IncludeTools=include, ExcludeTools=exclude)
     return item
+
+
+def check_command_line(command, arguments):
+    # On Windows the SDK starts every command as cmd.exe /c, and mcpo starts .cmd shims such as npx.cmd through cmd.exe
+    # without the SDK's escaping. Text cmd.exe would expand, split or re-quote is refused rather than rewritten; the
+    # characters still allowed reach the program unchanged when the command itself has no spaces.
+    if any(character in COMMAND_SPECIAL or character.isspace() or not character.isprintable() for character in command):
+        raise CatalogError('A command must not contain spaces or any of " % ! & | < > ^ , ; = ( ), as Windows runs it '
+                           "through cmd.exe")
+    for argument in arguments:
+        if any(character in CMD_SPECIAL or (not character.isprintable() and character != "\t") for character in argument):
+            raise CatalogError('Arguments must not contain control characters or any of " % ! & | < > ^, as Windows runs '
+                               "commands through cmd.exe")
 
 
 def connection_identity(item):

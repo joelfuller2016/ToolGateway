@@ -204,6 +204,24 @@ class CatalogImportTests(unittest.TestCase):
                                           "two": {"command": "server", "env": {"DATA_ROOT": "y"}}}})["Plugins"]["ToolAgent"]["McpServers"]
         self.assertEqual([entry["Environment"] for entry in catalog], [{"Data_Root": "x"}, {"DATA_ROOT": "y"}])
 
+    def test_stdio_command_lines_survive_cmd_exe(self):
+        # On Windows the SDK runs every command as cmd.exe /c, and mcpo runs .cmd shims such as npx.cmd through cmd.exe
+        # without the SDK's escaping, so text cmd.exe would expand, split or re-quote is refused, not rewritten.
+        for source in [{"command": "C:/Program Files/nodejs/npx.cmd"}, {"command": "C:/tools;x/server.exe"}, {"command": "server(1).exe"},
+                       {"command": "a=b"}, {"command": "a,b"}, {"command": "%SERVER%"}, {"command": "server\tx"},
+                       {"command": "server", "args": ["%PATH%"]}, {"command": "server", "args": ["50%"]},
+                       {"command": "server", "args": ["!TOKEN!"]}, {"command": "server", "args": ['say "hi"']},
+                       {"command": "server", "args": ["a&b"]}, {"command": "server", "args": ["a|b"]}, {"command": "server", "args": ["a<b"]},
+                       {"command": "server", "args": ["a>b"]}, {"command": "server", "args": ["a^b"]},
+                       {"command": "server", "args": ["line\nbreak"]}]:
+            with self.subTest(source=source), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"local": source}})
+        # These arguments reach the program unchanged through the SDK's cmd.exe launch (checked on Windows).
+        args = ["-y", "@modelcontextprotocol/server-filesystem", "C:/allowed root", "", "tab\there", "(a),b;c=d", "C:\\dir\\",
+                "caf\u00e9"]
+        entry = convert({"mcpServers": {"files": {"command": "npx", "args": args}}})["Plugins"]["ToolAgent"]["McpServers"][0]
+        self.assertEqual(entry["Arguments"], args)
+
     def test_stdio_cwd_must_be_absolute(self):
         # mcpo resolved a relative cwd against the folder it started in; ToolGateway would resolve it against its own.
         absolute = str(Path(Path.cwd().anchor, "work", "files"))
@@ -277,8 +295,8 @@ class CatalogImportTests(unittest.TestCase):
 
     def test_cli_creates_no_file_for_text_utf8_cannot_carry(self):
         # json.load accepts an escaped unpaired surrogate, but the UTF-8 catalog cannot encode it.
-        process, output = run_cli('{"mcpServers": {"files": {"command": "server", "env": {"TOKEN": "fixture-secret"}, '
-                                  '"args": ["\\ud800"]}}}')
+        process, output = run_cli('{"mcpServers": {"files": {"command": "server", "env": {"TOKEN": "fixture-secret", '
+                                  '"BROKEN": "\\ud800"}}}}')
         self.assertEqual(process.returncode, 2)
         self.assertIsNone(output)
         self.assertIn("not valid Unicode", process.stderr)
