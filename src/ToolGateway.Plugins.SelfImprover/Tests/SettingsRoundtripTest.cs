@@ -28,7 +28,7 @@ public sealed class SettingsRoundtripTest : IPluginTest<SelfImproverPlugin>
 
         try
         {
-            using var client = _httpClientFactory.CreateClient("ToolGateway");
+            using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
 
             // Write the test setting
             var putPayload = new Dictionary<string, string> { [settingKey] = settingValue };
@@ -79,7 +79,7 @@ public sealed class SettingsRoundtripTest : IPluginTest<SelfImproverPlugin>
             // Best-effort cleanup
             try
             {
-                using var cleanupClient = _httpClientFactory.CreateClient("ToolGateway");
+                using var cleanupClient = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
                 var cleanupPayload = new Dictionary<string, string> { [settingKey] = "" };
                 await cleanupClient.PutAsJsonAsync("/api/self-improver/settings", cleanupPayload, CancellationToken.None);
             }

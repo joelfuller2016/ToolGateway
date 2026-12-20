@@ -27,6 +27,9 @@ public sealed partial class SelfImproverService : IDisposable
     private DateTime _settingsLastLoaded = DateTime.MinValue;
     private static readonly TimeSpan SettingsCacheTtl = TimeSpan.FromSeconds(30);
 
+    // Cache sources of model-generated research summaries: "zerorouter" is the label older entries carry.
+    private static readonly string[] GeneratedResearchSources = ["zerorouter", "model_summary"];
+
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -64,19 +67,25 @@ public sealed partial class SelfImproverService : IDisposable
     /// </summary>
     private async Task<string> GetSettingAsync(string key, string fallback, CancellationToken ct = default)
     {
-        if (_runtimeSettings is null || DateTime.UtcNow - _settingsLastLoaded > SettingsCacheTtl)
+        var settings = _runtimeSettings is null || DateTime.UtcNow - _settingsLastLoaded > SettingsCacheTtl
+            ? await LoadSettingsAsync(ct)
+            : _runtimeSettings;
+        return settings.TryGetValue($"SelfImprover:{key}", out var val) ? val : fallback;
+    }
+
+    /// <summary>Reloads the runtime settings from DB; if the read fails, the last loaded values stay in use.</summary>
+    private async Task<Dictionary<string, string>> LoadSettingsAsync(CancellationToken ct)
+    {
+        try
         {
-            try
-            {
-                _runtimeSettings = await _data.GetSettingsAsync(ct);
-                _settingsLastLoaded = DateTime.UtcNow;
-            }
-            catch
-            {
-                _runtimeSettings ??= new();
-            }
+            _runtimeSettings = await _data.GetSettingsAsync(ct);
+            _settingsLastLoaded = DateTime.UtcNow;
         }
-        return _runtimeSettings.TryGetValue($"SelfImprover:{key}", out var val) ? val : fallback;
+        catch
+        {
+            _runtimeSettings ??= new();
+        }
+        return _runtimeSettings;
     }
 
     private async Task<int> GetIntSettingAsync(string key, int fallback, CancellationToken ct = default)
@@ -469,23 +478,27 @@ public sealed partial class SelfImproverService : IDisposable
         if (request.Mode is not ("model_summary" or "sourced"))
             throw new InvalidOperationException("Research mode must be model_summary or sourced.");
         var sw = Stopwatch.StartNew();
-        var model = await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
-
         if (!_config.Enabled || !_config.EnableResearch)
-        {
-            return new ResearchResponse(request.Query, "Research is disabled in configuration.", [], false)
-            { Mode = request.Mode, RetrievalStatus = "disabled", SummaryKind = "none" };
-        }
+            return Disabled("Research is disabled in configuration.");
 
+        // The settings page saves the research switch at runtime. It is read fresh, not from the 30-second settings
+        // cache, so turning research off stops the next request before any retrieval or inference; startup
+        // configuration above stays a hard disable. As on the page, a saved value other than "true" means off.
+        var settings = await LoadSettingsAsync(ct);
+        if (settings.TryGetValue("SelfImprover:EnableResearch", out var enabled) &&
+            !enabled.Trim().Equals("true", StringComparison.OrdinalIgnoreCase))
+            return Disabled("Research is disabled in settings.");
+
+        var model = await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
         if (request.Mode == "sourced")
-            return await ResearchFromSourcesAsync(request, model, ct);
+            return await ResearchFromSourcesAsync(request, model, sw, ct);
 
         try
         {
-            // Check cache first
-            var cached = (await _data.SearchResearchAsync(request.Query, 5, ct))
+            // Check cache first: generated summaries for this exact query, filtered by the data layer before its limit.
+            var cached = (await _data.GetCachedResearchAsync(request.Query, GeneratedResearchSources, 5, ct))
                 .Where(r => r.Query.Equals(request.Query, StringComparison.OrdinalIgnoreCase) &&
-                            r.Source is "zerorouter" or "model_summary").ToList();
+                            GeneratedResearchSources.Contains(r.Source)).ToList();
             if (cached.Count > 0)
             {
                 var cachedSummary = string.Join("\n\n", cached.Select(r => r.ResultSummary ?? r.Query));
@@ -539,6 +552,9 @@ public sealed partial class SelfImproverService : IDisposable
             await LogErrorAsync("research", null, null, request.Query, sw, model, ex, ct);
             throw;
         }
+
+        ResearchResponse Disabled(string message) => new(request.Query, message, [], false)
+        { Mode = request.Mode, RetrievalStatus = "disabled", SummaryKind = "none" };
     }
 
     // ────────────────────────────────────────────────────────────────────
@@ -1221,12 +1237,18 @@ public sealed partial class SelfImproverService : IDisposable
         => text is null ? 0 : (int)Math.Ceiling(text.Length / 4.0);
 
     /// <summary>
-    /// Truncates text to maxLength characters with an ellipsis suffix.
+    /// Shortens text to at most maxLength characters, ending in an ellipsis when it was cut.
+    /// The ellipsis counts toward the limit, and a surrogate pair is never split.
     /// </summary>
     private static string? Truncate(string? text, int maxLength)
     {
-        if (text is null) return null;
-        return text.Length <= maxLength ? text : text[..maxLength] + "...";
+        const string ellipsis = "...";
+        if (text is null || text.Length <= maxLength) return text;
+        if (maxLength <= ellipsis.Length) return text[..Math.Max(maxLength, 0)];
+
+        var keep = maxLength - ellipsis.Length;
+        if (char.IsHighSurrogate(text[keep - 1])) keep--;
+        return text[..keep] + ellipsis;
     }
 
     /// <summary>Disposes the HTTP client used for ZeroRouter communication.</summary>

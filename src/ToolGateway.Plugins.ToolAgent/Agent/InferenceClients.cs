@@ -28,11 +28,15 @@ public interface IChatInference
     Task<JsonObject> CompleteAsync(JsonObject request, CancellationToken ct);
 
     /// <summary>
-    /// Sends a request as-is and returns the raw upstream response with headers read, for passthrough
-    /// (including SSE streaming). The caller owns and must dispose the response and its
+    /// Sends a request as-is and returns the raw upstream response, for passthrough. When the request sets
+    /// <c>stream: true</c> it returns once the headers are read, so the caller can relay the SSE body as it arrives;
+    /// otherwise it returns with the whole body read. The caller owns and must dispose the response and its
     /// <see cref="HttpResponseMessage.RequestMessage"/>, which HttpClient does not dispose.
     /// </summary>
-    /// <exception cref="InferenceException">The endpoint could not be reached or timed out before responding.</exception>
+    /// <exception cref="InferenceException">
+    /// The endpoint could not be reached, or timed out before responding (before sending the whole body, for a
+    /// request that does not stream).
+    /// </exception>
     Task<HttpResponseMessage> SendAsync(JsonObject request, CancellationToken ct);
 }
 
@@ -52,6 +56,12 @@ public sealed class OpenAiChatInference : IChatInference
 {
     /// <summary>Named HttpClient registered for inference calls.</summary>
     public const string HttpClientName = "tool-agent-inference";
+
+    /// <summary>
+    /// Options for parsing upstream responses: a duplicate property fails the parse, so it becomes the usual
+    /// "not valid JSON" <see cref="InferenceException"/> instead of an ArgumentException when the object is first read.
+    /// </summary>
+    internal static readonly JsonDocumentOptions ResponseJsonOptions = new() { AllowDuplicateProperties = false };
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly AgentOptions _options;
@@ -85,7 +95,7 @@ public sealed class OpenAiChatInference : IChatInference
 
             try
             {
-                return JsonNode.Parse(text) as JsonObject
+                return JsonNode.Parse(text, documentOptions: ResponseJsonOptions) as JsonObject
                        ?? throw new InferenceException("Inference response was not a JSON object.");
             }
             catch (JsonException ex)
@@ -110,12 +120,16 @@ public sealed class OpenAiChatInference : IChatInference
 
         var message = CreateRequest(request);
         var client = _httpClientFactory.CreateClient(HttpClientName);
-        // Applies until response headers arrive; the streamed body is bounded by the caller's token.
+        // The timeout covers what SendAsync reads. A streamed response returns at its headers and its body is bounded
+        // by the caller's token; any other response is read whole first, so a body that stalls after the headers
+        // cannot hold the request past the inference timeout.
         client.Timeout = TimeSpan.FromSeconds(_options.InferenceTimeoutSeconds);
+        var streaming = request["stream"] is JsonValue stream && stream.TryGetValue<bool>(out var flag) && flag;
+        var completion = streaming ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead;
 
         try
         {
-            return await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            return await client.SendAsync(message, completion, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
@@ -218,7 +232,7 @@ public sealed class OllamaEmbeddingClient : IEmbeddingClient
         JsonArray embeddings;
         try
         {
-            embeddings = (JsonNode.Parse(text) as JsonObject)?["embeddings"] as JsonArray
+            embeddings = (JsonNode.Parse(text, documentOptions: OpenAiChatInference.ResponseJsonOptions) as JsonObject)?["embeddings"] as JsonArray
                          ?? throw new InferenceException("Embedding response lacks an 'embeddings' array.");
         }
         catch (JsonException ex)
@@ -268,6 +282,20 @@ internal static class VectorMath
         for (var i = 0; i < vector.Length; i++)
             vector[i] /= norm;
         return vector;
+    }
+
+    /// <summary>True when every value is a finite number and the vector is not zero, so it can be compared by direction.</summary>
+    public static bool HasDirection(float[] vector)
+    {
+        double sum = 0;
+        foreach (var value in vector)
+        {
+            if (!float.IsFinite(value))
+                return false;
+            sum += (double)value * value;
+        }
+
+        return sum > 0;
     }
 
     /// <summary>Dot product; equals cosine similarity for normalized vectors.</summary>

@@ -456,6 +456,35 @@ public sealed class SelfImproverDataService : ISelfImproverDataService
             .ToListAsync(ct);
     }
 
+    public async Task<List<ResearchResultDto>> GetCachedResearchAsync(
+        string query, IReadOnlyCollection<string> sources, int limit,
+        CancellationToken ct = default)
+    {
+        await using var db = _dbFactory.CreateDbContext();
+
+        // The exact-query and source filters run in the database before Take, so newer entries whose queries only
+        // contain this text cannot push a valid exact entry past the limit. SQLite's lower() folds ASCII letters.
+        var normalizedQuery = query.ToLowerInvariant();
+        var allowedSources = sources.ToList();
+
+        return await db.ResearchResults
+            .AsNoTracking()
+            .Where(r => (r.Query == query || r.Query.ToLower() == normalizedQuery)
+                     && allowedSources.Contains(r.Source)
+                     && (r.ExpiresAt == null || r.ExpiresAt > DateTime.UtcNow))
+            .OrderByDescending(r => r.Relevance)
+            .ThenByDescending(r => r.CreatedAt)
+            .Take(limit)
+            .Select(r => new ResearchResultDto(
+                r.Id,
+                r.Query,
+                r.Source,
+                r.ResultSummary,
+                r.Relevance,
+                r.CreatedAt))
+            .ToListAsync(ct);
+    }
+
     // ── Memory ────────────────────────────────────────────────────────────
 
     public async Task SaveMemoryAsync(
