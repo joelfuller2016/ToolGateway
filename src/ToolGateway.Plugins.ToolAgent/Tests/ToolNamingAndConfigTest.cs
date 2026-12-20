@@ -101,6 +101,7 @@ public sealed class ToolNamingAndConfigTest : IPluginTest<ToolAgentPlugin>
         {
             ToolCallTimeoutSeconds = 0,
             MaxResultChars = 10,
+            HealthCheckTimeoutSeconds = 31,
             McpServers =
             [
                 new McpServerConfig { Name = "dup", Command = "a" },
@@ -113,6 +114,10 @@ public sealed class ToolNamingAndConfigTest : IPluginTest<ToolAgentPlugin>
         });
         Check(invalid.Any(e => e.Contains("ToolCallTimeoutSeconds", StringComparison.Ordinal)), "Timeout range not validated");
         Check(invalid.Any(e => e.Contains("MaxResultChars", StringComparison.Ordinal)), "MaxResultChars range not validated");
+        Check(invalid.Any(e => e.Contains("HealthCheckTimeoutSeconds 31", StringComparison.Ordinal)), "HealthCheckTimeoutSeconds upper bound not validated");
+        Check(ToolAgentConfigValidator.Validate(new ToolAgentConfig { HealthCheckTimeoutSeconds = 0 })
+                .Any(e => e.Contains("HealthCheckTimeoutSeconds 0", StringComparison.Ordinal)),
+            "HealthCheckTimeoutSeconds lower bound not validated");
         Check(invalid.Any(e => e.Contains("duplicate server name", StringComparison.Ordinal)), "Duplicate server name not reported");
         Check(invalid.Any(e => e.Contains("'bad name!'", StringComparison.Ordinal)), "Invalid server name not reported");
         Check(invalid.Any(e => e.Contains("Command is required", StringComparison.Ordinal)), "Missing stdio command not reported");

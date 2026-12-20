@@ -128,14 +128,14 @@ public sealed class ToolEndpointsHttpTest : IPluginTest<ToolAgentPlugin>
             var (statusCode, statusBody) = await SendAsync(HttpMethod.Get, "/api/tool-agent/status", null);
             Check(statusCode == 200 && statusBody.Contains("\"toolCount\":0", StringComparison.OrdinalIgnoreCase), $"Status endpoint returned {statusCode}: {statusBody}");
 
-            var health = await new McpServersHealthCheck(registry, plugin).CheckHealthAsync(new HealthCheckContext(), ct);
+            var health = await new McpServersHealthCheck(registry, plugin, Options.Create(config)).CheckHealthAsync(new HealthCheckContext(), ct);
             Check(health.Status == HealthStatus.Healthy && health.Description?.Contains("not contacted", StringComparison.Ordinal) == true,
                 $"Health check for a disabled plugin returned {health.Status}: {health.Description}");
             Check(source.ListCount == listsBefore, "A disabled plugin still listed tools from its MCP source");
 
             var failedPlugin = new ToolAgentPlugin(NullLogger<ToolAgentPlugin>.Instance);
             await failedPlugin.InitializeAsync(new ToolAgentConfig { ToolCallTimeoutSeconds = 0 }, ct);
-            var failedHealth = await new McpServersHealthCheck(registry, failedPlugin).CheckHealthAsync(new HealthCheckContext(), ct);
+            var failedHealth = await new McpServersHealthCheck(registry, failedPlugin, Options.Create(config)).CheckHealthAsync(new HealthCheckContext(), ct);
             Check(failedPlugin.Status == PluginStatus.Error && failedHealth.Status == HealthStatus.Unhealthy,
                 $"Misconfigured plugin health was {failedHealth.Status} (status {failedPlugin.Status})");
         }

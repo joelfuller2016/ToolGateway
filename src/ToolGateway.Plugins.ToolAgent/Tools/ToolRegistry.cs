@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -9,6 +10,13 @@ namespace ToolGateway.Plugins.ToolAgent.Tools;
 /// Aggregates tools from all configured sources behind gateway-unique names, caches the catalog,
 /// and invokes tools with argument checks, timeouts, and output truncation.
 /// </summary>
+/// <remarks>
+/// Catalog refreshes are shared: callers that need one while it runs join it, and each waits with its own token. A
+/// caller that stops waiting (its deadline passed or its request ended) does not cancel the refresh, which still
+/// finishes within the per-source listing timeout and publishes the catalog, failed sources included. Otherwise a
+/// server that never answers would let every impatient caller abort the refresh, and the failure would never be
+/// recorded.
+/// </remarks>
 public sealed class ToolRegistry : IAsyncDisposable
 {
     /// <summary>Stable message returned to callers when a tool call throws; details are logged only.</summary>
@@ -31,12 +39,11 @@ public sealed class ToolRegistry : IAsyncDisposable
     private readonly ILogger<ToolRegistry> _logger;
     private readonly TimeProvider _timeProvider;
 
-    // Serializes catalog refreshes. Intentionally never disposed: a refresh may still hold or await it while the
-    // registry is being disposed, and SemaphoreSlim only needs disposal when its AvailableWaitHandle has been used.
-    private readonly SemaphoreSlim _refreshLock = new(1, 1);
+    private readonly object _refreshGate = new();
+    private Task<CatalogSnapshot>? _refresh; // guarded by _refreshGate: the refresh in flight, if any
 
     private CatalogSnapshot? _snapshot;
-    private long _refreshGeneration;
+    private ConcurrentDictionary<string, byte>? _stillListing; // sources whose listing has not finished in the latest refresh
     private int _disposed;
 
     /// <summary>Creates a registry with one <see cref="McpToolSource"/> per enabled server in configuration.</summary>
@@ -77,9 +84,20 @@ public sealed class ToolRegistry : IAsyncDisposable
     }
 
     /// <summary>Returns the tool catalog, refreshing it when expired or when <paramref name="forceRefresh"/> is set.</summary>
+    /// <remarks>Cancelling <paramref name="ct"/> stops this wait only; a refresh it started continues (see the class remarks).</remarks>
     /// <exception cref="ObjectDisposedException">The registry has been disposed.</exception>
     public async Task<ToolCatalog> GetCatalogAsync(bool forceRefresh, CancellationToken ct) =>
         (await GetSnapshotAsync(forceRefresh, ct).ConfigureAwait(false)).Catalog;
+
+    /// <summary>Number of configured sources.</summary>
+    internal int SourceCount => _sources.Count;
+
+    /// <summary>
+    /// Names of the sources, in order, whose listing has not finished in the refresh in flight; empty when none runs.
+    /// The MCP health check reports them when it stops waiting for the catalog.
+    /// </summary>
+    internal IReadOnlyList<string> SourcesStillListing() =>
+        Volatile.Read(ref _stillListing) is { } listing ? [.. listing.Keys.Order(StringComparer.Ordinal)] : [];
 
     /// <summary>
     /// Invokes a gateway tool. Tool-level failures (errors, timeouts, exceptions from the source) are
@@ -188,36 +206,54 @@ public sealed class ToolRegistry : IAsyncDisposable
     {
         ThrowIfDisposed();
 
-        // Observed before waiting: a refresh that completes while this call waits for the lock started after the
-        // call was made, so its result is fresh enough even for a forced refresh. Concurrent forced refreshes
-        // therefore coalesce into one fan-out instead of re-listing every source once per waiter.
-        var observedGeneration = Volatile.Read(ref _refreshGeneration);
-        var snapshot = _snapshot;
+        var snapshot = Volatile.Read(ref _snapshot);
         if (!forceRefresh && snapshot is not null && snapshot.ExpiresAt > _timeProvider.GetUtcNow())
             return snapshot;
 
-        await _refreshLock.WaitAsync(ct).ConfigureAwait(false);
-        try
+        // A refresh in flight is joined even by a forced refresh, since it is listing the sources now, so concurrent
+        // callers cause one fan-out instead of re-listing every source once per caller.
+        TaskCompletionSource<CatalogSnapshot>? started = null;
+        Task<CatalogSnapshot> refresh;
+        lock (_refreshGate)
         {
-            ThrowIfDisposed();
-
-            snapshot = _snapshot;
-            if (snapshot is not null &&
-                (_refreshGeneration != observedGeneration ||
-                 (!forceRefresh && snapshot.ExpiresAt > _timeProvider.GetUtcNow())))
+            if (_refresh is null)
             {
-                return snapshot;
+                started = new TaskCompletionSource<CatalogSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _refresh = started.Task;
             }
 
-            snapshot = await BuildSnapshotAsync(ct).ConfigureAwait(false);
-            _snapshot = snapshot;
-            Interlocked.Increment(ref _refreshGeneration);
-            return snapshot;
+            refresh = _refresh;
         }
-        finally
+
+        if (started is not null)
+            _ = RefreshAsync(started);
+
+        // Waiting with the caller's token does not cancel the shared refresh (see the class remarks).
+        return await refresh.WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task RefreshAsync(TaskCompletionSource<CatalogSnapshot> completion)
+    {
+        CatalogSnapshot? snapshot = null;
+        Exception? failure = null;
+        try
         {
-            _refreshLock.Release();
+            snapshot = await BuildSnapshotAsync().ConfigureAwait(false);
+            Volatile.Write(ref _snapshot, snapshot);
         }
+        catch (Exception ex)
+        {
+            failure = ex;
+        }
+
+        // Cleared before completing, so a caller that continues and forces another refresh starts a new one.
+        lock (_refreshGate)
+            _refresh = null;
+
+        if (failure is null)
+            completion.SetResult(snapshot!);
+        else
+            completion.SetException(failure);
     }
 
     private async Task<CatalogEntry> ResolveAsync(string name, CancellationToken ct)
@@ -265,26 +301,30 @@ public sealed class ToolRegistry : IAsyncDisposable
         return args;
     }
 
-    private async Task<CatalogSnapshot> BuildSnapshotAsync(CancellationToken ct)
+    private async Task<CatalogSnapshot> BuildSnapshotAsync()
     {
+        var stillListing = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+        foreach (var source in _sources)
+            stillListing.TryAdd(source.Name, 0);
+        Volatile.Write(ref _stillListing, stillListing);
+
         var listings = await Task.WhenAll(_sources.Select(async source =>
         {
             try
             {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeout.CancelAfter(TimeSpan.FromSeconds(_config.ToolCallTimeoutSeconds));
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(_config.ToolCallTimeoutSeconds));
                 var tools = await source.ListToolsAsync(timeout.Token).ConfigureAwait(false);
                 return (Source: source, Tools: tools, Error: (string?)null);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
             }
             catch (Exception ex)
             {
                 // Details (paths, endpoints) stay in the log; the catalog exposes a stable message.
                 _logger.LogWarning(ex, "Tool source {Source} failed to list tools", source.Name);
                 return (Source: source, Tools: (IReadOnlyList<SourceTool>)[], Error: ToolListingFailedMessage);
+            }
+            finally
+            {
+                stillListing.TryRemove(source.Name, out _);
             }
         })).ConfigureAwait(false);
 

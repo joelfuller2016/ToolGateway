@@ -39,6 +39,12 @@ public sealed class ToolAgentConfig : IPluginConfig
     public int ToolListCacheSeconds { get; set; } = 300;
 
     /// <summary>
+    /// How long the MCP health check waits for the tool catalog before it reports, by name, the servers that have not
+    /// answered. Keep it below the timeout of whatever polls the health endpoints; the listing itself carries on.
+    /// </summary>
+    public int HealthCheckTimeoutSeconds { get; set; } = 3;
+
+    /// <summary>
     /// Problems found in the raw configuration this instance was bound from (see
     /// <see cref="ToolAgentConfigValidator.ValidateBinding"/>); <see cref="ToolAgentConfigValidator.Validate"/> reports
     /// them. Internal, so the configuration binder never reads or writes it.
@@ -131,6 +137,8 @@ public static partial class ToolAgentConfigValidator
             errors.Add($"MaxResultChars {config.MaxResultChars} must be between 500 and 200000");
         if (config.ToolListCacheSeconds is < 0 or > 86_400)
             errors.Add($"ToolListCacheSeconds {config.ToolListCacheSeconds} must be between 0 and 86400");
+        if (config.HealthCheckTimeoutSeconds is < 1 or > 30)
+            errors.Add($"HealthCheckTimeoutSeconds {config.HealthCheckTimeoutSeconds} must be between 1 and 30");
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < config.McpServers.Count; i++)
