@@ -55,7 +55,7 @@ public sealed class AccountMode(string id, string directory, string accessKey)
         };
         foreach (var plugin in new[] { "OpenCli", "FlareSolverr", "JobSpy", "ResumeMatcherAI", "AiCounsel",
                      "JobSync", "LinkedInJobsScraper", "LinkedInMcp", "LinkedInEasyApply", "JobFunnel",
-                     "SelfImprover", "JobOps", "RxResume" })
+                     "SelfImprover", "JobOps", "RxResume", "ToolAgent" })
         {
             foreach (var flag in new[] { "Enabled", "DaemonAutoStart", "ContainerAutoStart", "AutoStart" })
                 config[$"Plugins:{plugin}:{flag}"] = "false";

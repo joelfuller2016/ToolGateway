@@ -20,13 +20,13 @@ public static class GatewayScopes
         new HashSet<string>(StringComparer.Ordinal) { Admin, ToolsInvoke, Chat };
 
     /// <summary>Policy for internal surfaces: admin scope or a trusted loopback caller.</summary>
-    public const string InternalPolicy = "gateway-internal";
+    public const string InternalPolicy = ToolGateway.Contracts.GatewayPolicyNames.Internal;
 
     /// <summary>Policy for tool listing and invocation.</summary>
-    public const string ToolsPolicy = "gateway-tools";
+    public const string ToolsPolicy = ToolGateway.Contracts.GatewayPolicyNames.Tools;
 
     /// <summary>Policy for chat completions.</summary>
-    public const string ChatPolicy = "gateway-chat";
+    public const string ChatPolicy = ToolGateway.Contracts.GatewayPolicyNames.Chat;
 
     /// <summary>Claim type used for scopes issued by the API key handler.</summary>
     public const string ScopeClaimType = "scope";

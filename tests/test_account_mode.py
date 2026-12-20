@@ -22,7 +22,7 @@ import uuid
 
 # Every plugin the host registers; account mode forces the same startup flags off.
 PLUGINS = ["OpenCli", "FlareSolverr", "JobSpy", "ResumeMatcherAI", "AiCounsel", "LinkedInMcp", "LinkedInEasyApply",
-           "JobFunnel", "JobSync", "LinkedInJobsScraper", "SelfImprover", "JobOps", "RxResume"]
+           "JobFunnel", "JobSync", "LinkedInJobsScraper", "SelfImprover", "JobOps", "RxResume", "ToolAgent"]
 
 
 def isolated_environment(home: Path, values: dict[str, str]) -> dict[str, str]:

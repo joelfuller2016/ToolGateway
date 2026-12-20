@@ -15,6 +15,7 @@
     <ProjectReference Include="..\ToolGateway.Plugins.SelfImprover\ToolGateway.Plugins.SelfImprover.csproj" />
     <ProjectReference Include="..\ToolGateway.Plugins.JobOps\ToolGateway.Plugins.JobOps.csproj" />
     <ProjectReference Include="..\ToolGateway.Plugins.RxResume\ToolGateway.Plugins.RxResume.csproj" />
+    <ProjectReference Include="..\ToolGateway.Plugins.ToolAgent\ToolGateway.Plugins.ToolAgent.csproj" />
   </ItemGroup>
 
   <ItemGroup>

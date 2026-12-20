@@ -15,5 +15,6 @@
     <Project Path="src/ToolGateway.Plugins.SelfImprover/ToolGateway.Plugins.SelfImprover.csproj" />
     <Project Path="src/ToolGateway.Plugins.JobOps/ToolGateway.Plugins.JobOps.csproj" />
     <Project Path="src/ToolGateway.Plugins.RxResume/ToolGateway.Plugins.RxResume.csproj" />
+    <Project Path="src/ToolGateway.Plugins.ToolAgent/ToolGateway.Plugins.ToolAgent.csproj" />
   </Folder>
 </Solution>
