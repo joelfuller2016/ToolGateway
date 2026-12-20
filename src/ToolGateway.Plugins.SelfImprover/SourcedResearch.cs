@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Logging;
 using ToolGateway.Plugins.SelfImprover.Models;
 
 namespace ToolGateway.Plugins.SelfImprover;
@@ -46,8 +47,11 @@ public sealed partial class SelfImproverService
                 warnings.Add("The generated summary lacked valid source references; retrieved excerpts are shown instead.");
             }
         }
-        catch (Exception ex) when (ex is HttpRequestException || ex is TaskCanceledException && !ct.IsCancellationRequested)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
+            // Every inference failure keeps the retrieved evidence: transport errors and timeouts, and also empty or
+            // malformed completions, which surface as validation or parsing exceptions. Caller cancellation propagates.
+            _logger.LogWarning(ex, "Sourced research summary failed; returning the retrieved excerpts");
             summary = evidence;
             summaryKind = "retrieved_excerpts";
             warnings.Add("Summary generation failed; retrieved excerpts are shown instead.");

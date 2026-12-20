@@ -26,9 +26,11 @@ retrieves the selected documents rather than treating search snippets as evidenc
 Returned sources have gateway-assigned IDs, the retrieved URL, retrieval time and
 the exact bounded excerpt supplied to inference. Sourced requests do not reuse
 generated-summary cache entries. `retrievalStatus` is `retrieved`, `partial` or
-`failed`. Total retrieval failure does not call the model. If inference fails or
-returns unsupported source IDs/URLs, `summaryKind: "retrieved_excerpts"` returns
-the actual evidence with a warning instead of retaining invented citations.
+`failed`. Total retrieval failure does not call the model. If inference fails,
+including an empty or malformed completion, or returns unsupported source
+IDs/URLs, `summaryKind: "retrieved_excerpts"` returns the actual evidence with a
+warning instead of retaining invented citations; only caller cancellation stops
+the request.
 Every reference in a kept summary names a retrieved source: bracketed IDs,
 including grouped IDs and ranges such as `[S1, S2]` or `[S1-S3]`, parenthesized
 IDs such as `(S2)`, and URLs of any scheme in any case, or `www.` addresses. A
