@@ -25,6 +25,9 @@ public static class ToolNaming
     /// The result depends only on the source and the tool's own name, never on the other tools listed with it,
     /// so an advertised name keeps calling the same tool after a refresh: <c>get.weather</c> is always
     /// <c>weather__get_weather_&lt;hash&gt;</c> and can never take over (or lose) <c>weather__get_weather</c>.
+    /// Hashed names always end in <c>_</c> and 8 lowercase hex digits, so a valid tool name that already ends that
+    /// way is hashed too: no plain name can equal a hashed one, and a tool named <c>get_weather_&lt;hash&gt;</c>
+    /// cannot take over the name <c>get.weather</c> was advertised under.
     /// </remarks>
     public static string Qualify(string source, string tool)
     {
@@ -36,7 +39,9 @@ public static class ToolNaming
         var name = sanitizedSource + Separator + sanitizedTool;
         var changed = !string.Equals(sanitizedSource, source, StringComparison.Ordinal) ||
                       !string.Equals(sanitizedTool, tool, StringComparison.Ordinal);
-        return changed || name.Length > MaxLength ? WithHashSuffix(name, $"{source}/{tool}") : name;
+        return changed || name.Length > MaxLength || EndsLikeHashSuffix(sanitizedTool)
+            ? WithHashSuffix(name, $"{source}/{tool}")
+            : name;
     }
 
     /// <summary>True when <paramref name="name"/> is a valid OpenAI-compatible function name.</summary>
@@ -52,6 +57,12 @@ public static class ToolNaming
         });
 
     private static bool IsAllowed(char c) => char.IsAsciiLetterOrDigit(c) || c is '_' or '-';
+
+    // True when the tool part ends in "_" plus HashSuffixLength lowercase hex digits, the shape WithHashSuffix produces.
+    private static bool EndsLikeHashSuffix(string tool) =>
+        tool.Length > HashSuffixLength &&
+        tool[^(HashSuffixLength + 1)] == '_' &&
+        tool.AsSpan(tool.Length - HashSuffixLength).IndexOfAnyExcept("0123456789abcdef") < 0;
 
     // Shortens first, then appends the hash, so the result always fits MaxLength.
     private static string WithHashSuffix(string name, string identity)

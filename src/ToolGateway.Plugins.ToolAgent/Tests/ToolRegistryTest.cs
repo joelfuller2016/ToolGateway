@@ -105,20 +105,31 @@ public sealed class ToolRegistryTest : IPluginTest<ToolAgentPlugin>
                 $"After the refresh '{firstName}' called '{evolving.Calls.LastOrDefault().Tool}' instead of get.weather");
         }
 
-        // Two different tools that still map to one name are both withheld; a tool listed twice is one tool.
-        var hashedName = ToolNaming.Qualify("clash", "get.weather");
-        var clashing = new FakeToolSource("clash",
+        // A tool literally named like get.weather's hashed name gets a name of its own, also when it replaces get.weather
+        // in a later listing: the name advertised for get.weather never calls it. A tool listed twice is one tool.
+        var hashedName = ToolNaming.Qualify("local", "get.weather");
+        var literalTool = hashedName["local__".Length..];
+        var replacing = new FakeToolSource("local",
         [
             new SourceTool("get.weather", null, default),
-            new SourceTool(hashedName["clash__".Length..], null, default),
+            new SourceTool(literalTool, null, default),
             new SourceTool("other", null, default),
             new SourceTool("other", null, default)
         ]);
-        await using (var clashRegistry = new ToolRegistry([clashing], config, NullLogger<ToolRegistry>.Instance, clock))
+        await using (var replaceRegistry = new ToolRegistry([replacing], config, NullLogger<ToolRegistry>.Instance, clock))
         {
-            var clashNames = (await clashRegistry.GetCatalogAsync(false, ct)).Tools.Select(t => t.Name).ToList();
-            Check(clashNames.SequenceEqual(["clash__other"]),
-                $"Expected only clash__other when two tools share '{hashedName}', got [{string.Join(", ", clashNames)}]");
+            var together = (await replaceRegistry.GetCatalogAsync(false, ct)).Tools;
+            Check(together.Count == 3 && together.Single(t => t.OriginalName == "get.weather").Name == hashedName &&
+                  together.Single(t => t.OriginalName == literalTool).Name != hashedName,
+                $"Listed together, get.weather and {literalTool} did not get distinct names: [{string.Join(", ", together.Select(t => t.Name))}]");
+
+            replacing.Tools = [new SourceTool(literalTool, null, default)];
+            var replaced = await replaceRegistry.GetCatalogAsync(true, ct);
+            Check(replaced.Tools.Single().Name != hashedName,
+                $"After {literalTool} replaced get.weather it took over get.weather's name '{hashedName}'");
+            await ExpectThrows<UnknownToolException>(() => replaceRegistry.InvokeAsync(hashedName, Json("{}"), ct),
+                "get.weather's advertised name after get.weather was replaced", errors);
+            Check(!replacing.Calls.Any(c => c.Tool == literalTool), $"get.weather's advertised name called {literalTool}");
         }
 
         // --- Caching ----------------------------------------------------------

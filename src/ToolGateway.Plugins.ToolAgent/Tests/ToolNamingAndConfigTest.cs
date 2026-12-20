@@ -38,6 +38,13 @@ public sealed class ToolNamingAndConfigTest : IPluginTest<ToolAgentPlugin>
         Check(sanitized != ToolNaming.Qualify("fs", "read.file v2"), "Two originals that sanitize alike got the same name");
         Check(ToolNaming.Qualify("fs", "read_file_v2") == "fs__read_file_v2", "An already-valid name was given a hash suffix");
 
+        // A valid name shaped like a hashed one is hashed as well, so plain and hashed names can never meet.
+        var hashedLooking = ToolNaming.Qualify("fs", "read_0b034e9d");
+        Check(hashedLooking.StartsWith("fs__read_0b034e9d_", StringComparison.Ordinal) && ToolNaming.IsValid(hashedLooking),
+            $"A plain name ending like a hash suffix kept its plain form: '{hashedLooking}'");
+        Check(ToolNaming.Qualify("fs", "read_0B034E9D") == "fs__read_0B034E9D", "Uppercase hex (which hashes never use) was hashed");
+        Check(ToolNaming.Qualify("fs", "0b034e9d") == "fs__0b034e9d", "A tool name of 8 hex digits without an underscore was hashed");
+
         var longName = ToolNaming.Qualify("server", new string('a', 100));
         Check(longName.Length == ToolNaming.MaxLength && ToolNaming.IsValid(longName), $"Long name not shortened to 64 valid chars ({longName.Length})");
         Check(longName == ToolNaming.Qualify("server", new string('a', 100)), "Long name shortening is not stable");
