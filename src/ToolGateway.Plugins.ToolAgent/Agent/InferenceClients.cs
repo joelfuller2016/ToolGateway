@@ -284,6 +284,20 @@ internal static class VectorMath
         return vector;
     }
 
+    /// <summary>True when every value is a finite number and the vector is not zero, so it can be compared by direction.</summary>
+    public static bool HasDirection(float[] vector)
+    {
+        double sum = 0;
+        foreach (var value in vector)
+        {
+            if (!float.IsFinite(value))
+                return false;
+            sum += (double)value * value;
+        }
+
+        return sum > 0;
+    }
+
     /// <summary>Dot product; equals cosine similarity for normalized vectors.</summary>
     /// <exception cref="InvalidOperationException">The vectors have different dimensions.</exception>
     public static double Dot(float[] a, float[] b)

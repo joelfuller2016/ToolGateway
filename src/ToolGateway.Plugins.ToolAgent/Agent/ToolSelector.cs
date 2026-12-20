@@ -152,6 +152,11 @@ public sealed partial class ToolSelector
                 $"Embedding client returned vectors of different sizes ({string.Join(", ", vectors.Select(v => v?.Length ?? 0).Distinct())}).");
         }
 
+        // A zero vector has no direction, so every tool would score the same and the order would be alphabetical; a
+        // NaN or infinity makes every score meaningless. Either way keyword matching chooses better.
+        if (vectors.Any(v => !VectorMath.HasDirection(v)))
+            throw new InferenceException("Embedding client returned a zero vector or one with values that are not finite numbers.");
+
         for (var j = 0; j < missing.Count; j++)
         {
             _toolVectors[keys[missing[j]]] = vectors[j + 1];

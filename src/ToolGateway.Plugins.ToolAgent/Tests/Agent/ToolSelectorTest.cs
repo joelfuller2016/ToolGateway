@@ -151,6 +151,32 @@ public sealed class ToolSelectorTest : IPluginTest<ToolAgentPlugin>
             $"11: selection was '{beforeChange.Method}', '{atChange.Method}' when the size changed, then '{afterChange.Method}' " +
             $"(first tool '{afterChange.Tools.FirstOrDefault()?.Name}'); expected embedding, lexical-fallback, embedding");
 
+        // 12. A zero or non-finite query vector is not ranked (every tool would score alike and the first name would win):
+        //     keywords choose instead
+        const string timeQuery = "what time is it in Tokyo";
+        foreach (var (label, bad) in new (string, float[])[]
+                 {
+                     ("zero", new float[Axes.Length]),
+                     ("NaN", Enumerable.Repeat(float.NaN, Axes.Length).ToArray())
+                 })
+        {
+            var unusable = new FakeEmbeddingClient(text => text == timeQuery ? bad : Embed(text));
+            var picked = await Selector(unusable, o => o.MaxToolsPerRequest = 1).SelectAsync(tools, timeQuery, ct);
+            Check(picked.Method == "lexical-fallback" && picked.Tools.Select(t => t.Name).SequenceEqual(["time__get_current_time"]),
+                $"12 ({label} query vector): selection '{picked.Method}' picked [{string.Join(", ", picked.Tools.Select(t => t.Name))}]");
+        }
+
+        // A zero tool vector is not cached either, so embeddings rank again once the service recovers
+        var zeroed = true;
+        var zeroing = new FakeEmbeddingClient(text => zeroed && text.StartsWith("time get current time", StringComparison.Ordinal) ? new float[Axes.Length] : Embed(text));
+        var zeroingSelector = Selector(zeroing, o => o.MaxToolsPerRequest = 1);
+        var withZero = await zeroingSelector.SelectAsync(tools, timeQuery, ct);
+        zeroed = false;
+        var recovered = await zeroingSelector.SelectAsync(tools, timeQuery, ct);
+        Check(withZero.Method == "lexical-fallback" && recovered.Method == "embedding" &&
+              recovered.Tools.Select(t => t.Name).SequenceEqual(["time__get_current_time"]),
+            $"12: with a zero tool vector selection was '{withZero.Method}', then '{recovered.Method}' picking [{string.Join(", ", recovered.Tools.Select(t => t.Name))}]");
+
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
             errors.Count == 0 ? "Tool selection ranks, caches, and falls back correctly" : $"{errors.Count} check(s) failed",
