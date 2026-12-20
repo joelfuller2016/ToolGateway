@@ -198,7 +198,7 @@ else if (_researchResponse is not null)
         try
         {
             var baseUri = Nav.BaseUri.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(60);
 
             var payload = new { query = _query.Trim() };
@@ -235,7 +235,7 @@ else if (_researchResponse is not null)
         try
         {
             var baseUri = Nav.BaseUri.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(30);
 
             var url = $"{baseUri}/api/self-improver/logs?operation=research&limit=20";

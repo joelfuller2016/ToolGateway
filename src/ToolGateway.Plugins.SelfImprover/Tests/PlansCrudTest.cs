@@ -27,7 +27,7 @@ public sealed class PlansCrudTest : IPluginTest<SelfImproverPlugin>
 
         try
         {
-            using var client = _httpClientFactory.CreateClient("ToolGateway");
+            using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
 
             // CREATE — POST a new plan
             var createPayload = new
@@ -124,7 +124,7 @@ public sealed class PlansCrudTest : IPluginTest<SelfImproverPlugin>
             {
                 try
                 {
-                    using var cleanupClient = _httpClientFactory.CreateClient("ToolGateway");
+                    using var cleanupClient = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
                     await cleanupClient.DeleteAsync($"/api/self-improver/plans/{createdId}", CancellationToken.None);
                 }
                 catch { /* cleanup is best-effort */ }

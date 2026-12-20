@@ -194,7 +194,7 @@
             if (setting is not null && !string.IsNullOrWhiteSpace(setting.Value))
                 zeroRouterUrl = setting.Value.TrimEnd('/');
 
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(5);
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var response = await client.GetAsync($"{zeroRouterUrl}/health");
@@ -213,7 +213,7 @@
     {
         try
         {
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(10);
             var response = await client.GetAsync($"{baseUri}/api/self-improver/status");
             if (response.IsSuccessStatusCode)
@@ -229,7 +229,7 @@
     {
         try
         {
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(10);
             var response = await client.GetAsync($"{baseUri}/api/self-improver/logs?limit=10");
             if (response.IsSuccessStatusCode)
@@ -244,7 +244,7 @@
     {
         try
         {
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(10);
             var response = await client.GetAsync($"{baseUri}/api/self-improver/plans");
             if (response.IsSuccessStatusCode)

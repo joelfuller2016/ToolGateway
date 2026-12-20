@@ -13,11 +13,13 @@ public sealed class PluginListEndpointTest : IPluginTest<ProxyGatewayMarker>
 {
     private readonly IConfiguration _configuration;
     private readonly IPluginManager _pluginManager;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public PluginListEndpointTest(IConfiguration configuration, IPluginManager pluginManager)
+    public PluginListEndpointTest(IConfiguration configuration, IPluginManager pluginManager, IHttpClientFactory httpClientFactory)
     {
         _configuration = configuration;
         _pluginManager = pluginManager;
+        _httpClientFactory = httpClientFactory;
     }
 
     public string TestName => "plugin-list-endpoint";
@@ -30,7 +32,8 @@ public sealed class PluginListEndpointTest : IPluginTest<ProxyGatewayMarker>
         var sw = Stopwatch.StartNew();
         var baseUrl = GetBaseUrl();
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(5);
 
         try
         {

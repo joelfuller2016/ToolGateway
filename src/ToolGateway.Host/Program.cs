@@ -95,6 +95,8 @@ builder.Services.AddSingleton<ProxyApiRegistry>();
 builder.Services.AddSingleton<ProxyLogService>();
 builder.Services.AddHttpForwarder();
 builder.Services.AddHttpClient();
+// A plain client with the gateway's base address; it carries no credential. The gateway's own authenticated
+// calls to its API use GatewayHttpClients.Self, registered by AddGatewayAuth.
 builder.Services.AddHttpClient("ToolGateway", client =>
 {
     var urls = builder.Configuration["urls"] ?? "http://localhost:5234";

@@ -11,8 +11,10 @@ namespace ToolGateway.Host.Tests;
 public sealed class ProxyEndpointReachableTest : IPluginTest<ProxyGatewayMarker>
 {
     private readonly IConfiguration _configuration;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public ProxyEndpointReachableTest(IConfiguration configuration) => _configuration = configuration;
+    public ProxyEndpointReachableTest(IConfiguration configuration, IHttpClientFactory httpClientFactory) =>
+        (_configuration, _httpClientFactory) = (configuration, httpClientFactory);
 
     public string TestName => "proxy-api-reachable";
     public string Description => "Verifies /api/proxy/apis and /api/proxy/logs endpoints respond";
@@ -28,7 +30,8 @@ public sealed class ProxyEndpointReachableTest : IPluginTest<ProxyGatewayMarker>
         var urls = _configuration["urls"] ?? "http://localhost:5234";
         var baseUrl = urls.Split(';').First().Trim();
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(5);
 
         // Test /api/proxy/apis
         try

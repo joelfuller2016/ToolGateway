@@ -12,11 +12,13 @@ public sealed class ProxyLogClearTest : IPluginTest<ProxyGatewayMarker>
 {
     private readonly IConfiguration _configuration;
     private readonly ProxyLogService _logService;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public ProxyLogClearTest(IConfiguration configuration, ProxyLogService logService)
+    public ProxyLogClearTest(IConfiguration configuration, ProxyLogService logService, IHttpClientFactory httpClientFactory)
     {
         _configuration = configuration;
         _logService = logService;
+        _httpClientFactory = httpClientFactory;
     }
 
     public string TestName => "proxy-log-clear";
@@ -29,7 +31,8 @@ public sealed class ProxyLogClearTest : IPluginTest<ProxyGatewayMarker>
         var sw = Stopwatch.StartNew();
         var baseUrl = GetBaseUrl();
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(5);
 
         try
         {

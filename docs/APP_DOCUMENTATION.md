@@ -561,12 +561,16 @@ The `Host` header and missing forwarding headers are client-influenced, so a rev
 rewrites `Host` to `localhost` and strips forwarding headers could make remote traffic look
 local. Set it to `false` on any exposed deployment.
 
-Dashboard pages call the gateway's own API from the server. Those calls carry a random credential
-that the gateway creates at each start (never stored, logged, or shown) and that grants
-`gateway.admin`. It is added only to requests addressed to the gateway's own loopback address and
-port, and accepted only from direct local connections, so the dashboard keeps working with
-`TrustLoopbackForInternal` off when it is opened on a loopback address such as
-`http://localhost:5234`. Pages opened through another hostname call that hostname and do not get it.
+Dashboard pages and the built-in self-tests call the gateway's own API from the server through one
+named HTTP client, `ToolGateway.Self` (`GatewayHttpClients.Self` in `ToolGateway.Contracts`). That
+client's requests to the gateway's own loopback address and port carry a random credential that the
+gateway creates at each start (never stored, logged, or shown) and that grants `gateway.admin`; the
+gateway accepts it only from direct local connections. No other client carries it: not the default
+`HttpClient`, not other named clients, and not the proxy's forwarded requests. The dashboard
+therefore keeps working with `TrustLoopbackForInternal` off when it is opened on a loopback address
+such as `http://localhost:5234`; pages opened through another hostname call that hostname and do not
+get it. Use the self client only for the gateway's calls to itself, never to fetch a URL that a
+caller or a model supplied.
 
 Proxy logs (`GET /api/proxy/logs`) store `[REDACTED]` in place of `Authorization`,
 `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`, `Cookie`, and `Set-Cookie` header values.

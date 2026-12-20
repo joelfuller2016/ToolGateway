@@ -14,8 +14,10 @@ namespace ToolGateway.Host.Tests;
 public sealed class ProxyDisabledApiTest : IPluginTest<ProxyGatewayMarker>
 {
     private readonly IConfiguration _configuration;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public ProxyDisabledApiTest(IConfiguration configuration) => _configuration = configuration;
+    public ProxyDisabledApiTest(IConfiguration configuration, IHttpClientFactory httpClientFactory) =>
+        (_configuration, _httpClientFactory) = (configuration, httpClientFactory);
 
     public string TestName => "proxy-disabled-api-503";
     public string Description => "Verifies disabled proxy API returns 503 when accessed through /proxy/{name}";
@@ -28,7 +30,8 @@ public sealed class ProxyDisabledApiTest : IPluginTest<ProxyGatewayMarker>
         var baseUrl = GetBaseUrl();
         var testApiName = $"__disabled-test-{Guid.NewGuid():N}__";
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(5);
 
         try
         {

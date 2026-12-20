@@ -16,8 +16,10 @@ namespace ToolGateway.Host.Tests;
 public sealed class ProxyApiValidationTest : IPluginTest<ProxyGatewayMarker>
 {
     private readonly IConfiguration _configuration;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public ProxyApiValidationTest(IConfiguration configuration) => _configuration = configuration;
+    public ProxyApiValidationTest(IConfiguration configuration, IHttpClientFactory httpClientFactory) =>
+        (_configuration, _httpClientFactory) = (configuration, httpClientFactory);
 
     public string TestName => "proxy-api-validation";
     public string Description => "Tests POST /api/proxy/apis rejects invalid BaseUrl/Name and accepts valid configs";
@@ -31,7 +33,8 @@ public sealed class ProxyApiValidationTest : IPluginTest<ProxyGatewayMarker>
         var baseUrl = GetBaseUrl();
         var createdApis = new List<string>();
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(5);
 
         try
         {

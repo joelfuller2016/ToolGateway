@@ -14,8 +14,10 @@ namespace ToolGateway.Host.Tests;
 public sealed class ProxyCrudEndpointTest : IPluginTest<ProxyGatewayMarker>
 {
     private readonly IConfiguration _configuration;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public ProxyCrudEndpointTest(IConfiguration configuration) => _configuration = configuration;
+    public ProxyCrudEndpointTest(IConfiguration configuration, IHttpClientFactory httpClientFactory) =>
+        (_configuration, _httpClientFactory) = (configuration, httpClientFactory);
 
     public string TestName => "proxy-crud-endpoints";
     public string Description => "Tests POST, GET, DELETE /api/proxy/apis with a temporary test entry";
@@ -29,7 +31,8 @@ public sealed class ProxyCrudEndpointTest : IPluginTest<ProxyGatewayMarker>
         var baseUrl = GetBaseUrl();
         var testApiName = $"__test-{Guid.NewGuid():N}__";
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(5);
 
         try
         {

@@ -15,8 +15,10 @@ namespace ToolGateway.Host.Tests;
 public sealed class AppScannerApiEndpointTest : IPluginTest<ProxyGatewayMarker>
 {
     private readonly IConfiguration _configuration;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public AppScannerApiEndpointTest(IConfiguration configuration) => _configuration = configuration;
+    public AppScannerApiEndpointTest(IConfiguration configuration, IHttpClientFactory httpClientFactory) =>
+        (_configuration, _httpClientFactory) = (configuration, httpClientFactory);
 
     public string TestName => "app-scanner-api-endpoint";
     public string Description => "Tests POST /api/local-apps/scan with a temporary folder structure";
@@ -30,7 +32,8 @@ public sealed class AppScannerApiEndpointTest : IPluginTest<ProxyGatewayMarker>
         var baseUrl = GetBaseUrl();
         var rootDir = Path.Combine(Path.GetTempPath(), $"tg-scan-api-test-{Guid.NewGuid():N}");
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(15);
 
         try
         {

@@ -280,7 +280,7 @@ else
         try
         {
             var url = _zeroRouterUrl.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(5);
 
             var sw = System.Diagnostics.Stopwatch.StartNew();

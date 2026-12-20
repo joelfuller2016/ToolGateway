@@ -15,8 +15,10 @@ namespace ToolGateway.Host.Tests;
 public sealed class LocalAppApiEndpointTest : IPluginTest<ProxyGatewayMarker>
 {
     private readonly IConfiguration _configuration;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public LocalAppApiEndpointTest(IConfiguration configuration) => _configuration = configuration;
+    public LocalAppApiEndpointTest(IConfiguration configuration, IHttpClientFactory httpClientFactory) =>
+        (_configuration, _httpClientFactory) = (configuration, httpClientFactory);
 
     public string TestName => "local-app-api-endpoints";
     public string Description => "Tests POST, GET, DELETE /api/local-apps with a temporary test entry";
@@ -31,7 +33,8 @@ public sealed class LocalAppApiEndpointTest : IPluginTest<ProxyGatewayMarker>
         var testPath = $@"C:\__test_api_{Guid.NewGuid():N}__";
         int? createdId = null;
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(10);
 
         try
         {

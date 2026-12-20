@@ -14,15 +14,18 @@ public sealed class ProxyPassThroughTest : IPluginTest<ProxyGatewayMarker>
     private readonly ProxyApiRegistry _registry;
     private readonly ProxyLogService _logService;
     private readonly IConfiguration _configuration;
+    private readonly IHttpClientFactory _httpClientFactory;
 
     public ProxyPassThroughTest(
         ProxyApiRegistry registry,
         ProxyLogService logService,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        IHttpClientFactory httpClientFactory)
     {
         _registry = registry;
         _logService = logService;
         _configuration = configuration;
+        _httpClientFactory = httpClientFactory;
     }
 
     public string TestName => "proxy-pass-through";
@@ -49,7 +52,8 @@ public sealed class ProxyPassThroughTest : IPluginTest<ProxyGatewayMarker>
 
         var countBefore = _logService.Count;
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(10);
 
         try
         {

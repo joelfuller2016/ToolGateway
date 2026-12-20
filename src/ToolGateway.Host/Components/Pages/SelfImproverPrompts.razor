@@ -166,7 +166,7 @@ else
         try
         {
             var baseUri = Nav.BaseUri.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(30);
 
             var queryParams = new List<string> { "limit=50" };

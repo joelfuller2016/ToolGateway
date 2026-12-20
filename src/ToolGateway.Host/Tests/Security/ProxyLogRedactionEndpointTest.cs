@@ -10,9 +10,10 @@ using ToolGateway.Host.Services;
 namespace ToolGateway.Host.Tests.Security;
 
 /// <summary>
-/// Sends proxied requests through the running gateway and verifies that (1) an authorized request
-/// carrying credential headers is logged with those values redacted, and (2) a request rejected by
-/// authentication is not captured in proxy logs at all.
+/// Sends proxied requests through the running gateway with its own <see cref="GatewayHttpClients.Self"/> client and
+/// verifies that (1) an authorized request carrying credential headers, the gateway's internal credential among
+/// them, is logged with those values redacted, and (2) a request rejected by authentication is not captured in proxy
+/// logs at all. It runs with and without loopback trust.
 /// </summary>
 public sealed class ProxyLogRedactionEndpointTest : IPluginTest<ProxyGatewayMarker>
 {
@@ -23,18 +24,24 @@ public sealed class ProxyLogRedactionEndpointTest : IPluginTest<ProxyGatewayMark
     private readonly ProxyApiRegistry _registry;
     private readonly IConfiguration _configuration;
     private readonly IOptionsMonitor<GatewayAuthOptions> _authOptions;
+    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly GatewayInternalCredential _internalCredential;
 
     // IOptionsMonitor, like the authorization handlers: IOptions would keep the value from the first run after a reload.
     public ProxyLogRedactionEndpointTest(
         ProxyLogService logService,
         ProxyApiRegistry registry,
         IConfiguration configuration,
-        IOptionsMonitor<GatewayAuthOptions> authOptions)
+        IOptionsMonitor<GatewayAuthOptions> authOptions,
+        IHttpClientFactory httpClientFactory,
+        GatewayInternalCredential internalCredential)
     {
         _logService = logService;
         _registry = registry;
         _configuration = configuration;
         _authOptions = authOptions;
+        _httpClientFactory = httpClientFactory;
+        _internalCredential = internalCredential;
     }
 
     public string TestName => "auth-proxy-log-redaction-endpoint";
@@ -46,16 +53,6 @@ public sealed class ProxyLogRedactionEndpointTest : IPluginTest<ProxyGatewayMark
     {
         var sw = Stopwatch.StartNew();
         var options = _authOptions.CurrentValue;
-        if (options.Enabled && !options.TrustLoopbackForInternal)
-        {
-            // A hardened host (the recommended exposed configuration) is not a defect. Header redaction is
-            // still covered by the auth-proxy-log-redaction unit test on every configuration.
-            sw.Stop();
-            return new TestResult(true, TestName, PluginName, Category,
-                "Skipped: requires Auth:TrustLoopbackForInternal=true (or Auth:Enabled=false) to reach /proxy without a key",
-                sw.Elapsed, null);
-        }
-
         var errors = new List<string>();
         var baseUrl = (_configuration["urls"] ?? "http://localhost:5234").Split(';').First().Trim().TrimEnd('/');
         var apiName = $"__redaction-{Guid.NewGuid():N}__";
@@ -76,10 +73,11 @@ public sealed class ProxyLogRedactionEndpointTest : IPluginTest<ProxyGatewayMark
 
         try
         {
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+            client.Timeout = TimeSpan.FromSeconds(10);
 
-            // 1. Authorized (direct local) request carrying credential-bearing headers that do not
-            //    affect gateway authentication.
+            // 1. Authorized request: the self client adds the internal credential in Authorization, and the request
+            //    carries other credential-bearing headers that do not affect gateway authentication.
             using (var request = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/proxy/{apiName}/health/live"))
             {
                 request.Headers.TryAddWithoutValidation("Cookie", $"session={cookieSecret}");
@@ -88,7 +86,7 @@ public sealed class ProxyLogRedactionEndpointTest : IPluginTest<ProxyGatewayMark
                 request.Headers.TryAddWithoutValidation("X-Trace-Id", authorizedTrace);
                 using var response = await client.SendAsync(request, ct);
                 if (options.Enabled && response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-                    errors.Add($"Direct local proxy request was rejected with {(int)response.StatusCode}");
+                    errors.Add($"The gateway's own proxy request was rejected with {(int)response.StatusCode}");
             }
 
             // The client can finish reading the response before the middleware stores the entry.
@@ -99,10 +97,10 @@ public sealed class ProxyLogRedactionEndpointTest : IPluginTest<ProxyGatewayMark
             }
             else
             {
-                foreach (var header in new[] { "Cookie", "X-Auth-Token", "Proxy-Authorization" })
+                foreach (var header in new[] { "Authorization", "Cookie", "X-Auth-Token", "Proxy-Authorization" })
                 {
                     if (entry.RequestHeaders.GetValueOrDefault(header) != ProxyLoggingMiddleware.RedactedValue)
-                        errors.Add($"{header} was not redacted in the stored log entry");
+                        errors.Add($"{header} was missing or not redacted in the stored log entry");
                 }
 
                 var serialized = JsonSerializer.Serialize(entry);
@@ -111,6 +109,9 @@ public sealed class ProxyLogRedactionEndpointTest : IPluginTest<ProxyGatewayMark
                     if (serialized.Contains(secret, StringComparison.Ordinal))
                         errors.Add("A raw credential value appears in the serialized proxy log entry");
                 }
+
+                if (serialized.Contains(_internalCredential.Key, StringComparison.Ordinal))
+                    errors.Add("The internal credential appears in the serialized proxy log entry");
             }
 
             // 2. Request rejected by authentication (invalid key) must not be captured at all. Authentication and

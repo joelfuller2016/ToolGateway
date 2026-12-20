@@ -241,7 +241,7 @@ else
         try
         {
             var baseUri = Nav.BaseUri.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(30);
 
             var response = await client.GetAsync($"{baseUri}/api/self-improver/skills");
@@ -349,7 +349,7 @@ else
             };
 
             var baseUri = Nav.BaseUri.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(15);
 
             var response = await client.PostAsJsonAsync($"{baseUri}/api/self-improver/skills", createRequest);
@@ -386,7 +386,7 @@ else
         try
         {
             var baseUri = Nav.BaseUri.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(15);
 
             var response = await client.DeleteAsync($"{baseUri}/api/self-improver/skills/{skillId}");

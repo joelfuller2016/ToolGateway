@@ -14,15 +14,18 @@ public sealed class ProxyLoggingMiddlewareTest : IPluginTest<ProxyGatewayMarker>
     private readonly ProxyLogService _logService;
     private readonly ProxyApiRegistry _registry;
     private readonly IConfiguration _configuration;
+    private readonly IHttpClientFactory _httpClientFactory;
 
     public ProxyLoggingMiddlewareTest(
         ProxyLogService logService,
         ProxyApiRegistry registry,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        IHttpClientFactory httpClientFactory)
     {
         _logService = logService;
         _registry = registry;
         _configuration = configuration;
+        _httpClientFactory = httpClientFactory;
     }
 
     public string TestName => "proxy-logging-middleware";
@@ -61,7 +64,8 @@ public sealed class ProxyLoggingMiddlewareTest : IPluginTest<ProxyGatewayMarker>
             targetApiName = tempApiName;
         }
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(10);
 
         try
         {

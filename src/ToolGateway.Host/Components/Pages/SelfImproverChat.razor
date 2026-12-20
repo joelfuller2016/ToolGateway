@@ -220,7 +220,7 @@
             if (setting is not null && !string.IsNullOrWhiteSpace(setting.Value))
                 zeroRouterUrl = setting.Value.TrimEnd('/');
 
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(10);
 
             var response = await client.GetAsync($"{zeroRouterUrl}/v1/models");
@@ -283,7 +283,7 @@
         try
         {
             var baseUri = Nav.BaseUri.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(120);
 
             var requestBody = new

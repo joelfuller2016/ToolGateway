@@ -13,11 +13,13 @@ public sealed class TestDiscoveryEndpointTest : IPluginTest<ProxyGatewayMarker>
 {
     private readonly IConfiguration _configuration;
     private readonly ITestDiscoveryService _discovery;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public TestDiscoveryEndpointTest(IConfiguration configuration, ITestDiscoveryService discovery)
+    public TestDiscoveryEndpointTest(IConfiguration configuration, ITestDiscoveryService discovery, IHttpClientFactory httpClientFactory)
     {
         _configuration = configuration;
         _discovery = discovery;
+        _httpClientFactory = httpClientFactory;
     }
 
     public string TestName => "test-discovery-endpoint";
@@ -30,7 +32,8 @@ public sealed class TestDiscoveryEndpointTest : IPluginTest<ProxyGatewayMarker>
         var sw = Stopwatch.StartNew();
         var baseUrl = GetBaseUrl();
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(5);
 
         try
         {

@@ -12,8 +12,10 @@ namespace ToolGateway.Host.Tests;
 public sealed class InstructionsEndpointTest : IPluginTest<ProxyGatewayMarker>
 {
     private readonly IConfiguration _configuration;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public InstructionsEndpointTest(IConfiguration configuration) => _configuration = configuration;
+    public InstructionsEndpointTest(IConfiguration configuration, IHttpClientFactory httpClientFactory) =>
+        (_configuration, _httpClientFactory) = (configuration, httpClientFactory);
 
     public string TestName => "instructions-endpoints";
     public string Description => "Verifies GET /api/instructions and /api/instructions/{category} return valid JSON";
@@ -26,7 +28,8 @@ public sealed class InstructionsEndpointTest : IPluginTest<ProxyGatewayMarker>
         var errors = new List<string>();
         var baseUrl = GetBaseUrl();
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(5);
 
         // Test /api/instructions
         try

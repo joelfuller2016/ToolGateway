@@ -13,8 +13,10 @@ namespace ToolGateway.Host.Tests;
 public sealed class DiscoveryEndpointTest : IPluginTest<ProxyGatewayMarker>
 {
     private readonly IConfiguration _configuration;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public DiscoveryEndpointTest(IConfiguration configuration) => _configuration = configuration;
+    public DiscoveryEndpointTest(IConfiguration configuration, IHttpClientFactory httpClientFactory) =>
+        (_configuration, _httpClientFactory) = (configuration, httpClientFactory);
 
     public string TestName => "discovery-endpoint";
     public string Description => "Verifies GET /api/discovery returns 200 with gateway and apis fields";
@@ -29,7 +31,8 @@ public sealed class DiscoveryEndpointTest : IPluginTest<ProxyGatewayMarker>
         var urls = _configuration["urls"] ?? "http://localhost:5234";
         var baseUrl = urls.Split(';').First().Trim();
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(10);
 
         try
         {

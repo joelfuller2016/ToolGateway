@@ -1,9 +1,6 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
-using Microsoft.AspNetCore.Hosting.Server;
-using Microsoft.AspNetCore.Hosting.Server.Features;
-using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
 using ToolGateway.Host.Security;
@@ -13,26 +10,15 @@ namespace ToolGateway.Host.Tests.Security;
 
 /// <summary>
 /// Boots an isolated gateway with <c>Auth:TrustLoopbackForInternal=false</c> next to a second local service, and checks
-/// that the gateway's own calls through <see cref="IHttpClientFactory"/> clients (as the dashboard pages make them)
-/// authenticate with the per-process internal credential, while requests to the other service, directly or through a
-/// redirect from the gateway, never carry a credential. Finally it calls the running gateway's <c>/proxy</c> route the
-/// way the API Tester page does and checks that the backend receives no credential.
+/// that only the <see cref="GatewayHttpClients.Self"/> client carries the gateway's internal credential, and only to the
+/// gateway's own address and port: the default factory client, another named client, and a plain
+/// <see cref="HttpClient"/> never carry it, even to the gateway itself, and the self client never sends it to the
+/// other service, directly or through a redirect from the gateway.
 /// </summary>
 public sealed class InternalSelfCallTest : IPluginTest<ProxyGatewayMarker>
 {
-    private readonly IHttpClientFactory _httpClientFactory;
-    private readonly ProxyApiRegistry _registry;
-    private readonly IConfiguration _configuration;
-
-    public InternalSelfCallTest(IHttpClientFactory httpClientFactory, ProxyApiRegistry registry, IConfiguration configuration)
-    {
-        _httpClientFactory = httpClientFactory;
-        _registry = registry;
-        _configuration = configuration;
-    }
-
     public string TestName => "auth-internal-self-call";
-    public string Description => "Authenticates the gateway's own HttpClientFactory calls with loopback trust off and never sends the internal credential to another host";
+    public string Description => "Only the gateway's self client carries the internal credential, and only to the gateway's own address and port";
     public TestCategory Category => TestCategory.Integration;
     public string PluginName => "gateway";
 
@@ -51,68 +37,80 @@ public sealed class InternalSelfCallTest : IPluginTest<ProxyGatewayMarker>
         try
         {
             // Another local service on its own port, reporting which credential headers reached it.
-            other = await StartAsync(new Dictionary<string, string?>(), withGatewayAuth: false, app =>
-                app.MapGet("/echo", (HttpRequest request) => new CredentialEcho(
-                    request.Headers.ContainsKey("Authorization"),
-                    request.Headers.ContainsKey(ApiKeyAuthenticationHandler.HeaderName))), ct);
-            var otherAddress = Address(other);
+            other = await TestWebApps.StartAsync(new Dictionary<string, string?>(), withGatewayAuth: false,
+                app => app.MapCredentialEcho("/echo"), ct);
+            var otherAddress = TestWebApps.Address(other);
 
-            gateway = await StartAsync(new Dictionary<string, string?>
+            gateway = await TestWebApps.StartAsync(new Dictionary<string, string?>
             {
                 ["Auth:Enabled"] = "true",
                 ["Auth:TrustLoopbackForInternal"] = "false"
             }, withGatewayAuth: true, app =>
             {
                 app.MapGet("/internal", (HttpContext context) => context.User.Identity?.Name ?? string.Empty); // fallback policy
+                app.MapCredentialEcho("/echo");
                 app.MapGet("/to-other", () => Results.Redirect($"{otherAddress}/echo")).AllowAnonymous();
             }, ct);
-            var gatewayAddress = Address(gateway);
+            var gatewayAddress = TestWebApps.Address(gateway);
             var factory = gateway.Services.GetRequiredService<IHttpClientFactory>();
 
-            // Without the credential the internal surface is closed, because loopback trust is off.
-            using (var plain = new HttpClient { Timeout = TimeSpan.FromSeconds(10) })
-            using (var response = await plain.GetAsync($"{gatewayAddress}/internal", ct))
+            // 1. No other client carries the credential, even to the gateway's own address and port.
+            foreach (var (label, client) in new[]
+                     {
+                         ("the default factory client", factory.CreateClient()),
+                         ("the 'ToolGateway' named client", factory.CreateClient("ToolGateway")),
+                         ("a plain HttpClient", new HttpClient())
+                     })
             {
-                Check(response.StatusCode == HttpStatusCode.Unauthorized,
-                    $"A plain HttpClient call to /internal returned {(int)response.StatusCode}, expected 401 with loopback trust off");
+                using (client)
+                {
+                    client.Timeout = TimeSpan.FromSeconds(10);
+                    using var response = await client.GetAsync($"{gatewayAddress}/internal", ct);
+                    Check(response.StatusCode == HttpStatusCode.Unauthorized,
+                        $"A call to /internal through {label} returned {(int)response.StatusCode}, expected 401 with loopback trust off");
+                    var echo = await client.GetFromJsonAsync<CredentialEcho>($"{gatewayAddress}/echo", ct);
+                    Check(echo is { Authorization: false, ApiKey: false }, $"{label} sent a credential to the gateway's own address ({echo})");
+                }
             }
 
-            // The default client, and a named client such as the plugins' "ToolGateway" client, authenticate as the
-            // internal principal.
-            foreach (var name in new[] { Options.DefaultName, "ToolGateway" })
+            // 2. The self client carries it to the gateway's own address: with an absolute URL, as the dashboard pages
+            //    build it, and relative to the client's base address, as the plugin self-tests send it.
+            using var self = factory.CreateClient(GatewayHttpClients.Self);
+            self.Timeout = TimeSpan.FromSeconds(10);
+            Check(self.BaseAddress is not null && self.BaseAddress.GetLeftPart(UriPartial.Authority) == gatewayAddress,
+                $"The self client's base address was '{self.BaseAddress}', expected {gatewayAddress}");
+            foreach (var target in new[] { $"{gatewayAddress}/internal", "/internal" })
             {
-                using var client = factory.CreateClient(name);
-                client.Timeout = TimeSpan.FromSeconds(10);
-                using var response = await client.GetAsync($"{gatewayAddress}/internal", ct);
+                using var response = await self.GetAsync(target, ct);
                 var principal = await response.Content.ReadAsStringAsync(ct);
                 Check(response.StatusCode == HttpStatusCode.OK && principal == GatewayInternalCredential.PrincipalName,
-                    $"A self-call through the {(name.Length == 0 ? "default" : $"'{name}'")} client returned {(int)response.StatusCode} " +
-                    $"as '{principal}', expected 200 as {GatewayInternalCredential.PrincipalName}");
+                    $"A self-call to {target} through the self client returned {(int)response.StatusCode} as '{principal}', " +
+                    $"expected 200 as {GatewayInternalCredential.PrincipalName}");
             }
 
-            using var selfClient = factory.CreateClient();
-            selfClient.Timeout = TimeSpan.FromSeconds(10);
+            var own = await self.GetFromJsonAsync<CredentialEcho>($"{gatewayAddress}/echo", ct);
+            Check(own is { Authorization: true, ApiKey: false }, $"The self client did not send the credential to the gateway's own address ({own})");
 
-            // A credential the caller set is never replaced: an unknown key is still rejected.
-            using (var request = new HttpRequestMessage(HttpMethod.Get, $"{gatewayAddress}/internal"))
-            {
-                request.Headers.TryAddWithoutValidation(ApiKeyAuthenticationHandler.HeaderName, ApiKeyHasher.GenerateKey());
-                using var response = await selfClient.SendAsync(request, ct);
-                Check(response.StatusCode == HttpStatusCode.Unauthorized,
-                    $"A self-call with the caller's own unknown X-API-Key returned {(int)response.StatusCode}, expected 401");
-            }
-
-            // Another port never receives a credential, directly or through a redirect from the gateway.
-            var direct = await selfClient.GetFromJsonAsync<CredentialEcho>($"{otherAddress}/echo", ct);
-            Check(direct is { Authorization: false, ApiKey: false }, $"A request to another local port carried a credential ({direct})");
-            using (var redirected = await selfClient.GetAsync($"{gatewayAddress}/to-other", ct))
+            // 3. ...and only there: never to another port, directly or through a redirect from the gateway.
+            var direct = await self.GetFromJsonAsync<CredentialEcho>($"{otherAddress}/echo", ct);
+            Check(direct is { Authorization: false, ApiKey: false }, $"The self client sent a credential to another local port ({direct})");
+            using (var redirected = await self.GetAsync($"{gatewayAddress}/to-other", ct))
             {
                 var echo = redirected.IsSuccessStatusCode ? await redirected.Content.ReadFromJsonAsync<CredentialEcho>(ct) : null;
                 Check(echo is { Authorization: false, ApiKey: false },
                     $"A redirect from the gateway to another port carried a credential or failed ({(int)redirected.StatusCode}, {echo})");
             }
 
-            // Which targets count as this gateway, for the addresses Kestrel reports.
+            // 4. A credential the caller set is never replaced: an unknown key is still rejected.
+            using (var request = new HttpRequestMessage(HttpMethod.Get, $"{gatewayAddress}/internal"))
+            {
+                request.Headers.TryAddWithoutValidation(ApiKeyAuthenticationHandler.HeaderName, ApiKeyHasher.GenerateKey());
+                using var response = await self.SendAsync(request, ct);
+                Check(response.StatusCode == HttpStatusCode.Unauthorized,
+                    $"A self-call with the caller's own unknown X-API-Key returned {(int)response.StatusCode}, expected 401");
+            }
+
+            // 5. Which targets count as this gateway, and the base address, for the addresses Kestrel reports.
             var port = new Uri(gatewayAddress).Port;
             string[] ipv4 = [$"http://127.0.0.1:{port}"];
             foreach (var (target, addresses, expected) in new (string Target, string[] Addresses, bool Expected)[]
@@ -139,30 +137,21 @@ public sealed class InternalSelfCallTest : IPluginTest<ProxyGatewayMarker>
             Check(!GatewaySelfCallHandler.IsSelfTarget(null, ipv4), "A request without a URI was treated as a self-call");
             Check(!GatewaySelfCallHandler.IsSelfTarget(new Uri("/api/plugins", UriKind.Relative), ipv4), "A relative URI was treated as a self-call");
 
-            // The running gateway: a self-call to /proxy/{api}, as the API Tester page sends it, reaches the backend
-            // without the internal credential.
-            var runningGateway = (_configuration["urls"] ?? "http://localhost:5234").Split(';').First().Trim().TrimEnd('/');
-            var apiName = $"__self-call-{Guid.NewGuid():N}__";
-            await _registry.AddOrUpdateAsync(new ProxyApiConfig
+            foreach (var (addresses, expected) in new (string[] Addresses, string? Expected)[]
+                     {
+                         (ipv4, $"http://127.0.0.1:{port}/"),
+                         ([$"http://localhost:{port}"], $"http://localhost:{port}/"),
+                         ([$"http://[::]:{port}"], $"http://127.0.0.1:{port}/"),
+                         ([$"http://0.0.0.0:{port}"], $"http://127.0.0.1:{port}/"),
+                         ([$"http://192.168.1.20:{port}", $"http://127.0.0.1:{port}"], $"http://127.0.0.1:{port}/"),
+                         ([$"http://192.168.1.20:{port}"], null),
+                         (["http://127.0.0.1:0"], null),
+                         ([], null)
+                     })
             {
-                Name = apiName,
-                BaseUrl = otherAddress,
-                Description = "Temporary API for the internal self-call test",
-                Enabled = true,
-                TimeoutSeconds = 5
-            });
-            try
-            {
-                using var client = _httpClientFactory.CreateClient();
-                client.Timeout = TimeSpan.FromSeconds(10);
-                using var response = await client.GetAsync($"{runningGateway}/proxy/{apiName}/echo", ct);
-                var echo = response.IsSuccessStatusCode ? await response.Content.ReadFromJsonAsync<CredentialEcho>(ct) : null;
-                Check(echo is { Authorization: false, ApiKey: false },
-                    $"A self-call through the running gateway's /proxy route reached the backend with a credential or failed ({(int)response.StatusCode}, {echo})");
-            }
-            finally
-            {
-                try { await _registry.RemoveAsync(apiName); } catch { /* best effort cleanup */ }
+                var actual = GatewaySelfCallHandler.LoopbackBaseAddress(addresses)?.ToString();
+                Check(actual == expected,
+                    $"LoopbackBaseAddress([{string.Join(", ", addresses)}]) was '{actual}', expected '{expected}'");
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -171,57 +160,12 @@ public sealed class InternalSelfCallTest : IPluginTest<ProxyGatewayMarker>
         }
         finally
         {
-            foreach (var app in new[] { gateway, other })
-            {
-                if (app is null)
-                    continue;
-                await app.StopAsync(CancellationToken.None);
-                await app.DisposeAsync();
-            }
+            await TestWebApps.StopAsync(gateway, other);
         }
 
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
-            errors.Count == 0 ? "The gateway's own calls authenticate with loopback trust off, and no other host receives the credential" : $"{errors.Count} check(s) failed",
+            errors.Count == 0 ? "Only the self client carries the internal credential, and only to the gateway's own address" : $"{errors.Count} check(s) failed",
             sw.Elapsed, errors.Count == 0 ? null : string.Join("\n", errors));
     }
-
-    private static string Address(WebApplication app) =>
-        app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First().TrimEnd('/');
-
-    /// <summary>Starts an app on a random loopback port with only in-memory configuration.</summary>
-    private static async Task<WebApplication> StartAsync(Dictionary<string, string?> settings, bool withGatewayAuth,
-        Action<WebApplication> map, CancellationToken ct)
-    {
-        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "InternalSelfCallTest" });
-        builder.Logging.ClearProviders();
-
-        // Isolate from the host machine: inherited Auth values must not change what this test exercises.
-        builder.Configuration.Sources.Clear();
-        builder.Configuration.AddInMemoryCollection(settings);
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
-        if (withGatewayAuth)
-            builder.Services.AddGatewayAuth(builder.Configuration);
-
-        var app = builder.Build();
-        try
-        {
-            if (withGatewayAuth)
-            {
-                app.UseAuthentication();
-                app.UseAuthorization();
-            }
-
-            map(app);
-            await app.StartAsync(ct);
-            return app;
-        }
-        catch
-        {
-            await app.DisposeAsync();
-            throw;
-        }
-    }
-
-    private sealed record CredentialEcho(bool Authorization, bool ApiKey);
 }

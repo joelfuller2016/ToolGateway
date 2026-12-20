@@ -7,10 +7,11 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 namespace ToolGateway.Host.Security;
 
 /// <summary>
-/// Adds the <see cref="GatewayInternalCredential"/> to requests that <see cref="IHttpClientFactory"/> clients send to
-/// this gateway's own listening address. Dashboard pages and self-tests call the gateway's API over HTTP from the
-/// server, and with <c>Auth:TrustLoopbackForInternal</c> false those calls need a credential. Requests to any other
-/// host or port are never changed.
+/// The message handler of the <see cref="ToolGateway.Contracts.GatewayHttpClients.Self"/> client, and of no other
+/// client: it adds the <see cref="GatewayInternalCredential"/> to the client's requests addressed to this gateway's own
+/// listening address. Dashboard pages and self-tests call the gateway's API over HTTP from the server, and with
+/// <c>Auth:TrustLoopbackForInternal</c> false those calls need a credential. Requests to any other host or port are
+/// never changed.
 /// </summary>
 /// <remarks>
 /// The credential travels as <c>Authorization: Bearer</c>, which the HTTP client clears before it follows a
@@ -53,9 +54,35 @@ internal sealed class GatewaySelfCallHandler : DelegatingHandler
             return;
         }
 
-        var addresses = _server.Features.Get<IServerAddressesFeature>()?.Addresses;
-        if (addresses is not null && IsSelfTarget(request.RequestUri, addresses))
+        if (IsSelfTarget(request.RequestUri, ListeningAddresses(_server)))
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _credential.Key);
+    }
+
+    /// <summary>The addresses the server is bound to (empty until it has started).</summary>
+    internal static IEnumerable<string> ListeningAddresses(IServer server) =>
+        server.Features.Get<IServerAddressesFeature>()?.Addresses ?? (IEnumerable<string>)[];
+
+    /// <summary>
+    /// A base address that reaches this gateway over loopback: the first bound address on a loopback host, or on a
+    /// wildcard host (<c>0.0.0.0</c>, <c>[::]</c>), which is replaced by <c>127.0.0.1</c>. Null while no such address is
+    /// bound, for example before the server has started.
+    /// </summary>
+    internal static Uri? LoopbackBaseAddress(IEnumerable<string> listeningAddresses)
+    {
+        foreach (var address in listeningAddresses)
+        {
+            if (!Uri.TryCreate(address, UriKind.Absolute, out var listening) || listening.Port <= 0)
+                continue;
+            if (LoopbackTrust.IsLoopbackHost(listening.Host))
+                return new Uri(listening.GetLeftPart(UriPartial.Authority));
+            if (IPAddress.TryParse(listening.Host.Trim('[', ']'), out var ip) &&
+                (ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any)))
+            {
+                return new UriBuilder(listening.Scheme, IPAddress.Loopback.ToString(), listening.Port).Uri;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
