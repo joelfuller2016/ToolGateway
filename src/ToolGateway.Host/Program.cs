@@ -3,6 +3,7 @@ using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
@@ -46,16 +47,14 @@ if (ApiKeyCommand.IsInvocation(args))
 }
 
 var builder = WebApplication.CreateBuilder(args);
+var accountMode = AccountMode.Configure(builder);
 
 // MCP is opt-in and authenticated separately from the local administration UI.
-var mcpApiKey = builder.Configuration["Mcp:ApiKey"];
-if (!string.IsNullOrWhiteSpace(mcpApiKey))
+// In account mode, AccountMode.Configure has set Mcp:ApiKey to the worker key.
+var mcpApiKey = GatewayMcpEndpoint.ReadApiKey(builder.Configuration);
+if (mcpApiKey is not null)
 {
-    builder.Services.AddGatewayMcpAuthentication(mcpApiKey);
-    builder.Services.AddMcpServer(options =>
-        options.ServerInstructions = "Use gateway_plugins to discover capabilities and lifecycle status. Registered plugins may be disabled. This MCP surface exposes read-only status and instructions; it does not authorize plugin installation, shell commands, or external actions.")
-        .WithHttpTransport(options => options.Stateless = true)
-        .WithTools<GatewayMcpTools>();
+    builder.Services.AddGatewayMcp();
 }
 
 // ---------------------------------------------------------------------------
@@ -71,9 +70,10 @@ builder.Services.AddOpenApi();
 
 // ---------------------------------------------------------------------------
 // Authentication & authorization (API keys + optional OAuth JWT bearer)
-// Fails startup if the Auth section is invalid.
+// Fails startup if the Auth section is invalid. An account worker also accepts
+// its worker key, the credential its own middleware requires on every request.
 // ---------------------------------------------------------------------------
-builder.Services.AddGatewayAuth(builder.Configuration);
+builder.Services.AddGatewayAuth(builder.Configuration, accountMode);
 
 // ---------------------------------------------------------------------------
 // Core gateway services
@@ -98,9 +98,9 @@ builder.Services.AddSingleton<AppProcessManager>();
 // ---------------------------------------------------------------------------
 // EF Core SQLite
 // ---------------------------------------------------------------------------
-var dbPath = Path.Combine(builder.Environment.ContentRootPath, "toolgateway.db");
+var dbPath = accountMode?.DatabasePath ?? Path.Combine(builder.Environment.ContentRootPath, "toolgateway.db");
 builder.Services.AddDbContextFactory<ToolGatewayDbContext>(options =>
-    options.UseSqlite($"Data Source={dbPath}"));
+    options.UseSqlite(new SqliteConnectionStringBuilder { DataSource = dbPath }.ToString()));
 
 // ---------------------------------------------------------------------------
 // Proxy gateway services
@@ -109,6 +109,8 @@ builder.Services.AddSingleton<ProxyApiRegistry>();
 builder.Services.AddSingleton<ProxyLogService>();
 builder.Services.AddHttpForwarder();
 builder.Services.AddHttpClient();
+// A plain client with the gateway's base address; it carries no credential. The gateway's own authenticated
+// calls to its API use GatewayHttpClients.Self, registered by AddGatewayAuth.
 builder.Services.AddHttpClient("ToolGateway", client =>
 {
     var urls = builder.Configuration["urls"] ?? "http://localhost:5234";
@@ -126,7 +128,7 @@ builder.Services.Configure<OpenCliConfig>(
 // Register DaemonManager as singleton first, then wire it as hosted service
 // so the same instance is used by DI and the host lifecycle.
 builder.Services.AddSingleton<DaemonManager>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<DaemonManager>());
+if (accountMode is null) builder.Services.AddHostedService(sp => sp.GetRequiredService<DaemonManager>());
 
 // ---------------------------------------------------------------------------
 // FlareSolverr plugin services
@@ -136,7 +138,7 @@ builder.Services.AddSingleton<FlareSolverrService>();
 builder.Services.Configure<FlareSolverrConfig>(
     builder.Configuration.GetSection("Plugins:FlareSolverr"));
 builder.Services.AddSingleton<FlareSolverrDaemon>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<FlareSolverrDaemon>());
+if (accountMode is null) builder.Services.AddHostedService(sp => sp.GetRequiredService<FlareSolverrDaemon>());
 
 // ---------------------------------------------------------------------------
 // JobSpy plugin services
@@ -146,7 +148,7 @@ builder.Services.AddSingleton<JobSpyService>();
 builder.Services.Configure<JobSpyConfig>(
     builder.Configuration.GetSection("Plugins:JobSpy"));
 builder.Services.AddSingleton<JobSpyDaemon>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<JobSpyDaemon>());
+if (accountMode is null) builder.Services.AddHostedService(sp => sp.GetRequiredService<JobSpyDaemon>());
 
 // ---------------------------------------------------------------------------
 // Resume Matcher AI plugin services
@@ -205,7 +207,7 @@ builder.Services.AddSingleton<JobOpsService>();
 builder.Services.Configure<JobOpsConfig>(
     builder.Configuration.GetSection("Plugins:JobOps"));
 builder.Services.AddSingleton<JobOpsDockerDaemon>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<JobOpsDockerDaemon>());
+if (accountMode is null) builder.Services.AddHostedService(sp => sp.GetRequiredService<JobOpsDockerDaemon>());
 
 // ---------------------------------------------------------------------------
 // Reactive Resume plugin services (Docker Compose stack)
@@ -215,15 +217,16 @@ builder.Services.AddSingleton<RxResumeService>();
 builder.Services.Configure<RxResumeConfig>(
     builder.Configuration.GetSection("Plugins:RxResume"));
 builder.Services.AddSingleton<RxResumeComposeDaemon>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<RxResumeComposeDaemon>());
+if (accountMode is null) builder.Services.AddHostedService(sp => sp.GetRequiredService<RxResumeComposeDaemon>());
 
 // ---------------------------------------------------------------------------
 // Tool Agent plugin services (MCP tool registry)
 // ---------------------------------------------------------------------------
 builder.Services.AddSingleton<ToolAgentPlugin>();
 builder.Services.AddSingleton<ToolRegistry>();
-builder.Services.Configure<ToolAgentConfig>(
-    builder.Configuration.GetSection("Plugins:ToolAgent"));
+// Also checks the raw section, because the binder silently drops a server with an unknown Transport and binds a
+// single IncludeTools value as an empty list; the plugin reports those as configuration errors.
+builder.Services.AddToolAgentConfig(builder.Configuration.GetSection("Plugins:ToolAgent"));
 
 // Tool Agent chat-completions agent (inference, embeddings-based tool selection, tool loop)
 builder.Services.AddHttpClient(ToolGateway.Plugins.ToolAgent.Agent.OpenAiChatInference.HttpClientName);
@@ -234,54 +237,61 @@ builder.Services.AddSingleton<ToolGateway.Plugins.ToolAgent.Agent.ToolSelector>(
 builder.Services.AddSingleton<ToolGateway.Plugins.ToolAgent.Agent.AgentLoop>();
 
 // ---------------------------------------------------------------------------
-// Health checks, registered only for enabled plugins: a disabled plugin's daemon,
-// container or runtime is not expected to run, and checking it would hold /health
-// and /health/ready at 503 on an intentionally idle gateway.
+// Health checks
 // ---------------------------------------------------------------------------
+var healthChecks = builder.Services.AddHealthChecks();
+// Host dependency probes execute commands and contact host daemons. Register
+// them only for trusted local administration, never for account workers, and
+// only for enabled plugins: a disabled plugin's daemon, container or runtime is
+// not expected to run, and checking it would hold /health and /health/ready at
+// 503 on an intentionally idle gateway.
 bool PluginEnabled<TConfig>(string section) where TConfig : IPluginConfig, new() =>
     builder.Configuration.GetValue($"{section}:Enabled", new TConfig().Enabled);
 
-var healthChecks = builder.Services.AddHealthChecks();
-if (PluginEnabled<OpenCliConfig>("Plugins:OpenCli"))
+if (accountMode is null)
 {
-    healthChecks
-        .AddCheck<NodeHealthCheck>("opencli-node", tags: ["plugin", "opencli"])
-        .AddCheck<DaemonHealthCheck>("opencli-daemon", tags: ["plugin", "opencli"])
-        .AddCheck<ExtensionHealthCheck>("opencli-extension", tags: ["plugin", "opencli"]);
+    if (PluginEnabled<OpenCliConfig>("Plugins:OpenCli"))
+    {
+        healthChecks
+            .AddCheck<NodeHealthCheck>("opencli-node", tags: ["plugin", "opencli"])
+            .AddCheck<DaemonHealthCheck>("opencli-daemon", tags: ["plugin", "opencli"])
+            .AddCheck<ExtensionHealthCheck>("opencli-extension", tags: ["plugin", "opencli"]);
+    }
+    if (PluginEnabled<FlareSolverrConfig>("Plugins:FlareSolverr"))
+        healthChecks.AddCheck<FlareSolverrHealthCheck>("flaresolverr-service", tags: ["plugin", "flaresolverr"]);
+    if (PluginEnabled<JobSpyConfig>("Plugins:JobSpy"))
+    {
+        healthChecks
+            .AddCheck<JobSpyDaemonHealthCheck>("jobspy-daemon", tags: ["plugin", "jobspy"])
+            .AddCheck<JobSpyPythonHealthCheck>("jobspy-python", tags: ["plugin", "jobspy"]);
+    }
+    if (PluginEnabled<ResumeMatcherConfig>("Plugins:ResumeMatcherAI"))
+        healthChecks.AddCheck<ZeroRouterConnectivityCheck>("resume-matcher-zerorouter", tags: ["plugin", "resume-matcher-ai"]);
+    if (PluginEnabled<JobOpsConfig>("Plugins:JobOps"))
+    {
+        healthChecks
+            .AddCheck<JobOpsContainerHealthCheck>("jobops-container", tags: ["plugin", "jobops"])
+            .AddCheck<JobOpsDockerHealthCheck>("jobops-docker", tags: ["plugin", "jobops"]);
+    }
+    if (PluginEnabled<RxResumeConfig>("Plugins:RxResume"))
+    {
+        healthChecks
+            .AddCheck<RxResumeAppHealthCheck>("rxresume-app", tags: ["plugin", "rxresume"])
+            .AddCheck<RxResumeDockerHealthCheck>("rxresume-docker", tags: ["plugin", "rxresume"]);
+    }
+    if (PluginEnabled<ToolAgentConfig>("Plugins:ToolAgent"))
+        healthChecks.AddCheck<McpServersHealthCheck>("tool-agent-mcp-servers", tags: ["plugin", ToolAgentPlugin.PluginName]);
 }
-if (PluginEnabled<FlareSolverrConfig>("Plugins:FlareSolverr"))
-    healthChecks.AddCheck<FlareSolverrHealthCheck>("flaresolverr-service", tags: ["plugin", "flaresolverr"]);
-if (PluginEnabled<JobSpyConfig>("Plugins:JobSpy"))
-{
-    healthChecks
-        .AddCheck<JobSpyDaemonHealthCheck>("jobspy-daemon", tags: ["plugin", "jobspy"])
-        .AddCheck<JobSpyPythonHealthCheck>("jobspy-python", tags: ["plugin", "jobspy"]);
-}
-if (PluginEnabled<ResumeMatcherConfig>("Plugins:ResumeMatcherAI"))
-    healthChecks.AddCheck<ZeroRouterConnectivityCheck>("resume-matcher-zerorouter", tags: ["plugin", "resume-matcher-ai"]);
-if (PluginEnabled<JobOpsConfig>("Plugins:JobOps"))
-{
-    healthChecks
-        .AddCheck<JobOpsContainerHealthCheck>("jobops-container", tags: ["plugin", "jobops"])
-        .AddCheck<JobOpsDockerHealthCheck>("jobops-docker", tags: ["plugin", "jobops"]);
-}
-if (PluginEnabled<RxResumeConfig>("Plugins:RxResume"))
-{
-    healthChecks
-        .AddCheck<RxResumeAppHealthCheck>("rxresume-app", tags: ["plugin", "rxresume"])
-        .AddCheck<RxResumeDockerHealthCheck>("rxresume-docker", tags: ["plugin", "rxresume"]);
-}
-if (PluginEnabled<ToolAgentConfig>("Plugins:ToolAgent"))
-    healthChecks.AddCheck<McpServersHealthCheck>("tool-agent-mcp-servers", tags: ["plugin", ToolAgentPlugin.PluginName]);
 
 // ---------------------------------------------------------------------------
 // Build
 // ---------------------------------------------------------------------------
 var app = builder.Build();
+accountMode?.Use(app);
 
-if (!string.IsNullOrWhiteSpace(mcpApiKey))
+if (mcpApiKey is not null)
 {
-    app.MapMcp("/mcp").RequireAuthorization(GatewayMcpAuthentication.PolicyName);
+    app.MapGatewayMcp(mcpApiKey);
 }
 
 // ---------------------------------------------------------------------------
@@ -333,8 +343,19 @@ if (!string.IsNullOrWhiteSpace(mcpApiKey))
     await db.Database.ExecuteSqlRawAsync(
         """CREATE INDEX IF NOT EXISTS "IX_AppComponents_LocalAppId" ON "AppComponents" ("LocalAppId")""");
 
+    // An imported database can hold names saved before these rules. Fail closed rather than serve rows
+    // that the account portal and worker could neither read nor delete.
+    if (accountMode is not null && AccountMode.StoredNamesError(
+            await db.AppSettings.Select(s => s.Key).ToListAsync(),
+            await db.ProxyApiSettings.Select(p => p.Name).ToListAsync()) is { } storedNamesError)
+        throw new InvalidOperationException(storedNamesError);
+    // Account mode never forwards proxy traffic, so connections stored earlier, as in an imported database,
+    // are disabled as well and every account response reports them that way.
+    if (accountMode is not null)
+        await db.ProxyApiSettings.Where(p => p.Enabled).ExecuteUpdateAsync(s => s.SetProperty(p => p.Enabled, false));
+
     // Seed proxy API settings from appsettings.json if DB is empty (first run)
-    if (!await db.ProxyApiSettings.AnyAsync())
+    if (accountMode is null && !await db.ProxyApiSettings.AnyAsync())
     {
         var proxySettings = new ProxySettings();
         app.Configuration.GetSection("Proxy").Bind(proxySettings);
@@ -663,6 +684,8 @@ api.MapPost("/settings", async (AppSettingEntity setting, SettingsService svc, C
 {
     if (setting is null || string.IsNullOrWhiteSpace(setting.Key) || string.IsNullOrWhiteSpace(setting.Value))
         return Results.BadRequest(new { Error = "Key and Value are required." });
+    if (accountMode is not null && AccountMode.IdentifierError("Key", "/api/settings", setting.Key) is { } keyError)
+        return Results.BadRequest(new { Error = keyError });
 
     var category = string.IsNullOrWhiteSpace(setting.Category) ? "General" : setting.Category;
     await svc.SetAsync(setting.Key, setting.Value, setting.Description, category, ct);
@@ -686,15 +709,21 @@ api.MapPost("/proxy/apis", async (ProxyApiConfig config, ProxyApiRegistry reg) =
 {
     if (string.IsNullOrWhiteSpace(config.Name) || string.IsNullOrWhiteSpace(config.BaseUrl))
         return Results.BadRequest(new { Error = "Name and BaseUrl are required." });
+    if (accountMode is not null && AccountMode.IdentifierError("Name", "/api/proxy/apis", config.Name) is { } nameError)
+        return Results.BadRequest(new { Error = nameError });
     if (!Uri.TryCreate(config.BaseUrl, UriKind.Absolute, out var uri) ||
         (uri.Scheme != "http" && uri.Scheme != "https"))
         return Results.BadRequest(new { Error = "BaseUrl must be a valid http or https URL." });
-    await reg.AddOrUpdateAsync(config);
+    if (accountMode is null)
+        await reg.AddOrUpdateAsync(config);
+    else if (await accountMode.SaveConnectionAsync(reg, config) is { } refused)
+        return Results.BadRequest(new { Error = refused });
     return Results.Ok(config);
 });
 
 api.MapDelete("/proxy/apis/{name}", async (string name, ProxyApiRegistry reg) =>
-    await reg.RemoveAsync(name) ? Results.Ok() : Results.NotFound());
+    await (accountMode is null ? reg.RemoveAsync(name) : accountMode.DeleteConnectionAsync(reg, name))
+        ? Results.Ok() : Results.NotFound());
 
 api.MapGet("/proxy/logs", (ProxyLogService logs, string? apiName) =>
     Results.Ok(apiName is not null ? logs.GetByApi(apiName) : logs.GetAll()));
@@ -966,6 +995,7 @@ app.Map("/proxy/{apiName}/{**catchAll}", async (
     HttpContext httpContext,
     IHttpForwarder forwarder,
     ProxyApiRegistry registry,
+    GatewayCredentialFilter credentialFilter,
     string apiName,
     string? catchAll) =>
 {
@@ -998,8 +1028,8 @@ app.Map("/proxy/{apiName}/{**catchAll}", async (
         httpContext.Request.Path = remainder.HasValue ? remainder : "/";
     }
 
-    // Custom transformer injects default headers on the outgoing request
-    var transformer = new ProxyHttpTransformer(apiName, apiConfig.DefaultHeaders);
+    // Custom transformer drops the gateway's own credential and injects default headers on the outgoing request
+    var transformer = new ProxyHttpTransformer(apiName, apiConfig.DefaultHeaders, credentialFilter);
 
     var error = await forwarder.SendAsync(httpContext, apiConfig.BaseUrl.TrimEnd('/'),
         proxyHttpClient, requestConfig, transformer);
@@ -1020,13 +1050,16 @@ app.Map("/proxy/{apiName}/{**catchAll}", async (
 // Blazor
 // ---------------------------------------------------------------------------
 app.MapStaticAssets();
-app.MapRazorComponents<App>()
-    .AddInteractiveServerRenderMode();
+if (accountMode is null)
+{
+    app.MapRazorComponents<App>()
+        .AddInteractiveServerRenderMode();
+}
 
 // ---------------------------------------------------------------------------
 // Graceful shutdown: clean up plugins and managed processes (#53)
 // ---------------------------------------------------------------------------
-app.Lifetime.ApplicationStopping.Register(() =>
+if (accountMode is null) app.Lifetime.ApplicationStopping.Register(() =>
 {
     var shutdownLogger = app.Services.GetRequiredService<ILogger<Program>>();
 

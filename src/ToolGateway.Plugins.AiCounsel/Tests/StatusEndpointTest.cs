@@ -25,7 +25,7 @@ public sealed class StatusEndpointTest : IPluginTest<AiCounselPlugin>
         var sw = Stopwatch.StartNew();
         try
         {
-            using var client = _httpClientFactory.CreateClient("ToolGateway");
+            using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
             var response = await client.GetAsync("/api/ai-counsel/status", ct);
             sw.Stop();
 

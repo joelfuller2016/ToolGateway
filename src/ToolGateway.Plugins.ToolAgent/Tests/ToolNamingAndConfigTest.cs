@@ -28,15 +28,30 @@ public sealed class ToolNamingAndConfigTest : IPluginTest<ToolAgentPlugin>
 
         // --- Naming -----------------------------------------------------------
         Check(ToolNaming.Qualify("github", "search_code") == "github__search_code", "Simple name not qualified as source__tool");
-        Check(ToolNaming.Qualify("fs", "read file.v2") == "fs__read_file_v2", "Disallowed characters not replaced with underscores");
+
+        // A name that needs sanitizing keeps its readable form plus a hash of the original, so it never equals
+        // (and can never take over) the plain name of another tool.
+        var sanitized = ToolNaming.Qualify("fs", "read file.v2");
+        Check(sanitized.StartsWith("fs__read_file_v2_", StringComparison.Ordinal) && sanitized.Length == "fs__read_file_v2_".Length + 8 &&
+              ToolNaming.IsValid(sanitized), $"Sanitized name did not get an identity hash: '{sanitized}'");
+        Check(sanitized == ToolNaming.Qualify("fs", "read file.v2"), "Sanitized name is not stable");
+        Check(sanitized != ToolNaming.Qualify("fs", "read.file v2"), "Two originals that sanitize alike got the same name");
+        Check(ToolNaming.Qualify("fs", "read_file_v2") == "fs__read_file_v2", "An already-valid name was given a hash suffix");
+
+        // A valid name shaped like a hashed one is hashed as well, so plain and hashed names can never meet.
+        var hashedLooking = ToolNaming.Qualify("fs", "read_0b034e9d");
+        Check(hashedLooking.StartsWith("fs__read_0b034e9d_", StringComparison.Ordinal) && ToolNaming.IsValid(hashedLooking),
+            $"A plain name ending like a hash suffix kept its plain form: '{hashedLooking}'");
+        Check(ToolNaming.Qualify("fs", "read_0B034E9D") == "fs__read_0B034E9D", "Uppercase hex (which hashes never use) was hashed");
+        Check(ToolNaming.Qualify("fs", "0b034e9d") == "fs__0b034e9d", "A tool name of 8 hex digits without an underscore was hashed");
 
         var longName = ToolNaming.Qualify("server", new string('a', 100));
         Check(longName.Length == ToolNaming.MaxLength && ToolNaming.IsValid(longName), $"Long name not shortened to 64 valid chars ({longName.Length})");
         Check(longName == ToolNaming.Qualify("server", new string('a', 100)), "Long name shortening is not stable");
         Check(longName != ToolNaming.Qualify("server", new string('a', 99) + "b"), "Different long names collided after shortening");
-
-        var disambiguated = ToolNaming.Disambiguate("fs__read_file", "fs/read.file");
-        Check(disambiguated != "fs__read_file" && ToolNaming.IsValid(disambiguated), "Disambiguated name is not distinct and valid");
+        var longDotted = ToolNaming.Qualify("server", new string('a', 100) + ".x");
+        Check(longDotted.Length == ToolNaming.MaxLength && ToolNaming.IsValid(longDotted) && longDotted != longName,
+            $"Long sanitized name is not a distinct 64-char valid name ('{longDotted}')");
 
         Check(!ToolNaming.IsValid(""), "Empty name reported valid");
         Check(!ToolNaming.IsValid(new string('a', 65)), "65-char name reported valid");
@@ -74,6 +89,29 @@ public sealed class ToolNamingAndConfigTest : IPluginTest<ToolAgentPlugin>
         Check(McpToolSource.RenderContent(new CallToolResult { Content = [] }) == string.Empty,
             "Empty result did not render an empty string");
 
+        // Non-text blocks alone do not hide the structured result, and binary data is still never inlined.
+        var temperature = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>("""{"temperature":21}""");
+        var imageWithData = McpToolSource.RenderContent(new CallToolResult
+        {
+            Content = [new ImageContentBlock { Data = "iVBORw0KGgo="u8.ToArray(), MimeType = "image/png" }],
+            StructuredContent = temperature
+        });
+        Check(imageWithData == "[image content omitted]\n{\"temperature\":21}",
+            $"Image plus structured content lost the structured result or inlined the image: '{imageWithData}'");
+        var blankWithData = McpToolSource.RenderContent(new CallToolResult
+        {
+            Content = [new TextContentBlock { Text = " " }],
+            StructuredContent = temperature
+        });
+        Check(blankWithData.EndsWith("{\"temperature\":21}", StringComparison.Ordinal),
+            $"Blank text hid the structured result: '{blankWithData}'");
+        var textWithData = McpToolSource.RenderContent(new CallToolResult
+        {
+            Content = [new TextContentBlock { Text = "21 degrees" }],
+            StructuredContent = temperature
+        });
+        Check(textWithData == "21 degrees", $"Structured content was repeated next to the text that carries it: '{textWithData}'");
+
         // --- Config validation ------------------------------------------------
         var valid = new ToolAgentConfig
         {
@@ -93,6 +131,7 @@ public sealed class ToolNamingAndConfigTest : IPluginTest<ToolAgentPlugin>
         {
             ToolCallTimeoutSeconds = 0,
             MaxResultChars = 10,
+            HealthCheckTimeoutSeconds = 31,
             McpServers =
             [
                 new McpServerConfig { Name = "dup", Command = "a" },
@@ -105,6 +144,10 @@ public sealed class ToolNamingAndConfigTest : IPluginTest<ToolAgentPlugin>
         });
         Check(invalid.Any(e => e.Contains("ToolCallTimeoutSeconds", StringComparison.Ordinal)), "Timeout range not validated");
         Check(invalid.Any(e => e.Contains("MaxResultChars", StringComparison.Ordinal)), "MaxResultChars range not validated");
+        Check(invalid.Any(e => e.Contains("HealthCheckTimeoutSeconds 31", StringComparison.Ordinal)), "HealthCheckTimeoutSeconds upper bound not validated");
+        Check(ToolAgentConfigValidator.Validate(new ToolAgentConfig { HealthCheckTimeoutSeconds = 0 })
+                .Any(e => e.Contains("HealthCheckTimeoutSeconds 0", StringComparison.Ordinal)),
+            "HealthCheckTimeoutSeconds lower bound not validated");
         Check(invalid.Any(e => e.Contains("duplicate server name", StringComparison.Ordinal)), "Duplicate server name not reported");
         Check(invalid.Any(e => e.Contains("'bad name!'", StringComparison.Ordinal)), "Invalid server name not reported");
         Check(invalid.Any(e => e.Contains("Command is required", StringComparison.Ordinal)), "Missing stdio command not reported");

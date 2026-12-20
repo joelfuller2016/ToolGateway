@@ -15,9 +15,9 @@ namespace ToolGateway.Host.Tests;
 /// </summary>
 public sealed class ProxyApiValidationTest : IPluginTest<ProxyGatewayMarker>
 {
-    private readonly IConfiguration _configuration;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public ProxyApiValidationTest(IConfiguration configuration) => _configuration = configuration;
+    public ProxyApiValidationTest(IHttpClientFactory httpClientFactory) => _httpClientFactory = httpClientFactory;
 
     public string TestName => "proxy-api-validation";
     public string Description => "Tests POST /api/proxy/apis rejects invalid BaseUrl/Name and accepts valid configs";
@@ -28,10 +28,10 @@ public sealed class ProxyApiValidationTest : IPluginTest<ProxyGatewayMarker>
     {
         var sw = Stopwatch.StartNew();
         var errors = new List<string>();
-        var baseUrl = GetBaseUrl();
         var createdApis = new List<string>();
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(5);
 
         try
         {
@@ -46,7 +46,7 @@ public sealed class ProxyApiValidationTest : IPluginTest<ProxyGatewayMarker>
                 DefaultHeaders = new Dictionary<string, string>()
             };
 
-            var invalidUrlResponse = await client.PostAsJsonAsync($"{baseUrl}/api/proxy/apis", invalidUrlPayload, ct);
+            var invalidUrlResponse = await client.PostAsJsonAsync("/api/proxy/apis", invalidUrlPayload, ct);
             if (invalidUrlResponse.StatusCode != HttpStatusCode.BadRequest)
             {
                 errors.Add($"Invalid BaseUrl (ftp://) returned {(int)invalidUrlResponse.StatusCode} (expected 400)");
@@ -66,7 +66,7 @@ public sealed class ProxyApiValidationTest : IPluginTest<ProxyGatewayMarker>
                 DefaultHeaders = new Dictionary<string, string>()
             };
 
-            var emptyUrlResponse = await client.PostAsJsonAsync($"{baseUrl}/api/proxy/apis", emptyUrlPayload, ct);
+            var emptyUrlResponse = await client.PostAsJsonAsync("/api/proxy/apis", emptyUrlPayload, ct);
             if (emptyUrlResponse.StatusCode != HttpStatusCode.BadRequest)
             {
                 errors.Add($"Empty BaseUrl returned {(int)emptyUrlResponse.StatusCode} (expected 400)");
@@ -85,7 +85,7 @@ public sealed class ProxyApiValidationTest : IPluginTest<ProxyGatewayMarker>
                 DefaultHeaders = new Dictionary<string, string>()
             };
 
-            var emptyNameResponse = await client.PostAsJsonAsync($"{baseUrl}/api/proxy/apis", emptyNamePayload, ct);
+            var emptyNameResponse = await client.PostAsJsonAsync("/api/proxy/apis", emptyNamePayload, ct);
             if (emptyNameResponse.StatusCode != HttpStatusCode.BadRequest)
             {
                 errors.Add($"Empty Name returned {(int)emptyNameResponse.StatusCode} (expected 400)");
@@ -104,7 +104,7 @@ public sealed class ProxyApiValidationTest : IPluginTest<ProxyGatewayMarker>
                 DefaultHeaders = new Dictionary<string, string>()
             };
 
-            var whitespaceResponse = await client.PostAsJsonAsync($"{baseUrl}/api/proxy/apis", whitespaceNamePayload, ct);
+            var whitespaceResponse = await client.PostAsJsonAsync("/api/proxy/apis", whitespaceNamePayload, ct);
             if (whitespaceResponse.StatusCode != HttpStatusCode.BadRequest)
             {
                 errors.Add($"Whitespace-only Name returned {(int)whitespaceResponse.StatusCode} (expected 400)");
@@ -124,7 +124,7 @@ public sealed class ProxyApiValidationTest : IPluginTest<ProxyGatewayMarker>
                 DefaultHeaders = new Dictionary<string, string>()
             };
 
-            var validResponse = await client.PostAsJsonAsync($"{baseUrl}/api/proxy/apis", validPayload, ct);
+            var validResponse = await client.PostAsJsonAsync("/api/proxy/apis", validPayload, ct);
             if (!validResponse.IsSuccessStatusCode)
             {
                 errors.Add($"Valid config returned {(int)validResponse.StatusCode} (expected 200)");
@@ -146,7 +146,7 @@ public sealed class ProxyApiValidationTest : IPluginTest<ProxyGatewayMarker>
                 DefaultHeaders = new Dictionary<string, string>()
             };
 
-            var httpsResponse = await client.PostAsJsonAsync($"{baseUrl}/api/proxy/apis", httpsPayload, ct);
+            var httpsResponse = await client.PostAsJsonAsync("/api/proxy/apis", httpsPayload, ct);
             if (!httpsResponse.IsSuccessStatusCode)
             {
                 errors.Add($"Valid HTTPS config returned {(int)httpsResponse.StatusCode} (expected 200)");
@@ -165,7 +165,7 @@ public sealed class ProxyApiValidationTest : IPluginTest<ProxyGatewayMarker>
             // Cleanup: remove any API entries we created
             foreach (var name in createdApis)
             {
-                try { await client.DeleteAsync($"{baseUrl}/api/proxy/apis/{name}", ct); }
+                try { await client.DeleteAsync($"/api/proxy/apis/{name}", ct); }
                 catch { /* best effort */ }
             }
         }
@@ -182,11 +182,5 @@ public sealed class ProxyApiValidationTest : IPluginTest<ProxyGatewayMarker>
         return new TestResult(true, TestName, PluginName, Category,
             "All validation rules enforced: invalid URL rejected, empty name rejected, valid configs accepted",
             sw.Elapsed, null);
-    }
-
-    private string GetBaseUrl()
-    {
-        var urls = _configuration["urls"] ?? "http://localhost:5234";
-        return urls.Split(';').First().Trim();
     }
 }

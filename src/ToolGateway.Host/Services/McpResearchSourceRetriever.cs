@@ -26,8 +26,12 @@ public sealed class McpResearchSourceRetriever(ToolRegistry registry, ToolAgentP
             {
                 var arguments = JsonSerializer.SerializeToElement(new { url, max_length = Math.Clamp(config.MaxResearchSourceChars, 500, 12000) });
                 var result = await registry.InvokeAsync(config.ResearchFetchTool, arguments, ct);
-                documents.Add(new(url, result.IsError ? null : result.Content, DateTimeOffset.UtcNow,
-                    result.IsError ? "fetch_failed" : null));
+                // Placeholders for omitted images, audio or resources are gateway text, not source evidence: a fetch
+                // that returned nothing else is a failed retrieval, not a document to cite and summarize.
+                var error = result.IsError ? "fetch_failed"
+                    : !result.HasTextContent || string.IsNullOrWhiteSpace(result.Content) ? "no_text_content"
+                    : null;
+                documents.Add(new(url, error is null ? result.Content : null, DateTimeOffset.UtcNow, error));
             }
             catch (Exception) when (!ct.IsCancellationRequested)
             {

@@ -1,9 +1,9 @@
 using System.Diagnostics;
-using ToolGateway.Contracts;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using ToolGateway.Contracts;
 using ToolGateway.Plugins.ToolAgent.Tools;
 
 namespace ToolGateway.Plugins.ToolAgent.Agent;
@@ -15,13 +15,18 @@ public enum AgentMode
     Agent,
 
     /// <summary>
-    /// The client manages tools (or disabled them); the request is forwarded upstream with only <c>model</c> mapped
-    /// to the inference model and the gateway-only <c>tool_trace</c> field removed.
+    /// The client sent a non-empty <c>tools</c> or <c>functions</c> array, or <c>tool_choice: "none"</c> or
+    /// <c>function_call: "none"</c>; the request is forwarded upstream with only <c>model</c> mapped to the inference
+    /// model and the gateway-only <c>tool_trace</c> field removed.
     /// </summary>
     Passthrough
 }
 
 /// <summary>Validated routing decision for a chat request.</summary>
+/// <param name="IncludeUsage">
+/// The client set <c>stream_options.include_usage</c>: a streamed agent response ends with a chunk that carries the
+/// usage of the whole request and has no choices.
+/// </param>
 public sealed record AgentPreparation(
     string? Error,
     string? ErrorType,
@@ -30,13 +35,14 @@ public sealed record AgentPreparation(
     string InferenceModel,
     int MaxToolRounds,
     bool Stream,
-    bool IncludeTrace)
+    bool IncludeTrace,
+    bool IncludeUsage)
 {
     /// <summary>True when the request can be served.</summary>
     public bool IsValid => Error is null;
 
     internal static AgentPreparation Invalid(string error, string type = "invalid_request_error") =>
-        new(error, type, AgentMode.Agent, string.Empty, string.Empty, 0, false, false);
+        new(error, type, AgentMode.Agent, string.Empty, string.Empty, 0, false, false, false);
 }
 
 /// <summary>One executed (or rejected) tool call.</summary>
@@ -107,11 +113,21 @@ public sealed class AgentLoop
                 return AgentPreparation.Invalid("Each message must be an object with a string 'role'.");
         }
 
-        var requestedModel = GetString(request["model"]);
-        if (string.IsNullOrWhiteSpace(requestedModel))
+        // The default model stands in only for an omitted 'model'; a supplied one that is not a model name (42, "", null)
+        // is an error rather than a silent switch to the default.
+        string? requestedModel;
+        if (request.TryGetPropertyValue("model", out var modelNode))
+        {
+            requestedModel = GetString(modelNode);
+            if (string.IsNullOrWhiteSpace(requestedModel))
+                return AgentPreparation.Invalid("'model' must be a non-empty string; omit it to use the default model.");
+        }
+        else
+        {
             requestedModel = _options.DefaultModelId;
-        if (string.IsNullOrWhiteSpace(requestedModel))
-            return AgentPreparation.Invalid("'model' is required because no default model is configured.");
+            if (string.IsNullOrWhiteSpace(requestedModel))
+                return AgentPreparation.Invalid("'model' is required because no default model is configured.");
+        }
 
         var model = _options.Models.FirstOrDefault(m => string.Equals(m.Id, requestedModel, StringComparison.Ordinal));
         string inferenceModel;
@@ -131,8 +147,17 @@ public sealed class AgentLoop
             return AgentPreparation.Invalid($"The model '{requestedModel}' does not exist.", "model_not_found");
         }
 
+        // A client that sends its tools in the wrong shape meant to send its own; reading that as "no client tools"
+        // would run the gateway's tools in their place. JSON null counts as omitted.
+        foreach (var (field, kind) in new[] { ("tools", "tool"), ("functions", "function") })
+        {
+            if (request[field] is { } supplied && supplied is not JsonArray)
+                return AgentPreparation.Invalid($"'{field}' must be an array of {kind} definitions.");
+        }
+
         var clientTools = request["tools"] is JsonArray { Count: > 0 } || request["functions"] is JsonArray { Count: > 0 };
-        var toolsDisabled = GetString(request["tool_choice"]) == "none";
+        // "none" in the current option or in the legacy one is the client's instruction not to call any function.
+        var toolsDisabled = GetString(request["tool_choice"]) == "none" || GetString(request["function_call"]) == "none";
         var mode = clientTools || toolsDisabled ? AgentMode.Passthrough : AgentMode.Agent;
 
         // The tool loop produces exactly one choice; reject other values instead of silently returning one completion.
@@ -147,7 +172,8 @@ public sealed class AgentLoop
             inferenceModel,
             maxRounds,
             GetBool(request["stream"]),
-            GetBool(request["tool_trace"]));
+            GetBool(request["tool_trace"]),
+            GetBool((request["stream_options"] as JsonObject)?["include_usage"]));
     }
 
     /// <summary>Returns the request to forward upstream in passthrough mode.</summary>
@@ -173,6 +199,12 @@ public sealed class AgentLoop
 
         using var budget = new ModelCallBudget(_options.MaxModelCalls, _options.RequestTimeoutSeconds, ct);
         ct = budget.Token;
+
+        // A tool round needs a later completion to use its results, so the final answer keeps one call in reserve.
+        var maxRounds = Math.Min(preparation.MaxToolRounds, _options.MaxModelCalls - 1);
+        if (maxRounds < 1)
+            return await AnswerWithoutToolsAsync(request, preparation, budget, ct).ConfigureAwait(false);
+
         var catalog = await _registry.GetCatalogAsync(false, ct).ConfigureAwait(false);
         var messages = (JsonArray)request["messages"]!.DeepClone();
         var selection = await _selector.SelectAsync(catalog.Tools, ExtractQuery(messages), ct).ConfigureAwait(false);
@@ -188,7 +220,7 @@ public sealed class AgentLoop
         var inferenceCalls = 0;
         JsonObject? final = null;
 
-        for (var round = 1; round <= Math.Min(preparation.MaxToolRounds, _options.MaxModelCalls - 1); round++)
+        for (var round = 1; round <= maxRounds; round++)
         {
             var offerTools = tools.Count > 0 && invalidCalls < _options.MaxInvalidToolCalls;
             budget.ConsumeCall();
@@ -196,8 +228,18 @@ public sealed class AgentLoop
             inferenceCalls++;
 
             var message = FirstMessage(response)!;
-            if (message["tool_calls"] is not JsonArray { Count: > 0 } rawCalls)
+            var calls = message["tool_calls"] is JsonArray rawCalls ? NormalizeToolCalls(rawCalls) : new JsonArray();
+            if (calls.Count == 0)
             {
+                // A completion that reports tool calls but has none that can run, and no answer, is not a final answer
+                // either: returned, it would read as an empty success once its finish_reason became "stop".
+                if (ReportsToolCalls(response, message) && !HasAnswer(message))
+                {
+                    if (!offerTools)
+                        break; // tools were withheld; ask for a plain final answer below
+                    throw new InferenceException("The model reported tool calls but sent no call that can run and no answer.");
+                }
+
                 final = response;
                 break;
             }
@@ -205,13 +247,24 @@ public sealed class AgentLoop
             if (!offerTools)
                 break; // the model requested tools it was not offered; force a plain final answer below
 
-            var calls = NormalizeToolCalls(rawCalls);
-            messages.Add(new JsonObject
+            // A completion cut off at the output token limit or stopped by a content filter can hold a partial call: a
+            // name whose arguments are missing or truncated, which would run as {}. None of its calls are run.
+            var finishReason = FinishReason(response);
+            if (finishReason is "length" or "content_filter")
             {
-                ["role"] = "assistant",
-                ["content"] = message["content"]?.DeepClone(),
-                ["tool_calls"] = calls.DeepClone()
-            });
+                throw new InferenceException(finishReason == "length"
+                    ? "The model reached its output token limit while requesting a tool (finish_reason 'length'), so no tool was run. Allow more output tokens or shorten the request."
+                    : "A content filter stopped the model while it was requesting a tool (finish_reason 'content_filter'), so no tool was run.");
+            }
+
+            // The tool-call turn is replayed as the model sent it, with only its tool calls normalized: providers can
+            // require their own fields on it (DeepSeek's thinking mode needs reasoning_content on the follow-up).
+            var turn = (JsonObject)message.DeepClone();
+            turn["role"] = "assistant";
+            if (!turn.ContainsKey("content"))
+                turn["content"] = null;
+            turn["tool_calls"] = calls.DeepClone();
+            messages.Add(turn);
 
             for (var i = 0; i < calls.Count; i++)
             {
@@ -237,9 +290,37 @@ public sealed class AgentLoop
             budget.ConsumeCall();
             final = await CompleteAsync(request, preparation, messages, null, usage, ct).ConfigureAwait(false);
             inferenceCalls++;
+
+            // A model that ignores the prompt can answer with another tool request and nothing else. Its calls are
+            // removed from the response, so returning it would look like a completed answer with no content.
+            var forced = FirstMessage(final)!;
+            if (ReportsToolCalls(final, forced) && !HasAnswer(forced))
+            {
+                throw new InferenceException(
+                    "The model requested more tools after the tool budget was exhausted and gave no answer.");
+            }
         }
 
         return BuildResult(final, preparation, usage, trace, inferenceCalls, selection);
+    }
+
+    // With one permitted completion no tool can run, so the tool catalog, tool selection, the tool prompt and the budget
+    // notice are all skipped: the completion gets the client's own messages, and a slow tool source or embedding
+    // endpoint cannot spend the request deadline.
+    private async Task<AgentResult> AnswerWithoutToolsAsync(
+        JsonObject request, AgentPreparation preparation, ModelCallBudget budget, CancellationToken ct)
+    {
+        var usage = new UsageTotals();
+        budget.ConsumeCall();
+        var response = await CompleteAsync(request, preparation, (JsonArray)request["messages"]!.DeepClone(), null, usage, ct)
+            .ConfigureAwait(false);
+
+        // Tool calls are removed from the response, so a tool request with no answer would read as an empty success.
+        var message = FirstMessage(response)!;
+        if (ReportsToolCalls(response, message) && !HasAnswer(message))
+            throw new InferenceException("The model requested tools, but one model call leaves no round to run them, and it gave no answer.");
+
+        return BuildResult(response, preparation, usage, [], 1, new ToolSelection([], "none"));
     }
 
     /// <summary>Text of the last one or two user messages, used to select tools.</summary>
@@ -488,6 +569,19 @@ public sealed class AgentLoop
         (response["choices"] as JsonArray) is { Count: > 0 } choices && choices[0] is JsonObject choice
             ? choice["message"] as JsonObject
             : null;
+
+    private static string? FinishReason(JsonObject response) =>
+        (response["choices"] as JsonArray) is { Count: > 0 } choices && choices[0] is JsonObject choice
+            ? GetString(choice["finish_reason"])
+            : null;
+
+    // finish_reason "tool_calls", or a non-empty tool_calls array, whether or not its entries can run.
+    private static bool ReportsToolCalls(JsonObject response, JsonObject message) =>
+        FinishReason(response) == "tool_calls" || message["tool_calls"] is JsonArray { Count: > 0 };
+
+    // Text content or a refusal: something the client can be given as the answer.
+    private static bool HasAnswer(JsonObject message) =>
+        !string.IsNullOrWhiteSpace(ContentText(message["content"])) || !string.IsNullOrWhiteSpace(GetString(message["refusal"]));
 
     private static JsonObject ToolMessage(string id, string content) =>
         new() { ["role"] = "tool", ["tool_call_id"] = id, ["content"] = content };

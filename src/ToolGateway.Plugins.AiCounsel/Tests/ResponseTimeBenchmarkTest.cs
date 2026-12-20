@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
 
@@ -11,8 +12,13 @@ namespace ToolGateway.Plugins.AiCounsel.Tests;
 public sealed class ResponseTimeBenchmarkTest : IPluginTest<AiCounselPlugin>
 {
     private readonly AiCounselService _service;
+    private readonly AiCounselConfig _config;
 
-    public ResponseTimeBenchmarkTest(AiCounselService service) => _service = service;
+    public ResponseTimeBenchmarkTest(AiCounselService service, IOptions<AiCounselConfig> config)
+    {
+        _service = service;
+        _config = config.Value;
+    }
 
     public string TestName => "response-time-benchmark";
     public string Description => "Measures deliberation response time (target: < 60s for 1-round quick mode)";
@@ -21,6 +27,9 @@ public sealed class ResponseTimeBenchmarkTest : IPluginTest<AiCounselPlugin>
 
     public async Task<TestResult> RunAsync(CancellationToken ct)
     {
+        if (LiveDeliberation.SkipWhenDisabled(_config, this) is { } skipped)
+            return skipped;
+
         var sw = Stopwatch.StartNew();
         try
         {
@@ -38,7 +47,7 @@ public sealed class ResponseTimeBenchmarkTest : IPluginTest<AiCounselPlugin>
                 question: "Is Python or JavaScript better for scripting? One sentence answer.",
                 mode: "quick",
                 rounds: 1,
-                participants: null,  // Use ZeroRouter defaults (2 participants)
+                participants: LiveDeliberation.Participants(_config),
                 ct: cts.Token);
 
             sw.Stop();

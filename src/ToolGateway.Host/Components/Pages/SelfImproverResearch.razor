@@ -2,7 +2,6 @@
 @rendermode InteractiveServer
 @using ToolGateway.Host.Services
 @inject IHttpClientFactory HttpClientFactory
-@inject NavigationManager Nav
 
 <PageTitle>ToolGateway - Self-Improver Research</PageTitle>
 <SelfImproverNav />
@@ -218,13 +217,12 @@ else if (_researchResponse is not null)
 
         try
         {
-            var baseUri = Nav.BaseUri.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(600);
 
             var payload = new { query = _query.Trim(), mode = _mode,
                 sources = _mode == "sourced" ? _sourceUrls.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries) : [] };
-            var response = await client.PostAsJsonAsync($"{baseUri}/api/self-improver/research", payload);
+            var response = await client.PostAsJsonAsync($"/api/self-improver/research", payload);
 
             if (response.IsSuccessStatusCode)
             {
@@ -256,11 +254,10 @@ else if (_researchResponse is not null)
 
         try
         {
-            var baseUri = Nav.BaseUri.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(30);
 
-            var url = $"{baseUri}/api/self-improver/logs?operation=research&limit=20";
+            var url = $"/api/self-improver/logs?operation=research&limit=20";
             var response = await client.GetAsync(url);
 
             if (response.IsSuccessStatusCode)

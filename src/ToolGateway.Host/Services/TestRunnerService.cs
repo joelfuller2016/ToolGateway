@@ -102,9 +102,10 @@ public sealed class TestRunnerService : ITestRunnerService
     /// </summary>
     /// <remarks>
     /// A test of a registered plugin that is disabled runs only if it is a <see cref="TestCategory.Unit"/> test,
-    /// which has no external dependencies. Any other test needs the plugin's daemon, container, files or routes,
-    /// which a disabled plugin does not provide, and running it could start or contact that backend; it is
-    /// reported as passed with a message starting "Skipped:". Groups that are not plugins always run.
+    /// which has no external dependencies. Any other test needs the plugin's daemon, container, installation or
+    /// routes, which a disabled plugin does not provide, and running it could start or contact that backend; it is
+    /// reported as passed with a message starting "Skipped:", as the AI Counsel and SelfImprover live tests report
+    /// themselves when run directly while their plugin is disabled. Groups that are not plugins always run.
     /// </remarks>
     internal async Task<TestResult> ExecuteTestSafe(string pluginName, IPluginTestBase testInstance, CancellationToken ct)
     {
@@ -114,12 +115,13 @@ public sealed class TestRunnerService : ITestRunnerService
         if (category != TestCategory.Unit && _plugins.GetPluginConfig(pluginName) is { Enabled: false })
         {
             _logger.LogDebug("Skipping test {PluginName}/{TestName}: the plugin is disabled", pluginName, testName);
+            var plugin = _plugins.GetPlugin(pluginName)?.Metadata.DisplayName ?? pluginName;
             return new TestResult(
                 Passed: true,
                 TestName: testName,
                 PluginName: pluginName,
                 Category: category,
-                Message: $"Skipped: the {pluginName} plugin is disabled, and its {category} tests run only while it is enabled.",
+                Message: $"Skipped: {plugin} is disabled; enable it to run its {category} tests",
                 Duration: TimeSpan.Zero,
                 ErrorDetail: null);
         }
