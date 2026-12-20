@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 
 namespace ToolGateway.Plugins.ToolAgent;
@@ -45,9 +46,9 @@ public sealed class ToolAgentConfig : IPluginConfig
     public int HealthCheckTimeoutSeconds { get; set; } = 3;
 
     /// <summary>
-    /// Problems found in the raw configuration this instance was bound from (see
-    /// <see cref="ToolAgentConfigValidator.ValidateBinding"/>); <see cref="ToolAgentConfigValidator.Validate"/> reports
-    /// them. Internal, so the configuration binder never reads or writes it.
+    /// Problems found when this instance was bound: a value the binder could not convert, or what
+    /// <see cref="ToolAgentConfigValidator.ValidateBinding"/> finds in the raw configuration;
+    /// <see cref="ToolAgentConfigValidator.Validate"/> reports them. Internal, so the binder never reads or writes it.
     /// </summary>
     internal IReadOnlyList<string> BindingErrors { get; set; } = [];
 }
@@ -57,15 +58,42 @@ public static class ToolAgentConfigRegistration
 {
     /// <summary>
     /// Binds <see cref="ToolAgentConfig"/> from <paramref name="section"/> (<c>Plugins:ToolAgent</c>) and keeps the
-    /// problems the configuration binder hides, so the plugin reports them as configuration errors.
+    /// problems the configuration binder hides or throws, so the plugin reports them as configuration errors.
     /// </summary>
     public static IServiceCollection AddToolAgentConfig(this IServiceCollection services, IConfiguration section)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(section);
-        services.Configure<ToolAgentConfig>(section);
-        services.PostConfigure<ToolAgentConfig>(config => config.BindingErrors = ToolAgentConfigValidator.ValidateBinding(section, config));
+        services.AddOptions<ToolAgentConfig>().Configure(config => Bind(section, config));
+
+        // As Configure<T>(IConfiguration) does, so a reload of the section reaches IOptionsMonitor.
+        services.AddSingleton<IOptionsChangeTokenSource<ToolAgentConfig>>(new ConfigurationChangeTokenSource<ToolAgentConfig>(section));
         return services;
+    }
+
+    /// <summary>
+    /// Binds <paramref name="section"/> into <paramref name="config"/> and records what binding got wrong.
+    /// </summary>
+    /// <remarks>
+    /// The binder throws for a top-level value it cannot convert, for example <c>"HealthCheckTimeoutSeconds": "3s"</c>.
+    /// Program.cs resolves the options before plugins are initialized, so letting that escape would stop the whole
+    /// gateway even with this plugin disabled. The failure becomes a configuration error instead, and
+    /// <see cref="ToolAgentConfig.Enabled"/> is read on its own so a disabled plugin stays disabled.
+    /// </remarks>
+    internal static void Bind(IConfiguration section, ToolAgentConfig config)
+    {
+        try
+        {
+            section.Bind(config);
+        }
+        catch (InvalidOperationException ex)
+        {
+            config.Enabled = !bool.TryParse(section[nameof(ToolAgentConfig.Enabled)], out var enabled) || enabled;
+            config.BindingErrors = [ex.Message];
+            return;
+        }
+
+        config.BindingErrors = ToolAgentConfigValidator.ValidateBinding(section, config);
     }
 }
 

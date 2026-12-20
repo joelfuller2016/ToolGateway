@@ -100,6 +100,43 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
         Check(Has(ToolAgentConfigValidator.Validate(badEnabled), "McpServers['time']: Enabled 'yes' must be true or false"),
             "A non-boolean Enabled (which drops the server) was not reported");
 
+        // --- A top-level value the binder cannot convert ---------------------------
+        // The host resolves these options before plugins initialize, so a throw here would stop the whole gateway.
+        ToolAgentConfig? disabledMalformed = null;
+        try
+        {
+            disabledMalformed = Bind(new() { [$"{Section}:Enabled"] = "false", [$"{Section}:HealthCheckTimeoutSeconds"] = "3s" });
+        }
+        catch (Exception ex)
+        {
+            errors.Add($"Resolving the options threw {ex.GetType().Name} for a malformed top-level value: {ex.Message}");
+        }
+
+        if (disabledMalformed is not null)
+        {
+            Check(!disabledMalformed.Enabled, "A disabled plugin with a malformed setting was enabled");
+            Check(Has(ToolAgentConfigValidator.Validate(disabledMalformed), "HealthCheckTimeoutSeconds"),
+                "The malformed HealthCheckTimeoutSeconds was not reported");
+        }
+
+        ToolAgentConfig? enabledMalformed = null;
+        try
+        {
+            enabledMalformed = Bind(new() { [$"{Section}:ToolCallTimeoutSeconds"] = "sixty" });
+        }
+        catch (Exception ex)
+        {
+            errors.Add($"Resolving the options threw {ex.GetType().Name} for a malformed ToolCallTimeoutSeconds: {ex.Message}");
+        }
+
+        if (enabledMalformed is not null)
+        {
+            var malformedPlugin = new ToolAgentPlugin(NullLogger<ToolAgentPlugin>.Instance);
+            await malformedPlugin.InitializeAsync(enabledMalformed, ct);
+            Check(malformedPlugin.Status == PluginStatus.Error && Has(ToolAgentConfigValidator.Validate(enabledMalformed), "ToolCallTimeoutSeconds"),
+                $"A malformed ToolCallTimeoutSeconds left the plugin {malformedPlugin.Status} without naming the setting");
+        }
+
         var scalarServers = Bind(new() { [$"{Section}:McpServers"] = "time" });
         Check(Has(ToolAgentConfigValidator.Validate(scalarServers), "McpServers must be a list"), "A scalar McpServers was not reported");
 
