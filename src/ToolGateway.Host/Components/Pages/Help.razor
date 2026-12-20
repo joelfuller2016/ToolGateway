@@ -320,7 +320,7 @@
                     Environment variables:
                       TOOLGATEWAY_URL=http://localhost:5234  (gateway address)
                       TOOLGATEWAY_USE_PROXY=true             (use proxy or direct URLs)
-                      TOOLGATEWAY_API_KEY=tgk_...            (optional gateway API key, sent as X-API-Key)
+                      TOOLGATEWAY_API_KEY=tgk_...            (optional gateway.admin API key, sent as X-API-Key)
 
                     The client caches results and falls back gracefully
                     if the gateway is unavailable.
@@ -1071,7 +1071,7 @@
                     Set these environment variables to configure the client:
                       TOOLGATEWAY_URL=http://localhost:5234
                       TOOLGATEWAY_USE_PROXY=true
-                      TOOLGATEWAY_API_KEY=tgk_...   (when the gateway requires a key)
+                      TOOLGATEWAY_API_KEY=tgk_...   (a gateway.admin key, when the gateway requires one)
                     """, InstructionCategory.Usage, 8),
 
                 new("Navigation Reference", """

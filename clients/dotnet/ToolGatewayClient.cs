@@ -11,8 +11,9 @@
 //   // With fallback
 //   var url = await gateway.GetUrlAsync("ai-router", fallback: "http://localhost:5256");
 //
-//   // A gateway that requires credentials: pass a gateway API key (tgk_...), or set
-//   // TOOLGATEWAY_API_KEY. It is sent as X-API-Key; without one, requests are sent as before.
+//   // A gateway that requires credentials: pass a gateway API key (tgk_...) with the gateway.admin
+//   // scope, which discovery needs, or set TOOLGATEWAY_API_KEY. It is sent as X-API-Key; without
+//   // one, requests are sent as before.
 //   var keyed = new ToolGatewayClient(apiKey: "tgk_...");
 
 using System.Net.Http.Json;
@@ -32,8 +33,9 @@ public sealed class ToolGatewayClient : IDisposable
     /// <param name="useProxy">Prefer proxy URLs; defaults to TOOLGATEWAY_USE_PROXY, then true.</param>
     /// <param name="timeoutSeconds">Request timeout.</param>
     /// <param name="apiKey">
-    /// Optional gateway API key (tgk_...), sent as X-API-Key; defaults to TOOLGATEWAY_API_KEY. Needed when the
-    /// gateway does not trust local callers or the client runs on another machine.
+    /// Optional gateway API key (tgk_...) with the gateway.admin scope, which discovery needs; sent as X-API-Key and
+    /// defaults to TOOLGATEWAY_API_KEY. Needed when the gateway does not trust local callers or the client runs on
+    /// another machine.
     /// </param>
     public ToolGatewayClient(
         string? gatewayUrl = null,

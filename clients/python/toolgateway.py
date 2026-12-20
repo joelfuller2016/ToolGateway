@@ -20,8 +20,9 @@ Usage:
     # Use with fallback (tries discovery, falls back to direct URL)
     url = gateway.get_url("flaresolverr", fallback="http://localhost:8191")
 
-    # A gateway that requires credentials: pass a gateway API key (tgk_...), or set
-    # TOOLGATEWAY_API_KEY. It is sent as X-API-Key; without one, requests are sent as before.
+    # A gateway that requires credentials: pass a gateway API key (tgk_...) with the gateway.admin
+    # scope, which discovery needs, or set TOOLGATEWAY_API_KEY. It is sent as X-API-Key; without
+    # one, requests are sent as before.
     keyed = GatewayClient(api_key="tgk_...")
 """
 
@@ -61,8 +62,9 @@ class GatewayClient:
         Args:
             gateway_url: Gateway address (default: TOOLGATEWAY_URL, then http://localhost:5234).
             timeout: Request timeout in seconds.
-            api_key: Optional gateway API key (tgk_...), sent as X-API-Key (default: TOOLGATEWAY_API_KEY).
-                Needed when the gateway does not trust local callers or the client runs on another machine.
+            api_key: Optional gateway API key (tgk_...) with the gateway.admin scope, which discovery needs;
+                sent as X-API-Key (default: TOOLGATEWAY_API_KEY). Needed when the gateway does not trust local
+                callers or the client runs on another machine.
         """
         self.gateway_url = gateway_url.rstrip("/")
         self.timeout = timeout

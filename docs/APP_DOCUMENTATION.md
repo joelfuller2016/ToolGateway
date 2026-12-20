@@ -603,17 +603,33 @@ cd src/ToolGateway.Host
 dotnet run -- generate-api-key --name workstation --scopes chat,tools.invoke --expires-days 90
 ```
 
-The command prints the plaintext key once and a JSON entry for `Auth:ApiKeys`. Store the key
-in the client (the bundled discovery clients in `clients/` read it from `TOOLGATEWAY_API_KEY`, or
-take it as the `apiKey` / `api_key` argument, and send it as `X-API-Key`); store only the entry
-(hash) in configuration — preferably user secrets or environment variables rather than a
-committed file:
+The command prints the plaintext key once, then the `Auth:ApiKeys` entry for it: `Name`,
+`KeyHash`, `Scopes`, `Enabled` and, with `--expires-days`, `ExpiresAt`. Keep the key only in the
+client. Put every field of the entry in configuration, preferably environment variables or user
+secrets rather than a committed file; each key needs its own index (`0`, `1`, …). Environment
+variables work without any setup (PowerShell shown; use `export` in bash):
+
+```powershell
+$env:Auth__ApiKeys__0__Name = "workstation"
+$env:Auth__ApiKeys__0__KeyHash = "<KeyHash from the output>"
+$env:Auth__ApiKeys__0__Scopes__0 = "chat"
+$env:Auth__ApiKeys__0__Scopes__1 = "tools.invoke"
+$env:Auth__ApiKeys__0__ExpiresAt = "<ExpiresAt from the output>"
+```
+
+User secrets need a one-time `dotnet user-secrets init` in `src/ToolGateway.Host`, which adds a
+`UserSecretsId` to the project, and are loaded only in the Development environment. Then set the
+same keys, for example `dotnet user-secrets set "Auth:ApiKeys:0:KeyHash" "<KeyHash from the output>"`.
+
+The bundled discovery clients in `clients/` call `/api/discovery`, an internal endpoint, so their key
+needs the `gateway.admin` scope; a `chat` or `tools.invoke` key gets 403 there, even from localhost:
 
 ```bash
-dotnet user-secrets set "Auth:ApiKeys:0:Name" "workstation"
-dotnet user-secrets set "Auth:ApiKeys:0:KeyHash" "<64-hex hash>"
-dotnet user-secrets set "Auth:ApiKeys:0:Scopes:0" "chat"
+dotnet run -- generate-api-key --name discovery-client --scopes gateway.admin --expires-days 90
 ```
+
+Give that key to the client in `TOOLGATEWAY_API_KEY`, or as the `apiKey` (.NET) or `api_key`
+(Python) argument; the clients send it as `X-API-Key`.
 
 ### OAuth / OIDC
 
