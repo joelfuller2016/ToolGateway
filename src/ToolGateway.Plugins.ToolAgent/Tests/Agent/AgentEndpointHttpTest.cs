@@ -157,6 +157,30 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
             Check(status2d == 200 && S(JsonNode.Parse(body2d)?["choices"]?[0]?["message"]?["refusal"]) == "I can't help with that.",
                 $"2c: the JSON refusal response was {body2d}");
 
+            // 2e. Token log probabilities stay with the answer when streamed, as they do in a JSON response
+            static JsonObject WithLogprobs()
+            {
+                var answer = FakeChatInference.Text("Hi.");
+                answer["choices"]![0]!["logprobs"] = JsonNode.Parse(
+                    """{"content":[{"token":"Hi.","logprob":-0.25,"bytes":[72,105,46],"top_logprobs":[]}],"refusal":null}""");
+                return answer;
+            }
+
+            inference.Then(WithLogprobs()).Then(WithLogprobs());
+            var (status2e, body2e, _) = await PostAsync(client,
+                """{"model":"agent-small","stream":true,"logprobs":true,"messages":[{"role":"user","content":"Say hi"}]}""", ct);
+            var streamedLogprobs = body2e.Split('\n')
+                .Where(l => l.StartsWith("data: {", StringComparison.Ordinal))
+                .Select(l => JsonNode.Parse(l[6..])?["choices"]?[0]?["logprobs"])
+                .FirstOrDefault(p => p is not null);
+            Check(status2e == 200 && S(streamedLogprobs?["content"]?[0]?["token"]) == "Hi." &&
+                  inference.Requests[^1]["logprobs"]?.GetValue<bool>() == true,
+                $"2e: the streamed log probabilities were {streamedLogprobs?.ToJsonString() ?? "missing"} (stream {body2e})");
+            var (status2f, body2f, _) = await PostAsync(client,
+                """{"model":"agent-small","logprobs":true,"messages":[{"role":"user","content":"Say hi"}]}""", ct);
+            Check(status2f == 200 && S(JsonNode.Parse(body2f)?["choices"]?[0]?["logprobs"]?["content"]?[0]?["token"]) == "Hi.",
+                $"2e: the JSON response lost its log probabilities: {body2f}");
+
             // 3. Passthrough stream when the client brings its own tools
             const string upstreamSse = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
             var upstreamRequestContent = new TrackingContent("{}");

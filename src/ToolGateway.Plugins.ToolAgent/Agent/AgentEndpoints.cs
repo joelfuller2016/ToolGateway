@@ -215,7 +215,8 @@ internal static class AgentEndpoints
         }
 
         var response = result.Response;
-        var finishReason = AgentLoop.GetString(((response["choices"] as JsonArray)?[0] as JsonObject)?["finish_reason"]) ?? "stop";
+        var finalChoice = (response["choices"] as JsonArray)?[0] as JsonObject;
+        var finishReason = AgentLoop.GetString(finalChoice?["finish_reason"]) ?? "stop";
         var includeUsage = preparation.IncludeUsage;
 
         var answer = new JsonObject { ["role"] = "assistant", ["content"] = result.Content };
@@ -227,7 +228,9 @@ internal static class AgentEndpoints
                 answer["content"] = null;
         }
 
-        await WriteDataAsync(http, Chunk(response, Choice(answer, null), includeUsage), ct).ConfigureAwait(false);
+        // Token log probabilities the client asked for (logprobs is forwarded to inference) travel with the answer, as
+        // they do in a JSON response; the whole answer is one delta, so they all go on its chunk.
+        await WriteDataAsync(http, Chunk(response, Choice(answer, null, finalChoice?["logprobs"]), includeUsage), ct).ConfigureAwait(false);
 
         var last = Chunk(response, Choice(new JsonObject(), finishReason), includeUsage);
         if (response["tool_trace"] is { } trace)
@@ -262,12 +265,14 @@ internal static class AgentEndpoints
         return chunk;
     }
 
-    private static JsonArray Choice(JsonObject delta, string? finishReason) => new(new JsonObject
+    private static JsonArray Choice(JsonObject delta, string? finishReason, JsonNode? logprobs = null)
     {
-        ["index"] = 0,
-        ["delta"] = delta,
-        ["finish_reason"] = finishReason
-    });
+        var choice = new JsonObject { ["index"] = 0, ["delta"] = delta };
+        if (logprobs is not null)
+            choice["logprobs"] = logprobs.DeepClone();
+        choice["finish_reason"] = finishReason;
+        return new JsonArray(choice);
+    }
 
     private static Task WriteDataAsync(HttpContext http, JsonObject payload, CancellationToken ct) =>
         WriteRawAsync(http, $"data: {payload.ToJsonString()}\n\n", ct);
