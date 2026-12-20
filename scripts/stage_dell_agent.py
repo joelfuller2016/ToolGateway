@@ -61,11 +61,26 @@ def publish_release(repo, target):
                        cwd=repo, check=True, stdout=output, stderr=subprocess.STDOUT)
 
 
+def configuration_key(name):
+    """Return the .NET configuration key an environment variable sets, in lower case."""
+    key = name.lower()
+    for prefix in ("dotnet_", "aspnetcore_"):
+        if key.startswith(prefix):
+            key = key[len(prefix):]
+            break
+    return key.replace("__", ":")
+
+
 def runtime_environment():
-    # Candidate settings must not inherit production credential/listener overrides.
-    prefixes = ("auth__", "mcp__", "plugins__", "proxy__", "kestrel__", "aspnetcore_")
-    blocked = {"urls", "http_ports", "https_ports", "dotnet_environment"}
-    env = {k: v for k, v in os.environ.items() if not k.lower().startswith(prefixes) and k.lower() not in blocked}
+    # Candidate settings must not inherit production credential/listener overrides in any form .NET reads:
+    # Section:Key, Section__Key, or either with the DOTNET_ or ASPNETCORE_ prefix.
+    sections = {"auth", "mcp", "plugins", "proxy", "kestrel"}
+    blocked = {"urls", "http_ports", "https_ports", "environment"}
+    env = {}
+    for name, value in os.environ.items():
+        key = configuration_key(name)
+        if not name.lower().startswith("aspnetcore_") and key.split(":")[0] not in sections and key not in blocked:
+            env[name] = value
     env["ASPNETCORE_ENVIRONMENT"] = "Production"
     return env
 

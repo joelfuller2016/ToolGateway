@@ -1,13 +1,14 @@
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import threading
 import unittest
 from unittest import mock
-from stage_dell_agent import candidate_config, publish_release
+from stage_dell_agent import candidate_config, publish_release, runtime_environment
 from verify_remote_agent import extract_stream, validate_base, verify
 
 
@@ -42,6 +43,18 @@ class CandidateTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 publish_release(Path(folder), Path(folder) / "candidate")
             self.assertFalse((Path(folder) / "candidate").exists())
+
+    def test_runtime_environment_drops_overrides_in_every_key_form(self):
+        blocked = ["Plugins:OpenCli:DaemonAutoStart", "Auth:ApiKeys:1:Scopes:0", "Plugins__JobSpy__DaemonAutoStart",
+                   "DOTNET_URLS", "DOTNET_Kestrel__Endpoints__Public__Url", "DOTNET_Mcp:ApiKey", "DOTNET_ENVIRONMENT",
+                   "ASPNETCORE_HTTP_PORTS", "HTTPS_PORTS", "Proxy"]
+        kept = ["TG_FIXTURE_SETTING", "DOTNET_TG_FIXTURE_RUNTIME", "PLUGINSFIXTURE"]
+        with mock.patch.dict(os.environ, {name: "fixture" for name in blocked + kept}):
+            env = runtime_environment()
+        names = {name.upper() for name in env}
+        self.assertFalse(names & {name.upper() for name in blocked})
+        self.assertTrue({name.upper() for name in kept} <= names)
+        self.assertEqual("Production", env["ASPNETCORE_ENVIRONMENT"])
 
     def test_client_rejects_insecure_remote_or_credential_urls(self):
         for value in ["http://192.0.2.1/v1", "https://user:secret@example.com/v1", "https://example.com/v1?token=secret", "https://example.com/"]:
