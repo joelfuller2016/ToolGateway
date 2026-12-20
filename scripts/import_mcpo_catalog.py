@@ -22,6 +22,7 @@ DEFAULT_PORTS = {"http": 80, "https": 443}
 # port. Python and .NET's Uri read these the same way; other spellings are rejected rather than guessed.
 LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?"
 NETLOC = re.compile(rf"(?:\[(?P<ipv6>[0-9A-Fa-f:.]+)\]|(?P<host>{LABEL}(?:\.{LABEL})*))(?::(?P<port>[0-9]*))?")
+NUMERIC_LABEL = re.compile(r"0[xX][0-9A-Fa-f]*|[0-9]+")
 # .NET's Uri decodes escaped unreserved characters, sends the VERBATIM ones as written and escapes the rest as UTF-8.
 UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")
 VERBATIM = UNRESERVED | frozenset("!$&'()*+,;=:@/?[]")
@@ -198,6 +199,13 @@ def http_endpoint(url):
     # DNS limits; .NET's Uri also rejects a leading all-digit label longer than 63 characters.
     if endpoint["host"] and (len(endpoint["host"]) > 253 or any(len(label) > 63 for label in endpoint["host"].split("."))):
         raise CatalogError("Host names allow at most 63 characters per label and 253 in all")
+    # .NET's Uri reads an all-numeric host such as 127.1, 0x7f000001 or 2130706433 as IPv4 and rewrites it, while HTTPX
+    # resolves it as a name; only a plain dotted quad names one address for both.
+    if endpoint["host"] and all(NUMERIC_LABEL.fullmatch(label) for label in endpoint["host"].split(".")):
+        try:
+            ipaddress.IPv4Address(endpoint["host"])
+        except ValueError:
+            raise CatalogError("Write an IPv4 host as four plain decimal numbers, such as 127.0.0.1") from None
     port = int(endpoint["port"]) if endpoint["port"] else DEFAULT_PORTS[parsed.scheme]
     if not 1 <= port <= 65535:
         raise CatalogError("HTTP URL port must be 1-65535")

@@ -54,6 +54,18 @@ class CatalogImportTests(unittest.TestCase):
             with self.subTest(host=host), self.assertRaises(CatalogError):
                 convert({"mcpServers": {"remote": {"url": f"https://{host}/mcp"}}})
 
+    def test_numeric_hosts_must_be_plain_dotted_quads(self):
+        # .NET's Uri reads all-numeric hosts in shorthand, octal, hex or one-number form as IPv4 and rewrites them,
+        # while HTTPX resolves them as names; only a plain dotted quad names one address for both, with either scheme.
+        for host in ["127.1", "0x7f000001", "0x7f.0.0.1", "2130706433", "0177.0.0.1", "127.000.000.001", "1.2.3.4.5", "256.1.1.1",
+                     "0x"]:
+            with self.subTest(host=host), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"remote": {"url": f"https://{host}/mcp"}}})
+        for host in ["127.0.0.1", "10.20.30.40", "1e10.example", "0x7f.example", "123.example"]:
+            with self.subTest(host=host):
+                self.assertEqual(len(convert({"mcpServers": {"remote": {"url": f"https://{host}/mcp"}}})["Plugins"]["ToolAgent"][
+                    "McpServers"]), 1)
+
     def test_declared_type_must_match_the_connection_fields(self):
         # mcpo requires a url for sse and streamable-http, so these are malformed, not local processes to launch.
         for source in [{"type": "sse", "command": "server"}, {"type": "streamable-http", "command": "server"},
