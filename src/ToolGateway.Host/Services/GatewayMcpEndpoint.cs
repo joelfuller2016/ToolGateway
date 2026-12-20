@@ -15,11 +15,32 @@ public static class GatewayMcpEndpoint
     /// <summary>Route prefix of the MCP endpoint; every request under it needs the bearer secret.</summary>
     public const string Route = "/mcp";
 
-    /// <summary>Returns the configured key, or null when MCP is not configured and the endpoint stays off.</summary>
+    /// <summary>Fewest characters an accepted key has, after trimming.</summary>
+    public const int MinimumApiKeyLength = 32;
+
+    /// <summary>Fewest different characters an accepted key has.</summary>
+    public const int MinimumDistinctCharacters = 8;
+
+    /// <summary>
+    /// Reads <see cref="ApiKeySetting"/>. Returns null when it is not set, so the endpoint stays off. Otherwise
+    /// returns the value without surrounding whitespace (such as a secret file's trailing newline), the same way
+    /// the bearer token is compared, or throws when what remains is empty or weak, so the host stops at startup.
+    /// The error never includes the value.
+    /// </summary>
     public static string? ReadApiKey(IConfiguration configuration)
     {
         var configured = configuration[ApiKeySetting];
-        return string.IsNullOrWhiteSpace(configured) ? null : configured;
+        if (configured is null)
+            return null;
+
+        var key = configured.Trim();
+        if (key.Length == 0)
+            throw new InvalidOperationException(
+                $"{ApiKeySetting} is set but empty. Remove the setting to keep the MCP endpoint off, or set it to a random secret of at least {MinimumApiKeyLength} characters.");
+        if (key.Length < MinimumApiKeyLength || key.Distinct().Count() < MinimumDistinctCharacters)
+            throw new InvalidOperationException(
+                $"{ApiKeySetting} is too weak: use a random secret of at least {MinimumApiKeyLength} characters with at least {MinimumDistinctCharacters} different characters, or remove the setting to keep the MCP endpoint off.");
+        return key;
     }
 
     /// <summary>Registers the stateless Streamable HTTP MCP server and its read-only tools.</summary>

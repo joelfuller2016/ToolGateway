@@ -14,10 +14,13 @@ Then open https://localhost:5001 in your browser.
 ## MCP access
 
 This branch adds an optional Streamable HTTP MCP endpoint at `/mcp`. Set
-`Mcp__ApiKey` to a long random secret to enable it, and send that value in an
-`Authorization: Bearer ...` header. No MCP endpoint is mapped when the key is
-unset. Use HTTPS for remote connections, bind the host to loopback, and publish
-only `/mcp` through an authenticated reverse proxy such as ZeroRouter.
+`Mcp__ApiKey` to a random secret of at least 32 characters to enable it, and
+send that value in an `Authorization: Bearer ...` header; whitespace around the
+configured value is ignored. No MCP endpoint is mapped when the setting is
+absent. An empty value (a JSON `null` included) or a weak one, shorter than 32
+characters or with fewer than 8 different characters, stops the host at startup
+with an error. Use HTTPS for remote connections, bind the host to loopback, and
+publish only `/mcp` through an authenticated reverse proxy such as ZeroRouter.
 
 The MCP endpoint exposes three read-only tools:
 
