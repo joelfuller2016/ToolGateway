@@ -1,8 +1,6 @@
 using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -36,13 +34,10 @@ using Yarp.ReverseProxy.Forwarder;
 var builder = WebApplication.CreateBuilder(args);
 
 // MCP is opt-in and authenticated separately from the local administration UI.
-var mcpApiKey = builder.Configuration["Mcp:ApiKey"];
-if (!string.IsNullOrWhiteSpace(mcpApiKey))
+var mcpApiKey = GatewayMcpEndpoint.ReadApiKey(builder.Configuration);
+if (mcpApiKey is not null)
 {
-    builder.Services.AddMcpServer(options =>
-        options.ServerInstructions = "Use gateway_plugins to discover capabilities and lifecycle status. Registered plugins may be disabled. This MCP surface exposes read-only status and instructions; it does not authorize plugin installation, shell commands, or external actions.")
-        .WithHttpTransport(options => options.Stateless = true)
-        .WithTools<GatewayMcpTools>();
+    builder.Services.AddGatewayMcp();
 }
 
 // ---------------------------------------------------------------------------
@@ -218,27 +213,9 @@ builder.Services.AddHealthChecks()
 // ---------------------------------------------------------------------------
 var app = builder.Build();
 
-if (!string.IsNullOrWhiteSpace(mcpApiKey))
+if (mcpApiKey is not null)
 {
-    var expectedTokenHash = SHA256.HashData(Encoding.UTF8.GetBytes(mcpApiKey));
-    app.Use(async (context, next) =>
-    {
-        if (context.Request.Path.StartsWithSegments("/mcp"))
-        {
-            var authorization = context.Request.Headers.Authorization.ToString();
-            var token = authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
-                ? authorization[7..].Trim() : "";
-            if (!CryptographicOperations.FixedTimeEquals(
-                    SHA256.HashData(Encoding.UTF8.GetBytes(token)), expectedTokenHash))
-            {
-                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                context.Response.Headers.WWWAuthenticate = "Bearer";
-                return;
-            }
-        }
-        await next(context);
-    });
-    app.MapMcp("/mcp");
+    app.MapGatewayMcp(mcpApiKey);
 }
 
 // ---------------------------------------------------------------------------
