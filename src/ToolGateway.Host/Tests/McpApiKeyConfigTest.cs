@@ -64,7 +64,8 @@ public sealed class McpApiKeyConfigTest : IPluginTest<ProxyGatewayMarker>
                      ("an empty value", ""),
                      ("only whitespace", " \r\n"),
                      ("31 characters", ShortestAccepted[..31]),
-                     ("one character 64 times", new string('a', 64))
+                     ("one character 64 times", new string('a', 64)),
+                     ("a space inside", ShortestAccepted[..16] + " " + ShortestAccepted[16..])
                  })
         {
             try

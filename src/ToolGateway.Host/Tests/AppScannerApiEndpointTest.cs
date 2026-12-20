@@ -14,9 +14,9 @@ namespace ToolGateway.Host.Tests;
 /// </summary>
 public sealed class AppScannerApiEndpointTest : IPluginTest<ProxyGatewayMarker>
 {
-    private readonly IConfiguration _configuration;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public AppScannerApiEndpointTest(IConfiguration configuration) => _configuration = configuration;
+    public AppScannerApiEndpointTest(IHttpClientFactory httpClientFactory) => _httpClientFactory = httpClientFactory;
 
     public string TestName => "app-scanner-api-endpoint";
     public string Description => "Tests POST /api/local-apps/scan with a temporary folder structure";
@@ -27,10 +27,10 @@ public sealed class AppScannerApiEndpointTest : IPluginTest<ProxyGatewayMarker>
     {
         var sw = Stopwatch.StartNew();
         var errors = new List<string>();
-        var baseUrl = GetBaseUrl();
         var rootDir = Path.Combine(Path.GetTempPath(), $"tg-scan-api-test-{Guid.NewGuid():N}");
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(15);
 
         try
         {
@@ -43,7 +43,7 @@ public sealed class AppScannerApiEndpointTest : IPluginTest<ProxyGatewayMarker>
 
             // Call scan endpoint
             var scanPayload = new { FolderPath = rootDir };
-            var response = await client.PostAsJsonAsync($"{baseUrl}/api/local-apps/scan", scanPayload, ct);
+            var response = await client.PostAsJsonAsync("/api/local-apps/scan", scanPayload, ct);
 
             if (!response.IsSuccessStatusCode)
             {
@@ -67,7 +67,7 @@ public sealed class AppScannerApiEndpointTest : IPluginTest<ProxyGatewayMarker>
 
             // Bad request — empty folder path
             var badPayload = new { FolderPath = "" };
-            var badResponse = await client.PostAsJsonAsync($"{baseUrl}/api/local-apps/scan", badPayload, ct);
+            var badResponse = await client.PostAsJsonAsync("/api/local-apps/scan", badPayload, ct);
             if (badResponse.IsSuccessStatusCode)
                 errors.Add("POST /api/local-apps/scan with empty FolderPath should return 400");
         }
@@ -93,11 +93,5 @@ public sealed class AppScannerApiEndpointTest : IPluginTest<ProxyGatewayMarker>
         return new TestResult(true, TestName, PluginName, Category,
             "Scan API endpoint correctly discovers apps in test folder",
             sw.Elapsed, null);
-    }
-
-    private string GetBaseUrl()
-    {
-        var urls = _configuration["urls"] ?? "http://localhost:5234";
-        return urls.Split(';').First().Trim().TrimEnd('/');
     }
 }

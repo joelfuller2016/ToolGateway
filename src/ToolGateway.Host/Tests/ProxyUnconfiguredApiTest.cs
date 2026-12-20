@@ -10,9 +10,9 @@ namespace ToolGateway.Host.Tests;
 /// </summary>
 public sealed class ProxyUnconfiguredApiTest : IPluginTest<ProxyGatewayMarker>
 {
-    private readonly IConfiguration _configuration;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public ProxyUnconfiguredApiTest(IConfiguration configuration) => _configuration = configuration;
+    public ProxyUnconfiguredApiTest(IHttpClientFactory httpClientFactory) => _httpClientFactory = httpClientFactory;
 
     public string TestName => "proxy-unconfigured-404";
     public string Description => "Verifies proxy returns 404 JSON error for unconfigured API names";
@@ -23,14 +23,12 @@ public sealed class ProxyUnconfiguredApiTest : IPluginTest<ProxyGatewayMarker>
     {
         var sw = Stopwatch.StartNew();
 
-        var urls = _configuration["urls"] ?? "http://localhost:5234";
-        var baseUrl = urls.Split(';').First().Trim();
-
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(5);
 
         try
         {
-            var response = await client.GetAsync($"{baseUrl}/proxy/__nonexistent__/test", ct);
+            var response = await client.GetAsync("/proxy/__nonexistent__/test", ct);
             sw.Stop();
 
             if ((int)response.StatusCode == 404)
