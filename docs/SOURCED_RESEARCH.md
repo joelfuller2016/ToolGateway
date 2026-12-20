@@ -31,8 +31,10 @@ retrieves the selected documents rather than treating search snippets as evidenc
 The research switch on the settings page (`SelfImprover:EnableResearch`) applies
 to the next request in either mode, before any retrieval, cache read or
 inference; a saved value other than `true` turns research off. Startup
-configuration with `EnableResearch: false` turns it off whatever the saved
-switch says.
+configuration with `EnableResearch: false`, or with the plugin disabled
+(`Enabled: false`, the default), turns it off whatever the saved switch says.
+Research that is off answers with `retrievalStatus: "disabled"` and
+`summaryKind: "none"`.
 
 Returned sources have gateway-assigned IDs, the retrieved URL, retrieval time and
 the exact bounded excerpt supplied to inference. Sourced requests do not reuse

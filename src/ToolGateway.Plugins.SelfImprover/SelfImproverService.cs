@@ -473,13 +473,15 @@ public sealed partial class SelfImproverService : IDisposable
     /// </summary>
     public async Task<ResearchResponse> ResearchAsync(ResearchRequest request, CancellationToken ct = default)
     {
-        using var workflow = BeginBudget(ct);
-        ct = workflow.Token;
         if (request.Mode is not ("model_summary" or "sourced"))
             throw new InvalidOperationException("Research mode must be model_summary or sourced.");
         var sw = Stopwatch.StartNew();
+        // A disabled plugin keeps the disabled provenance response; no workflow starts, so nothing is retrieved or inferred.
         if (!_config.Enabled || !_config.EnableResearch)
             return Disabled("Research is disabled in configuration.");
+
+        using var workflow = BeginBudget(ct);
+        ct = workflow.Token;
 
         // The settings page saves the research switch at runtime. It is read fresh, not from the 30-second settings
         // cache, so turning research off stops the next request before any retrieval or inference; startup
