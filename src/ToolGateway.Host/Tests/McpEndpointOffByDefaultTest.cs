@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Net;
-using Microsoft.AspNetCore.Routing.Patterns;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
 using ToolGateway.Host.Services;
@@ -8,9 +7,10 @@ using ToolGateway.Host.Services;
 namespace ToolGateway.Host.Tests;
 
 /// <summary>
-/// Checks /mcp on this running host. With no Mcp:ApiKey setting, no route is mapped under /mcp and a POST
-/// there gets no MCP answer: 404, or 405 in Development, where the GET-only static-asset fallback route
-/// matches every path. With the setting, the route exists and a wrong key gets 401.
+/// Checks /mcp on this running host. With no Mcp:ApiKey setting, no route is mapped under /mcp and a POST there
+/// does not succeed. Its status depends on the host's other settings: 404, 405 in Development (the GET-only
+/// static-asset fallback route matches every path), or gateway authentication's 401 without loopback trust.
+/// With the setting, the route exists and a wrong key gets the MCP key check's 401.
 /// </summary>
 public sealed class McpEndpointOffByDefaultTest : IPluginTest<ProxyGatewayMarker>
 {
@@ -33,11 +33,7 @@ public sealed class McpEndpointOffByDefaultTest : IPluginTest<ProxyGatewayMarker
         var sw = Stopwatch.StartNew();
         var setting = GatewayMcpEndpoint.ApiKeySetting;
         var keySet = _configuration[setting] is not null;
-        var segment = GatewayMcpEndpoint.Route.Trim('/');
-        var mcpRoutes = _endpoints.Endpoints.OfType<RouteEndpoint>().Count(e =>
-            e.RoutePattern.PathSegments.Count > 0
-            && e.RoutePattern.PathSegments[0].Parts is [RoutePatternLiteralPart literal]
-            && string.Equals(literal.Content, segment, StringComparison.OrdinalIgnoreCase));
+        var mcpRoutes = _endpoints.Endpoints.OfType<RouteEndpoint>().Count(McpTestSupport.IsMcpRoute);
         var endpoint = new Uri($"{GetBaseUrl().TrimEnd('/')}{GatewayMcpEndpoint.Route}");
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
@@ -55,8 +51,8 @@ public sealed class McpEndpointOffByDefaultTest : IPluginTest<ProxyGatewayMarker
             {
                 false when mcpRoutes > 0 =>
                     $"{setting} is not set on this host, but {mcpRoutes} route(s) are mapped under /mcp",
-                false when response.StatusCode is not (HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed) || challenged =>
-                    $"{setting} is not set on this host, but POST /mcp returned {code}{(challenged ? " with a Bearer challenge" : "")}, expected 404 or 405",
+                false when response.IsSuccessStatusCode =>
+                    $"{setting} is not set on this host, but POST /mcp returned {code}",
                 true when mcpRoutes == 0 =>
                     $"{setting} is set on this host, but no route is mapped under /mcp",
                 true when response.StatusCode != HttpStatusCode.Unauthorized || !challenged =>
@@ -70,7 +66,7 @@ public sealed class McpEndpointOffByDefaultTest : IPluginTest<ProxyGatewayMarker
             return new TestResult(true, TestName, PluginName, Category,
                 keySet
                     ? $"{setting} is set on this host: /mcp is mapped and a wrong key gets 401"
-                    : $"{setting} is not set on this host: no route under /mcp, and POST /mcp got {code} with no MCP answer",
+                    : $"{setting} is not set on this host: no route under /mcp, and POST /mcp got {code}",
                 sw.Elapsed, null);
         }
         catch (Exception ex)

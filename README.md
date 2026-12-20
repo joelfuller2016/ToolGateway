@@ -42,11 +42,12 @@ adapter and its plugin's dependencies and configuration.
 In legacy local mode, gateway authentication (`Auth`, section 10 of
 [the app documentation](docs/APP_DOCUMENTATION.md)) protects the Blazor UI and administrative REST routes:
 they need an API key or OAuth token, or a direct local caller while `Auth:TrustLoopbackForInternal` is on,
-as shipped. Keep those routes local. `/mcp` needs its own key and passes the same check: the
-`Mcp__ApiKey` bearer is not a gateway credential, so with loopback trust off or `Auth:Jwt` configured
-an MCP client also sends a `gateway.admin` key in `X-API-Key`. Account mode instead
-requires its worker key on every route, which gateway authentication accepts there as its only
-credential, and does not expose Blazor or host administration.
+as shipped. Keep those routes local. `/mcp` is exempt from that check: its own key,
+checked first, is its only credential, so an MCP client sends just the `Mcp__ApiKey`
+bearer. That key is not a gateway credential and opens no other route. Account mode instead
+requires its worker key on every route, `/mcp` included (a worker's MCP key is its worker key),
+which gateway authentication accepts there as its only credential, and does not expose Blazor or
+host administration.
 Plugin `Enabled=false` skips initialization, but plugins with independent
 hosted daemons or containers also require their `DaemonAutoStart`,
 `ContainerAutoStart`, or `AutoStart` flags to be disabled when staging an idle host.

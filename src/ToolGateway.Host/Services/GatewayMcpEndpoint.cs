@@ -54,8 +54,9 @@ public static class GatewayMcpEndpoint
     }
 
     /// <summary>
-    /// Maps the MCP endpoint at <see cref="Route"/>. A request under it without
-    /// <c>Authorization: Bearer {apiKey}</c> gets 401 before it reaches the MCP handler.
+    /// Maps the MCP endpoint at <see cref="Route"/>. Call it before <c>UseAuthentication</c>: a request under the
+    /// route without <c>Authorization: Bearer {apiKey}</c> gets 401 before gateway authentication runs. The endpoint
+    /// is exempt from the gateway's default authorization policy, because that key, checked first, is its credential.
     /// </summary>
     public static void MapGatewayMcp(this WebApplication app, string apiKey)
     {
@@ -77,6 +78,8 @@ public static class GatewayMcpEndpoint
             }
             await next(context);
         });
-        app.MapMcp(Route);
+        // The MCP key is not a gateway credential, so without this exemption the default (fallback) policy would
+        // also demand a gateway key or a trusted local caller. It covers only the MCP endpoint.
+        app.MapMcp(Route).AllowAnonymous();
     }
 }

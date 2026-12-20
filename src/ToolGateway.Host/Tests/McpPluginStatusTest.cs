@@ -38,7 +38,7 @@ public sealed class McpPluginStatusTest : IPluginTest<ProxyGatewayMarker>
         try
         {
             await using var gateway = await IsolatedMcpGateway.StartAsync(
-                McpTestSupport.ConfigWithKey(apiKey), _pluginManager, _instructions, ct);
+                IsolatedMcpGateway.Settings(apiKey), _pluginManager, _instructions, ct);
             await using var client = await gateway.ConnectAsync(apiKey, ct);
 
             var result = await client.CallToolAsync("gateway_plugins", cancellationToken: ct);

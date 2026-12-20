@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Routing.Patterns;
 using ModelContextProtocol.Protocol;
 using ToolGateway.Host.Services;
 
@@ -62,6 +63,12 @@ internal static class McpTestSupport
             return null;
         }
     }
+
+    /// <summary>Whether a route lies under <see cref="GatewayMcpEndpoint.Route"/>.</summary>
+    public static bool IsMcpRoute(RouteEndpoint route) =>
+        route.RoutePattern.PathSegments.Count > 0
+        && route.RoutePattern.PathSegments[0].Parts is [RoutePatternLiteralPart literal]
+        && string.Equals(literal.Content, GatewayMcpEndpoint.Route.Trim('/'), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Gets a property by name, ignoring case, so the check does not depend on the serializer's naming policy.</summary>
     public static bool TryGetProperty(JsonElement element, string name, out JsonElement value)

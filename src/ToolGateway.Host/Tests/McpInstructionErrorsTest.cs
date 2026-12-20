@@ -37,7 +37,7 @@ public sealed class McpInstructionErrorsTest : IPluginTest<ProxyGatewayMarker>
         try
         {
             await using var gateway = await IsolatedMcpGateway.StartAsync(
-                McpTestSupport.ConfigWithKey(apiKey), _pluginManager, _instructions, ct);
+                IsolatedMcpGateway.Settings(apiKey), _pluginManager, _instructions, ct);
             await using var client = await gateway.ConnectAsync(apiKey, ct);
 
             // A registered plugin: its instructions, as the instruction service has them.

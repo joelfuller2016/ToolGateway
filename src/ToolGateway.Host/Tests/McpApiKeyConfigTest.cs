@@ -86,7 +86,7 @@ public sealed class McpApiKeyConfigTest : IPluginTest<ProxyGatewayMarker>
         try
         {
             await using var gateway = await IsolatedMcpGateway.StartAsync(
-                McpTestSupport.ConfigWithKey($"{key}\n"), _pluginManager, _instructions, ct);
+                IsolatedMcpGateway.Settings($"{key}\n"), _pluginManager, _instructions, ct);
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
             using var response = await McpTestSupport.PostInitializeAsync(http, gateway.Endpoint, $"Bearer {key}", ct);
             if (response.StatusCode != HttpStatusCode.OK)
