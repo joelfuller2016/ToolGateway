@@ -18,17 +18,21 @@ Then open https://localhost:5001 in your browser.
 ## MCP access
 
 This branch adds an optional Streamable HTTP MCP endpoint at `/mcp`. Set
-`Mcp__ApiKey` to a random secret of at least 32 non-whitespace characters to enable it, and send that value in an
-`Authorization: Bearer ...` header. No MCP endpoint is mapped when the key is
-unset. Use HTTPS for remote connections, bind the host to loopback, and publish
-only `/mcp` through an authenticated reverse proxy such as ZeroRouter.
+`Mcp__ApiKey` to a random secret of at least 32 characters to enable it, and
+send that value in an `Authorization: Bearer ...` header; whitespace around the
+configured value is ignored. No MCP endpoint is mapped when the setting is
+absent. An empty value (a JSON `null` included), or one shorter than 32
+characters, with fewer than 8 different characters or with whitespace inside,
+stops the host at startup with an error. Use HTTPS for remote connections, bind
+the host to loopback, and publish only `/mcp` through an authenticated reverse
+proxy such as ZeroRouter.
 
 The MCP endpoint exposes three read-only tools:
 
 | Tool | Result |
 | --- | --- |
 | `gateway_status` | Service status, UTC time, registered plugin count |
-| `gateway_plugins` | Plugin metadata and actual lifecycle status |
+| `gateway_plugins` | Plugin metadata, configured `enabled` flag and lifecycle status (`Disabled` when configuration disables the plugin) |
 | `gateway_instructions` | Instructions for one registered plugin |
 
 Registration does not mean a plugin is installed or enabled. These tools do not
@@ -38,11 +42,12 @@ adapter and its plugin's dependencies and configuration.
 In legacy local mode, gateway authentication (`Auth`, section 10 of
 [the app documentation](docs/APP_DOCUMENTATION.md)) protects the Blazor UI and administrative REST routes:
 they need an API key or OAuth token, or a direct local caller while `Auth:TrustLoopbackForInternal` is on,
-as shipped. Keep those routes local. `/mcp` needs its own key and passes the same check: the
-`Mcp__ApiKey` bearer is not a gateway credential, so with loopback trust off or `Auth:Jwt` configured
-an MCP client also sends a `gateway.admin` key in `X-API-Key`. Account mode instead
-requires its worker key on every route, which gateway authentication accepts there as its only
-credential, and does not expose Blazor or host administration.
+as shipped. Keep those routes local. `/mcp` is exempt from that check: its own key,
+checked first, is its only credential, so an MCP client sends just the `Mcp__ApiKey`
+bearer. That key is not a gateway credential and opens no other route. Account mode instead
+requires its worker key on every route, `/mcp` included (a worker's MCP key is its worker key),
+which gateway authentication accepts there as its only credential, and does not expose Blazor or
+host administration.
 Plugin `Enabled=false` skips initialization, but plugins with independent
 hosted daemons or containers also require their `DaemonAutoStart`,
 `ContainerAutoStart`, or `AutoStart` flags to be disabled when staging an idle host.
