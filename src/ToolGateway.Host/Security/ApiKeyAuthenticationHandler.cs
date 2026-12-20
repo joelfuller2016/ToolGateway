@@ -13,7 +13,8 @@ public sealed class ApiKeyAuthenticationSchemeOptions : AuthenticationSchemeOpti
 /// Authenticates requests carrying a gateway API key in the <c>X-API-Key</c> header or as
 /// <c>Authorization: Bearer tgk_…</c>, verified against the hashed keys in <see cref="GatewayAuthOptions"/>.
 /// The gateway's own <see cref="GatewayInternalCredential"/> is accepted from direct loopback callers only. An account
-/// worker (<see cref="AccountMode"/>) also accepts its worker key, sent as <c>Authorization: Bearer</c>.
+/// worker (<see cref="AccountMode"/>) also accepts its worker key, sent as <c>Authorization: Bearer</c>. A request
+/// with no gateway credential can be a tailnet user that Tailscale Serve signed in (<see cref="TailnetIdentity"/>).
 /// </summary>
 public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAuthenticationSchemeOptions>
 {
@@ -31,21 +32,28 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
     private readonly IOptionsMonitor<GatewayAuthOptions> _authOptions;
     private readonly GatewayInternalCredential _internalCredential;
     private readonly AccountMode? _accountMode;
+    private readonly GatewayCredentialFilter? _credentials;
 
     /// <summary>Creates the handler.</summary>
     /// <param name="accountMode">The account worker this process runs as, or null outside account mode.</param>
+    /// <param name="credentials">
+    /// Tells which requests carry a gateway credential, for tailnet sign-in (<see cref="TailnetIdentity"/>), which is
+    /// never accepted without it. <see cref="GatewayAuthExtensions.AddGatewayAuth"/> registers it.
+    /// </param>
     public ApiKeyAuthenticationHandler(
         IOptionsMonitor<ApiKeyAuthenticationSchemeOptions> options,
         ILoggerFactory logger,
         UrlEncoder encoder,
         IOptionsMonitor<GatewayAuthOptions> authOptions,
         GatewayInternalCredential internalCredential,
-        AccountMode? accountMode = null)
+        AccountMode? accountMode = null,
+        GatewayCredentialFilter? credentials = null)
         : base(options, logger, encoder)
     {
         _authOptions = authOptions;
         _internalCredential = internalCredential;
         _accountMode = accountMode;
+        _credentials = credentials;
     }
 
     /// <inheritdoc />
@@ -57,7 +65,7 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
             _accountMode.IsWorkerAuthorization(Request.Headers.Authorization.ToString());
         var presented = workerKey ? null : ExtractKey(Request);
         if (presented is null && !workerKey)
-            return Task.FromResult(AuthenticateResult.NoResult());
+            return Task.FromResult(AuthenticateTailnetUser());
 
         // A reloaded configuration that fails validation authenticates nobody (fail closed, no 500).
         if (!AuthConfigurationGuardHandler.TryGetCurrent(_authOptions, out var authOptions, out _))
@@ -153,6 +161,21 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
         }
 
         return null;
+    }
+
+    // A request without a gateway credential: a tailnet user that Tailscale Serve signed in, when Auth:Tailnet lists the
+    // login. Anything else stays unauthenticated, as before, and never fails. Requests without the identity header take
+    // the same path as before the setting existed.
+    private AuthenticateResult AuthenticateTailnetUser()
+    {
+        if (_credentials is null || !Request.Headers.ContainsKey(TailnetIdentity.LoginHeader) ||
+            !AuthConfigurationGuardHandler.TryGetCurrent(_authOptions, out var authOptions, out _) ||
+            TailnetIdentity.TrustedLogin(Context, authOptions.Tailnet, _credentials) is not { } login)
+        {
+            return AuthenticateResult.NoResult();
+        }
+
+        return AuthenticateResult.Success(TailnetIdentity.Ticket(login, SchemeName));
     }
 
     // The internal admin principal for the gateway's own calls to its API.

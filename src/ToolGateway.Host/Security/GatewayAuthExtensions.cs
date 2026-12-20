@@ -272,6 +272,35 @@ public static class GatewayAuthExtensions
                        "such as https://localhost:5001");
         }
 
+        // Tailnet sign-in: both lists hold non-empty values, and Hosts is required with AllowedLogins, because the Host
+        // check is what ties the identity header to the Tailscale Serve address.
+        var logins = CheckTailnetList(options.Tailnet?.AllowedLogins, section, nameof(TailnetOptions.AllowedLogins), errors);
+        var hosts = CheckTailnetList(options.Tailnet?.Hosts, section, nameof(TailnetOptions.Hosts), errors);
+        if (logins > 0 && hosts == 0)
+        {
+            errors.Add("Tailnet:Hosts is required when Tailnet:AllowedLogins is set; list the Host of the gateway's " +
+                       "Tailscale Serve address as browsers send it, port included, such as machine.tailnet.ts.net:8449");
+        }
+
         return errors;
+    }
+
+    // Reports the blank entries of an Auth:Tailnet list and returns its entry count. The raw section is read when given,
+    // because the binder drops a null entry rather than keeping it.
+    private static int CheckTailnetList(List<string>? bound, IConfiguration? section, string list, List<string> errors)
+    {
+        var name = $"{nameof(GatewayAuthOptions.Tailnet)}:{list}";
+        var entries = section is null
+            ? (bound ?? []).Select((value, index) => (Key: $"{index}", Value: (string?)value, Nested: false)).ToList()
+            : section.GetSection(name).GetChildren().Select(c => (c.Key, c.Value, Nested: c.GetChildren().Any())).ToList();
+
+        // A nested entry is a shape error, which GatewayAuthConfigurationShape reports.
+        foreach (var (key, value, nested) in entries)
+        {
+            if (!nested && string.IsNullOrWhiteSpace(value))
+                errors.Add($"{name}[{key}] is empty; give each entry a value or remove it");
+        }
+
+        return entries.Count;
     }
 }

@@ -1,0 +1,87 @@
+using System.Net;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication;
+
+namespace ToolGateway.Host.Security;
+
+/// <summary>
+/// Signs in a tailnet user from the identity that Tailscale Serve adds, so a browser on the tailnet can use the
+/// dashboard and API through the gateway's Serve address (<see cref="TailnetOptions"/>). Serve connects from loopback,
+/// keeps the browser's <c>Host</c>, and replaces any identity header the client sent. Other front doors to the same
+/// port, such as cloudflared, also connect from loopback and pass client headers on, so the header alone proves nothing.
+/// </summary>
+internal static class TailnetIdentity
+{
+    /// <summary>Login name of the signed-in tailnet user, added by Tailscale Serve.</summary>
+    public const string LoginHeader = "Tailscale-User-Login";
+
+    /// <summary>
+    /// Authentication method of a tailnet principal: its identity's authentication type and its
+    /// <see cref="ClaimTypes.AuthenticationMethod"/> claim.
+    /// </summary>
+    public const string AuthenticationMethod = "tailnet";
+
+    // Cloudflare adds the first two to every request through its edge, and the third behind Cloudflare Access; a
+    // client cannot remove them.
+    private static readonly string[] CloudflareHeaders = ["Cf-Connecting-IP", "Cf-Ray", "Cf-Access-Jwt-Assertion"];
+
+    /// <summary>
+    /// The allowed tailnet login of the request, or null when the request is not a tailnet user's. All of these must
+    /// hold: tailnet sign-in is on; the peer is loopback; <c>Host</c> is one of <see cref="TailnetOptions.Hosts"/>; no
+    /// Cloudflare header is present; the request carries no gateway credential; and it carries exactly one
+    /// <c>Tailscale-User-Login</c>, one of <see cref="TailnetOptions.AllowedLogins"/>.
+    /// </summary>
+    public static string? TrustedLogin(HttpContext context, TailnetOptions? options, GatewayCredentialFilter credentials)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(credentials);
+
+        if (options is null || options.AllowedLogins.Count == 0)
+            return null;
+
+        // Tailscale Serve connects from loopback; a peer anywhere else reached the port some other way.
+        var remote = context.Connection.RemoteIpAddress;
+        if (remote is { IsIPv4MappedToIPv6: true })
+            remote = remote.MapToIPv4();
+        if (remote is null || !IPAddress.IsLoopback(remote))
+            return null;
+
+        // Serve keeps the Host the browser sent to the Serve address; another loopback front door sends its own name.
+        var request = context.Request;
+        var host = request.Headers.Host.ToString();
+        if (host.Length == 0 || !options.Hosts.Any(h => Same(h, host)))
+            return null;
+
+        // cloudflared connects from loopback too, and Cloudflare forwards headers a client sends.
+        if (CloudflareHeaders.Any(request.Headers.ContainsKey))
+            return null;
+
+        // A caller that presents a gateway credential is judged on that credential alone.
+        if (credentials.PresentsGatewayCredential(request))
+            return null;
+
+        // Serve sets one value, and none for tagged devices or Funnel requests.
+        var logins = request.Headers[LoginHeader];
+        if (logins.Count != 1 || logins[0]?.Trim() is not { Length: > 0 } login)
+            return null;
+
+        return options.AllowedLogins.Any(a => Same(a, login)) ? login : null;
+    }
+
+    // Configured values are matched without surrounding whitespace, ignoring case.
+    private static bool Same(string? configured, string value) =>
+        string.Equals(configured?.Trim(), value, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The <see cref="GatewayScopes.Admin"/> principal of a tailnet user, named by <paramref name="login"/>.</summary>
+    public static AuthenticationTicket Ticket(string login, string scheme)
+    {
+        var identity = new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.Name, login),
+            new Claim(ClaimTypes.NameIdentifier, $"tailnet:{login}"),
+            new Claim(ClaimTypes.AuthenticationMethod, AuthenticationMethod),
+            new Claim(GatewayScopes.ScopeClaimType, GatewayScopes.Admin)
+        ], AuthenticationMethod);
+        return new AuthenticationTicket(new ClaimsPrincipal(identity), scheme);
+    }
+}
