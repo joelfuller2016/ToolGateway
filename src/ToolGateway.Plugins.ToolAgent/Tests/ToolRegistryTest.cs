@@ -134,15 +134,17 @@ public sealed class ToolRegistryTest : IPluginTest<ToolAgentPlugin>
 
         // --- Caching ----------------------------------------------------------
         var listsBefore = weather.ListCount;
+        var brokenListsBefore = broken.ListCount;
         await registry.GetCatalogAsync(false, ct);
-        Check(weather.ListCount == listsBefore, "Cached catalog re-listed sources before expiry");
-        clock.Advance(TimeSpan.FromSeconds(31)); // a failed source caps the TTL at 30s
+        Check(weather.ListCount == listsBefore && broken.ListCount == brokenListsBefore, "Cached catalog re-listed sources before expiry");
+        clock.Advance(TimeSpan.FromSeconds(31)); // a failed source is retried after 30s; a healthy one keeps its 300s
         await registry.GetCatalogAsync(false, ct);
-        Check(weather.ListCount == listsBefore + 1, "Catalog was not refreshed after the failed-source retry window");
+        Check(broken.ListCount == brokenListsBefore + 1, "The failed source was not retried after 30s");
+        Check(weather.ListCount == listsBefore, "A healthy source was re-listed because another source had failed");
         await registry.GetCatalogAsync(true, ct);
-        Check(weather.ListCount == listsBefore + 2, "forceRefresh did not re-list sources");
+        Check(weather.ListCount == listsBefore + 1, "forceRefresh did not re-list sources");
         await registry.GetCatalogAsync(true, ct);
-        Check(weather.ListCount == listsBefore + 3, "A sequential forceRefresh (same clock time) did not re-list sources");
+        Check(weather.ListCount == listsBefore + 2, "A sequential forceRefresh (same clock time) did not re-list sources");
 
         // Concurrent forced refreshes coalesce: callers waiting behind an in-flight refresh reuse its result.
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
