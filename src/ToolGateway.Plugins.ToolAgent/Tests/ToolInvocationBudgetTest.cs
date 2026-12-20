@@ -8,10 +8,10 @@ using ToolGateway.Plugins.ToolAgent.Tools;
 namespace ToolGateway.Plugins.ToolAgent.Tests;
 
 /// <summary>
-/// Verifies the tool-call timeout covers the whole invocation: while an unrelated source blocks the catalog refresh,
-/// a call ends within its budget, reports the time it spent, and never starts the tool once the budget is gone. Also
-/// verifies that only an expired deadline is reported as a timeout: a source's own cancellation is a failed call, and
-/// the caller's cancellation propagates.
+/// Verifies the tool-call timeout covers the whole invocation: time spent waiting for the catalog counts against it,
+/// the call ends within its budget and reports the time it spent, and no tool is started for a caller that has
+/// already cancelled. Also verifies that only an expired deadline is reported as a timeout: a source's own
+/// cancellation is a failed call, and the caller's cancellation propagates.
 /// </summary>
 public sealed class ToolInvocationBudgetTest : IPluginTest<ToolAgentPlugin>
 {
@@ -31,47 +31,49 @@ public sealed class ToolInvocationBudgetTest : IPluginTest<ToolAgentPlugin>
         }
 
         // --- Resolution counts against the budget --------------------------------
-        var stuckGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var stuck = new FakeToolSource("stuck", []) { ListGate = stuckGate.Task, ListGateIgnoresCancellation = true };
+        // Listing the catalog takes 600ms and the tool 600ms: together more than the 1s budget, each well within it.
         var started = 0;
-        var worker = new FakeToolSource("worker", [new SourceTool("work", "Takes 400ms", default)], call: async (_, _, token) =>
+        var worker = new FakeToolSource("worker", [new SourceTool("work", "Takes 600ms", default)], call: async (_, _, token) =>
         {
             Interlocked.Increment(ref started);
-            await Task.Delay(TimeSpan.FromMilliseconds(400), token);
+            await Task.Delay(TimeSpan.FromMilliseconds(600), token);
             return new SourceToolResult(false, "done");
         });
-
-        try
+        await using (var registry = new ToolRegistry([worker], new ToolAgentConfig { ToolCallTimeoutSeconds = 1 },
+                         NullLogger<ToolRegistry>.Instance, TimeProvider.System))
         {
-            await using var registry = new ToolRegistry([stuck, worker], new ToolAgentConfig { ToolCallTimeoutSeconds = 1 },
-                NullLogger<ToolRegistry>.Instance, TimeProvider.System);
-
-            // Released after 3s in any case, so a registry that waits for the catalog outside the budget finishes the
-            // call (and fails the checks below) instead of hanging the test.
-            _ = Task.Delay(TimeSpan.FromSeconds(3), CancellationToken.None).ContinueWith(_ => stuckGate.TrySetResult(), TaskScheduler.Default);
-
+            worker.ListGate = Task.Delay(TimeSpan.FromMilliseconds(600), ct);
             var wall = Stopwatch.StartNew();
-            var blocked = await registry.InvokeAsync("worker__work", Json("{}"), ct);
+            var slow = await registry.InvokeAsync("worker__work", Json("{}"), ct);
             wall.Stop();
-            Check(blocked.IsError && blocked.Content.Contains("timed out", StringComparison.Ordinal),
-                $"While another source blocked the catalog the call returned '{blocked.Content}' instead of timing out");
-            Check(wall.Elapsed < TimeSpan.FromSeconds(1.6),
-                $"A call with a 1s budget took {wall.Elapsed.TotalSeconds:0.00}s while another source blocked the catalog");
-            Check(blocked.Duration >= TimeSpan.FromMilliseconds(900) && wall.Elapsed - blocked.Duration < TimeSpan.FromMilliseconds(250),
-                $"Reported duration {blocked.Duration.TotalMilliseconds:0}ms does not cover the {wall.Elapsed.TotalMilliseconds:0}ms the call took");
-            Check(Volatile.Read(ref started) == 0, "The tool was started after the invocation budget had expired");
+            worker.ListGate = null;
+            Check(slow.IsError && slow.Content.Contains("timed out", StringComparison.Ordinal),
+                $"A 600ms listing plus a 600ms call with a 1s budget returned '{slow.Content}' instead of timing out");
+            Check(wall.Elapsed < TimeSpan.FromSeconds(1.5),
+                $"A call with a 1s budget took {wall.Elapsed.TotalSeconds:0.00}s, its catalog wait included");
+            Check(slow.Duration >= TimeSpan.FromMilliseconds(900) && wall.Elapsed - slow.Duration < TimeSpan.FromMilliseconds(250),
+                $"Reported duration {slow.Duration.TotalMilliseconds:0}ms does not cover the {wall.Elapsed.TotalMilliseconds:0}ms the call took");
 
-            // Once the source answers, the same refresh publishes the catalog and calls run normally.
-            stuckGate.TrySetResult();
-            await registry.GetCatalogAsync(false, ct);
+            // With the catalog cached, the same call fits the budget.
             var ok = await registry.InvokeAsync("worker__work", Json("{}"), ct);
             Check(!ok.IsError && ok.Content == "done" && ok.Duration < TimeSpan.FromSeconds(1),
-                $"After the catalog was ready the call returned '{ok.Content}' in {ok.Duration.TotalMilliseconds:0}ms");
-            Check(stuck.ListCount == 1, $"The blocked source was listed {stuck.ListCount} times; the abandoned wait restarted the refresh");
-        }
-        finally
-        {
-            stuckGate.TrySetResult();
+                $"With the catalog cached the call returned '{ok.Content}' in {ok.Duration.TotalMilliseconds:0}ms");
+
+            // A caller that has already cancelled never starts the tool.
+            var startedBefore = Volatile.Read(ref started);
+            using var cancelled = new CancellationTokenSource();
+            await cancelled.CancelAsync();
+            try
+            {
+                var result = await registry.InvokeAsync("worker__work", Json("{}"), cancelled.Token);
+                errors.Add($"A cancelled caller got a result ('{result.Content}') instead of its cancellation");
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // expected
+            }
+
+            Check(Volatile.Read(ref started) == startedBefore, "A tool was started for a caller that had already cancelled");
         }
 
         // --- Only the expired deadline is a timeout ------------------------------

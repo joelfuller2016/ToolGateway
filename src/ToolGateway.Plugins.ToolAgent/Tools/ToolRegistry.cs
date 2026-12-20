@@ -341,16 +341,25 @@ public sealed class ToolRegistry : IAsyncDisposable
 
         var listings = await Task.WhenAll(_sources.Select(async source =>
         {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(_config.ToolCallTimeoutSeconds));
+            Task<IReadOnlyList<SourceTool>>? listing = null;
             try
             {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(_config.ToolCallTimeoutSeconds));
-                var tools = await source.ListToolsAsync(timeout.Token).ConfigureAwait(false);
+                // The wait is bounded as well as the token: a source that ignores the token, or is slow to clean up
+                // after it, is recorded as failed at its timeout and the refresh still publishes the other sources.
+                listing = source.ListToolsAsync(timeout.Token);
+                var tools = await listing.WaitAsync(timeout.Token).ConfigureAwait(false);
                 return (Source: source, Tools: tools, Error: (string?)null);
             }
             catch (Exception ex)
             {
+                ObserveIfRunning(listing);
+
                 // Details (paths, endpoints) stay in the log; the catalog exposes a stable message.
-                _logger.LogWarning(ex, "Tool source {Source} failed to list tools", source.Name);
+                if (timeout.IsCancellationRequested)
+                    _logger.LogWarning("Tool source {Source} did not list its tools within {Timeout}s", source.Name, _config.ToolCallTimeoutSeconds);
+                else
+                    _logger.LogWarning(ex, "Tool source {Source} failed to list tools", source.Name);
                 return (Source: source, Tools: (IReadOnlyList<SourceTool>)[], Error: ToolListingFailedMessage);
             }
             finally
@@ -413,6 +422,17 @@ public sealed class ToolRegistry : IAsyncDisposable
     }
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+    // An operation abandoned at its deadline keeps running in the source; observe its outcome so a later failure is
+    // not reported as an unobserved task exception.
+    private static void ObserveIfRunning(Task? operation)
+    {
+        if (operation is { IsCompleted: false })
+        {
+            _ = operation.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+    }
 
     private static JsonElement ParseElement(string json)
     {
