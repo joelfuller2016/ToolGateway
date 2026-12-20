@@ -55,9 +55,14 @@ def extract_stream(body):
     model = chunks[0].get("model")
     if any(chunk.get("model") != model for chunk in chunks):
         raise ValueError("Stream chunks name different models")
-    content = "".join(choice.get("delta", {}).get("content") or "" for chunk in chunks for choice in chunk.get("choices", []))
+    choices = [choice for chunk in chunks for choice in chunk.get("choices", [])]
+    reasons = [choice.get("finish_reason") for choice in choices]
+    if any(reason is not None for reason in reasons[:-1]):
+        raise ValueError("Stream finished before its last chunk")
+    content = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
     trace = next((chunk["tool_trace"] for chunk in reversed(chunks) if "tool_trace" in chunk), {})
-    return {"model": model, "choices": [{"message": {"content": content}}], "tool_trace": trace}
+    return {"model": model, "choices": [{"message": {"content": content}, "finish_reason": reasons[-1] if reasons else None}],
+            "tool_trace": trace}
 
 
 def verify(base, token, model, timeout, generate=False, expected_tool="gateway__gateway_status"):
@@ -100,6 +105,8 @@ def verify(base, token, model, timeout, generate=False, expected_tool="gateway__
                     result = extract_stream(body) if stream else json.loads(body)
                     if result.get("model") != model:
                         raise ValueError("Completion names another model")
+                    if result["choices"][0].get("finish_reason") != "stop":
+                        raise ValueError("Completion ended before its final answer")
                     content = result["choices"][0]["message"].get("content") or ""
                     trace = result.get("tool_trace", {})
                 if not isinstance(content, str) or not isinstance(trace, dict) or not isinstance(trace.get("calls", []), list):

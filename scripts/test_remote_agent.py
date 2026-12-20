@@ -28,13 +28,15 @@ def fake_agent(state):
             if post:
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 state["requests"].append(request)
-                model = state.get("model", request["model"])
+                model, finish = state.get("model", request["model"]), state.get("finish", "stop")
                 trace = {"inference_calls": 2, "calls": [{"name": "gateway__gateway_status", "is_error": False}] if state["tool"] else []}
                 if request["stream"]:
                     content_type = "text/event-stream"
-                    body = 'data: ' + json.dumps({"model": model, "choices": [{"delta": {"content": "Ready"}}], "tool_trace": trace}) + '\n\ndata: [DONE]\n\n'
+                    chunks = [{"model": model, "choices": [{"delta": {"role": "assistant", "content": "Ready"}, "finish_reason": None}]},
+                              {"model": model, "choices": [{"delta": {}, "finish_reason": finish}], "tool_trace": trace}]
+                    body = "".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n"
                 else:
-                    body = json.dumps({"model": model, "choices": [{"message": {"content": "Ready"}}], "tool_trace": trace})
+                    body = json.dumps({"model": model, "choices": [{"message": {"content": "Ready"}, "finish_reason": finish}], "tool_trace": trace})
             else:
                 body = json.dumps({"data": [{"id": "dell-gpt-oss"}, {"id": "dell-qwen"}]})
             self.send_response(status); self.send_header("Content-Type", content_type); self.end_headers()
@@ -141,6 +143,15 @@ class CandidateTests(unittest.TestCase):
         mixed = 'data: {"model":"dell-qwen","choices":[]}\n\ndata: {"model":"dell-gpt-oss","choices":[]}\n\ndata: [DONE]\n\n'
         with self.assertRaises(ValueError):
             extract_stream(mixed)
+
+    def test_http_verifier_requires_a_stop_finish_reason(self):
+        with fake_agent({"tool": True, "requests": [], "finish": "length"}) as base:
+            report = verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)
+        self.assertEqual({"agent_json": False, "agent_sse": False}, agent_checks(report))
+        early = ('data: {"choices":[{"delta":{"content":"Ready"},"finish_reason":"stop"}]}\n\n'
+                 'data: {"choices":[{"delta":{"content":" more"},"finish_reason":null}]}\n\ndata: [DONE]\n\n')
+        with self.assertRaises(ValueError):
+            extract_stream(early)
 
 
 if __name__ == "__main__":
