@@ -38,8 +38,8 @@ def candidate_config(template, runtime, client_key, port=5235):
     config["Mcp"] = {}
     config["Proxy"] = {"Apis": []}
     for name, plugin in config["Plugins"].items():
-        plugin.update(Enabled=False, DaemonAutoStart=False, ContainerAutoStart=False, AutoStart=False,
-                      LocalPath=str(runtime / "plugins" / name))
+        plugin.update(Enabled=False, LocalPath=str(runtime / "plugins" / name))
+        plugin.update(dict.fromkeys(STARTUP_SWITCHES.get(name, ()), False))
     config["Plugins"]["ToolAgent"] = {
         "Enabled": True, "ToolCallTimeoutSeconds": 30, "MaxResultChars": 8000,
         "McpServers": [{"Name": "gateway", "Enabled": True, "Transport": "Http",

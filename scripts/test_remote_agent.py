@@ -193,9 +193,11 @@ class CandidateTests(unittest.TestCase):
         agent = config["Plugins"]["ToolAgent"]["Agent"]
         self.assertEqual("http://127.0.0.1:3000/v1", agent["InferenceBaseUrl"])
         self.assertIsNone(agent["EmbeddingBaseUrl"])
+        # Each section holds Enabled plus only the start switch its plugin has, all off except ToolAgent itself.
         for name, plugin in config["Plugins"].items():
-            if name != "ToolAgent":
-                self.assertFalse(plugin["DaemonAutoStart"] or plugin["ContainerAutoStart"] or plugin["AutoStart"])
+            with self.subTest(name):
+                switches = {key: value for key, value in plugin.items() if key == "Enabled" or key.endswith("AutoStart")}
+                self.assertEqual({"Enabled": name == "ToolAgent", **dict.fromkeys(STARTUP_SWITCHES.get(name, ()), False)}, switches)
 
     def test_publish_restores_before_creating_the_candidate(self):
         with tempfile.TemporaryDirectory() as folder:
