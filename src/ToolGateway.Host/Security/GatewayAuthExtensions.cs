@@ -27,7 +27,7 @@ public static class GatewayAuthExtensions
         var section = configuration.GetSection(GatewayAuthOptions.SectionName);
         var authOptions = section.Get<GatewayAuthOptions>() ?? new GatewayAuthOptions();
 
-        var errors = Validate(authOptions);
+        var errors = Validate(authOptions, section);
         if (errors.Count > 0)
         {
             throw new InvalidOperationException(
@@ -39,7 +39,7 @@ public static class GatewayAuthExtensions
         // requirement added to every policy then denies protected requests until restart.
         services.AddOptions<GatewayAuthOptions>().Bind(section).ValidateOnStart();
         services.AddSingleton<IValidateOptions<GatewayAuthOptions>>(
-            new GatewayAuthOptionsValidator(authOptions.Enabled, authOptions.Jwt));
+            new GatewayAuthOptionsValidator(authOptions.Enabled, authOptions.Jwt, section));
         services.AddHttpContextAccessor();
         services.AddHostedService<GatewayAuthStartupReporter>();
 
@@ -149,11 +149,19 @@ public static class GatewayAuthExtensions
     }
 
     /// <summary>Returns human-readable validation errors; an empty list means the options are valid.</summary>
-    public static IReadOnlyList<string> Validate(GatewayAuthOptions options)
+    /// <param name="options">The bound options.</param>
+    /// <param name="section">
+    /// The <c>Auth</c> configuration section <paramref name="options"/> was bound from. When given, API key entries
+    /// the configuration binder could not read, and therefore left out of <paramref name="options"/>, are reported.
+    /// </param>
+    public static IReadOnlyList<string> Validate(GatewayAuthOptions options, IConfiguration? section = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         var errors = new List<string>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (section is not null)
+            errors.AddRange(FindUnreadableApiKeys(section, options.ApiKeys.Count));
 
         for (var i = 0; i < options.ApiKeys.Count; i++)
         {
@@ -189,5 +197,63 @@ public static class GatewayAuthExtensions
         }
 
         return errors;
+    }
+
+    /// <summary>
+    /// Reports <c>Auth:ApiKeys</c> entries that are configured but missing from the bound list. The configuration
+    /// binder silently skips a list element whose properties cannot be converted (for example an <c>Enabled</c>
+    /// that is not true or false, or an <c>ExpiresAt</c> that is not a date) and an element that is a single value,
+    /// so the key would disappear without an error. Values are not repeated in the messages, because a misplaced
+    /// value can be a plaintext key.
+    /// </summary>
+    private static List<string> FindUnreadableApiKeys(IConfiguration section, int boundCount)
+    {
+        var entries = section.GetSection(nameof(GatewayAuthOptions.ApiKeys)).GetChildren().ToList();
+        var errors = new List<string>();
+        if (entries.Count == boundCount)
+            return errors;
+
+        foreach (var entry in entries)
+        {
+            var problem = DescribeUnreadableEntry(entry);
+            if (problem is null)
+                continue;
+
+            var name = entry[nameof(ApiKeyEntry.Name)];
+            var label = string.IsNullOrWhiteSpace(name) ? $"ApiKeys[{entry.Key}]" : $"ApiKeys[{entry.Key}] ('{name}')";
+            errors.Add($"{label}: could not be read because {problem}");
+        }
+
+        if (errors.Count == 0)
+            errors.Add($"ApiKeys: {entries.Count} entries are configured but only {boundCount} could be read");
+
+        return errors;
+    }
+
+    /// <summary>Explains why the binder cannot read <paramref name="entry"/>, or returns null when it can.</summary>
+    private static string? DescribeUnreadableEntry(IConfigurationSection entry)
+    {
+        if (!entry.GetChildren().Any())
+            return entry.Value is null ? null : "it is a single value rather than an object with Name, KeyHash, and Scopes";
+
+        var invalid = new List<string>();
+        foreach (var property in typeof(ApiKeyEntry).GetProperties())
+        {
+            try
+            {
+                entry.GetSection(property.Name).Get(property.PropertyType);
+            }
+            catch (InvalidOperationException)
+            {
+                invalid.Add(property.Name);
+            }
+        }
+
+        return invalid.Count switch
+        {
+            0 => null,
+            1 => $"{invalid[0]} has an invalid value",
+            _ => $"{string.Join(" and ", invalid)} have invalid values"
+        };
     }
 }

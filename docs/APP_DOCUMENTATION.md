@@ -530,7 +530,8 @@ graph LR
 
 ToolGateway authenticates every endpoint. Configuration lives in the `Auth` section of
 `appsettings.json` and is validated at startup — an invalid section (malformed hash, unknown
-scope, duplicate key name, JWT authority without audience) stops the host instead of running open.
+scope, duplicate key name, a key entry that cannot be read such as a non-boolean `Enabled` or an
+invalid `ExpiresAt`, JWT authority without audience) stops the host instead of running open.
 
 ### Credentials
 
@@ -613,8 +614,8 @@ works. Grant the scopes above to client applications in the identity provider.
 
 `Auth:Enabled` and `Auth:Jwt` are applied once at startup, because the authorization policies and
 JWT bearer validation cannot be rebuilt at runtime. `appsettings.json` reloads are validated: a
-reload that changes either setting, or that is otherwise invalid (for example a malformed key hash),
-is rejected. While a rejected configuration is in place, every protected request is denied with
+reload that changes either setting, or that is otherwise invalid (for example a malformed key hash
+or a key entry that cannot be read), is rejected. While a rejected configuration is in place, every protected request is denied with
 401/403 (including JWT-authenticated requests and hosts that started with auth disabled) until the
 gateway is restarted or the previous values are restored; `/health/live` stays available. Valid API
 key changes apply without a restart.

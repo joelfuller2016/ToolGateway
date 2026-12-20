@@ -76,6 +76,15 @@ public sealed class AuthPipelineHttpTest : IPluginTest<ProxyGatewayMarker>
                         errors.Add("401 response lacks a Bearer WWW-Authenticate header");
                 }
 
+                // A key entry the configuration binder cannot read rejects the whole reload instead of silently
+                // dropping that key: the admin key, still readable, is denied too until the entry is fixed.
+                gateway.Reload(new Dictionary<string, string?> { ["Auth:ApiKeys:1:ExpiresAt"] = "not-a-date" });
+                await gateway.ExpectDeniedAsync("/internal", "internal, forwarded, admin key after a reload with an unreadable key entry", errors, ct, Forwarded, ("X-API-Key", adminKey));
+                await gateway.ExpectDeniedAsync("/chat", "chat, forwarded, chat key after a reload with an unreadable key entry", errors, ct, Forwarded, ("X-API-Key", chatKey));
+                gateway.Reload(new Dictionary<string, string?> { ["Auth:ApiKeys:1:ExpiresAt"] = "2999-01-01T00:00:00Z" });
+                await gateway.ExpectAsync("/internal", HttpStatusCode.OK, "internal, forwarded, admin key after the key entry is fixed", errors, ct, Forwarded, ("X-API-Key", adminKey));
+                await gateway.ExpectAsync("/chat", HttpStatusCode.OK, "chat, forwarded, chat key after the key entry is fixed", errors, ct, Forwarded, ("X-API-Key", chatKey));
+
                 // A rejected reload fails closed: nothing that was allowed stays allowed, and nothing becomes a 500.
                 gateway.Reload(new Dictionary<string, string?> { ["Auth:ApiKeys:0:KeyHash"] = "not-a-valid-hash" });
                 await gateway.ExpectDeniedAsync("/internal", "internal, forwarded, admin key after invalid reload", errors, ct, Forwarded, ("X-API-Key", adminKey));

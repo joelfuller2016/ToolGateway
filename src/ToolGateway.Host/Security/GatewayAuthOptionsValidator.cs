@@ -17,9 +17,16 @@ internal sealed class GatewayAuthOptionsValidator : IValidateOptions<GatewayAuth
 {
     private readonly bool _startupEnabled;
     private readonly JwtOptions? _startupJwt;
+    private readonly IConfiguration? _section;
 
     /// <summary>Creates the validator with the settings the host started with.</summary>
-    public GatewayAuthOptionsValidator(bool startupEnabled, JwtOptions? startupJwt)
+    /// <param name="startupEnabled"><c>Auth:Enabled</c> at startup.</param>
+    /// <param name="startupJwt"><c>Auth:Jwt</c> at startup.</param>
+    /// <param name="section">
+    /// The live <c>Auth</c> section the options are bound from, so API key entries the binder could not read are
+    /// rejected on reload as they are at startup.
+    /// </param>
+    public GatewayAuthOptionsValidator(bool startupEnabled, JwtOptions? startupJwt, IConfiguration? section = null)
     {
         _startupEnabled = startupEnabled;
         _startupJwt = startupJwt is null
@@ -30,6 +37,7 @@ internal sealed class GatewayAuthOptionsValidator : IValidateOptions<GatewayAuth
                 Audience = startupJwt.Audience,
                 RequireHttpsMetadata = startupJwt.RequireHttpsMetadata
             };
+        _section = section;
     }
 
     /// <inheritdoc />
@@ -37,7 +45,7 @@ internal sealed class GatewayAuthOptionsValidator : IValidateOptions<GatewayAuth
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        var errors = GatewayAuthExtensions.Validate(options)
+        var errors = GatewayAuthExtensions.Validate(options, _section)
             .Select(e => $"{GatewayAuthOptions.SectionName}: {e}")
             .ToList();
 
