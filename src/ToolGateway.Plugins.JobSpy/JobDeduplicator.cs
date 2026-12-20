@@ -70,13 +70,34 @@ internal static partial class JobDeduplicator
         response.TotalResults = unique.Count;
     }
 
-    /// <summary>Keeps the first listing of a posting, with the source of every listing merged into it.</summary>
+    /// <summary>
+    /// Keeps the first listing of a posting, with the source of every listing merged into it. An empty detail of the
+    /// kept listing takes the first populated value of the later listings, in response order; a populated value is
+    /// never overwritten. Its site and board URL stay as they are: <see cref="JobResult.Sources"/> lists the others.
+    /// </summary>
     private static JobResult Merge(List<JobResult> listings)
     {
         var kept = listings[0];
         kept.Sources = listings.Select(job => new JobSource(job.SiteName, job.JobUrl, job.JobUrlDirect)).Distinct().ToList();
+        foreach (var other in listings.Skip(1))
+        {
+            kept.Title = Fill(kept.Title, other.Title);
+            kept.Company = Fill(kept.Company, other.Company);
+            kept.Location = Fill(kept.Location, other.Location);
+            kept.Description = Fill(kept.Description, other.Description);
+            kept.JobUrlDirect = Fill(kept.JobUrlDirect, other.JobUrlDirect);
+            kept.DatePosted = Fill(kept.DatePosted, other.DatePosted);
+            kept.Salary = Fill(kept.Salary, other.Salary);
+            kept.JobType = Fill(kept.JobType, other.JobType);
+            kept.CompanyUrl = Fill(kept.CompanyUrl, other.CompanyUrl);
+            kept.IsRemote ??= other.IsRemote;
+        }
         return kept;
     }
+
+    // The daemon sends missing values as empty strings, so whitespace counts as missing.
+    private static string? Fill(string? kept, string? other) =>
+        string.IsNullOrWhiteSpace(kept) && !string.IsNullOrWhiteSpace(other) ? other : kept;
 
     internal static string? Identity(string? value)
     {
