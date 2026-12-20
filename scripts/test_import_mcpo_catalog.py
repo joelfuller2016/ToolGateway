@@ -153,6 +153,27 @@ class CatalogImportTests(unittest.TestCase):
                 catalog = convert({"mcpServers": {"one": first, "two": second}})["Plugins"]["ToolAgent"]["McpServers"]
                 self.assertEqual(len(catalog), 2)
 
+    def test_http_duplicates_compare_the_request_target_dotnet_sends(self):
+        # .NET's Uri removes dot segments, decodes escaped unreserved characters, escapes other characters as UTF-8
+        # and turns a path backslash into "/"; HttpClient sends no fragment.
+        aliases = [("https://example.org/mcp", alias) for alias in [
+            "https://example.org/archive/../mcp", "https://example.org/%6dcp", "https://example.org/mcp#alpha",
+            "https://example.org/./mcp", "https://example.org/a/%2E%2E/mcp", "https://example.org/x\\..\\mcp"]]
+        for first, second in aliases + [("https://example.org/mcp?x=m", "https://example.org/mcp?x=%6D"),
+                                        ("https://example.org/caf\u00e9", "https://example.org/caf%c3%a9")]:
+            with self.subTest(first=first, second=second), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"one": {"url": first}, "two": {"url": second}}})
+        for first, second in [("https://example.org/mcp", "https://example.org/mcp/"), ("https://example.org/a%2Fb", "https://example.org/a/b"),
+                              ("https://example.org/mcp?a=1", "https://example.org/mcp?a=2"),
+                              ("https://example.org/mcp", "https://example.org/mcp?a=1")]:
+            with self.subTest(first=first, second=second):
+                catalog = convert({"mcpServers": {"one": {"url": first}, "two": {"url": second}}})["Plugins"]["ToolAgent"]["McpServers"]
+                self.assertEqual(len(catalog), 2)
+        # After a "%" that starts no escape, .NET stops decoding the rest of the URL in a way not worth modelling.
+        for url in ["https://example.org/100%", "https://example.org/a%zz/%61", "https://example.org/mcp?q=%4"]:
+            with self.subTest(url=url), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"one": {"url": url}}})
+
     def test_disabled_entries_do_not_start(self):
         self.assertEqual(convert({"mcpServers": {"inactive": {"disabled": True}}})["Plugins"]["ToolAgent"]["McpServers"], [])
 

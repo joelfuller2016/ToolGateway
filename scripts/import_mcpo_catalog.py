@@ -7,6 +7,7 @@ import argparse
 import ipaddress
 import json
 import re
+import string
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -20,6 +21,10 @@ DEFAULT_PORTS = {"http": 80, "https": 443}
 # port. Python and .NET's Uri read these the same way; other spellings are rejected rather than guessed.
 LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?"
 NETLOC = re.compile(rf"(?:\[(?P<ipv6>[0-9A-Fa-f:.]+)\]|(?P<host>{LABEL}(?:\.{LABEL})*))(?::(?P<port>[0-9]*))?")
+# .NET's Uri decodes escaped unreserved characters, sends the VERBATIM ones as written and escapes the rest as UTF-8.
+UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")
+VERBATIM = UNRESERVED | frozenset("!$&'()*+,;=:@/?[]")
+ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
 
 
 class CatalogError(ValueError):
@@ -131,12 +136,15 @@ def tool_names(source, keys):
 
 
 def http_endpoint(url):
-    """Checks a URL against ToolAgentConfigValidator; returns (scheme, host, port, path, query, fragment)."""
+    """Checks a URL against ToolAgentConfigValidator; returns (scheme, host, port, path, query) as .NET requests it."""
     if not isinstance(url, str):
         raise CatalogError("HTTP URL must be a string")
     # urlsplit silently drops tabs and newlines and .NET trims or rejects them, so both could read different hosts.
     if any(character.isspace() or not character.isprintable() for character in url):
         raise CatalogError("HTTP URL must not contain spaces or control characters")
+    # After a "%" that starts no escape, .NET reads the rest of the URL differently; RFC 3986 forbids it anyway.
+    if re.search(r"%(?![0-9A-Fa-f]{2})", url):
+        raise CatalogError("HTTP URL has a % that does not start an escape such as %20")
     try:
         parsed = urlsplit(url)
     except ValueError:
@@ -157,7 +165,37 @@ def http_endpoint(url):
     # ToolAgent allows plain http only to loopback hosts, and a single invalid server stops the whole plugin.
     if parsed.scheme == "http" and not is_loopback(host):
         raise CatalogError("Plain http is allowed only for localhost, 127.x.x.x or [::1]; use https")
-    return parsed.scheme, host, port, parsed.path or "/", parsed.query, parsed.fragment
+    # HttpClient sends no fragment.
+    return parsed.scheme, host, port, request_path(parsed.path), as_sent(parsed.query)
+
+
+def request_path(path):
+    """The path .NET's Uri requests: a backslash read as "/", escapes as in as_sent, "." and ".." segments removed."""
+    segments, kept = as_sent(path.replace("\\", "/")).split("/")[1:], []
+    for index, segment in enumerate(segments):
+        if segment == "..":
+            kept = kept[:-1]
+        elif segment != ".":
+            kept.append(segment)
+        if segment in (".", "..") and index == len(segments) - 1:
+            kept.append("")
+    return "/" + "/".join(kept)
+
+
+def as_sent(text):
+    """Spells a path or query as .NET's Uri sends it, except that every escape is in upper case."""
+    parts, position = [], 0
+    while position < len(text):
+        escape = ESCAPE.match(text, position)
+        if escape:
+            character = chr(int(escape[1], 16))
+            parts.append(character if character in UNRESERVED else f"%{escape[1].upper()}")
+            position = escape.end()
+        else:
+            character = text[position]
+            parts.append(character if character in VERBATIM else "".join(f"%{byte:02X}" for byte in character.encode("utf-8")))
+            position += 1
+    return "".join(parts)
 
 
 def is_loopback(host):
