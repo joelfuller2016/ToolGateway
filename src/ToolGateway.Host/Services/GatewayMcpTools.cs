@@ -1,0 +1,41 @@
+using System.ComponentModel;
+using ModelContextProtocol.Server;
+using ToolGateway.Contracts;
+
+namespace ToolGateway.Host.Services;
+
+/// <summary>Explicit, read-only MCP surface. Plugin installation and execution stay in the local UI.</summary>
+[McpServerToolType]
+public sealed class GatewayMcpTools(IPluginManager plugins, InstructionService instructions)
+{
+    [McpServerTool(Name = "gateway_status", ReadOnly = true, Destructive = false, OpenWorld = false)]
+    [Description("Read ToolGateway status, server UTC time, and registered plugin count. Does not start plugins.")]
+    public object GetStatus() => new
+    {
+        service = "ToolGateway",
+        status = "running",
+        utc_time = DateTimeOffset.UtcNow.ToString("O"),
+        registered_plugins = plugins.GetRegisteredPlugins().Count,
+        note = "Registered plugins may be disabled or require additional setup."
+    };
+
+    [McpServerTool(Name = "gateway_plugins", ReadOnly = true, Destructive = false, OpenWorld = false)]
+    [Description("List registered ToolGateway plugins and their actual lifecycle status. Does not install or execute tools.")]
+    public object ListPlugins() => plugins.GetRegisteredPlugins()
+        .OrderBy(plugin => plugin.Name)
+        .Select(plugin => new
+        {
+            plugin.Name, plugin.DisplayName, plugin.Description,
+            enabled = plugins.GetPluginConfig(plugin.Name)?.Enabled ?? false,
+            status = plugins.GetPluginStatus(plugin.Name).ToString()
+        }).ToArray();
+
+    [McpServerTool(Name = "gateway_instructions", ReadOnly = true, Destructive = false, OpenWorld = false)]
+    [Description("Read usage instructions for one registered gateway plugin. Instructions describe capabilities; check status before use.")]
+    public object GetInstructions([Description("Exact plugin name returned by gateway_plugins.")] string pluginName)
+    {
+        if (string.IsNullOrWhiteSpace(pluginName) || pluginName.Length > 128 || plugins.GetPlugin(pluginName) is null)
+            throw new ArgumentException("Unknown plugin. List gateway_plugins first.", nameof(pluginName));
+        return instructions.GetPluginInstructions(pluginName);
+    }
+}

@@ -7,18 +7,28 @@ namespace ToolGateway.Host.Security;
 /// configuration reload, using the same rules enforced at startup.
 /// </summary>
 /// <remarks>
-/// JWT bearer validation (issuer discovery, audience, scheme selection) is configured once at startup.
-/// A reload that adds, removes, or changes <c>Auth:Jwt</c> therefore cannot be applied safely at runtime —
-/// removing a compromised issuer must not leave its tokens accepted — so such a reload fails validation,
-/// which makes authentication fail closed until the gateway is restarted with the new settings.
+/// <c>Auth:Enabled</c> (which decides the authorization policies) and <c>Auth:Jwt</c> (issuer discovery,
+/// audience, scheme selection) are applied once at startup and cannot be rebuilt at runtime. A reload that
+/// changes either one therefore fails validation. While a rejected configuration is in place,
+/// <see cref="AuthConfigurationGuardHandler"/> denies every protected request, so the gateway fails closed
+/// until it is restarted or the previous values are restored.
 /// </remarks>
 internal sealed class GatewayAuthOptionsValidator : IValidateOptions<GatewayAuthOptions>
 {
+    private readonly bool _startupEnabled;
     private readonly JwtOptions? _startupJwt;
+    private readonly IConfiguration? _section;
 
-    /// <summary>Creates the validator with the JWT settings the host started with.</summary>
-    public GatewayAuthOptionsValidator(JwtOptions? startupJwt)
+    /// <summary>Creates the validator with the settings the host started with.</summary>
+    /// <param name="startupEnabled"><c>Auth:Enabled</c> at startup.</param>
+    /// <param name="startupJwt"><c>Auth:Jwt</c> at startup.</param>
+    /// <param name="section">
+    /// The live <c>Auth</c> section the options are bound from, so API key entries the binder could not read are
+    /// rejected on reload as they are at startup.
+    /// </param>
+    public GatewayAuthOptionsValidator(bool startupEnabled, JwtOptions? startupJwt, IConfiguration? section = null)
     {
+        _startupEnabled = startupEnabled;
         _startupJwt = startupJwt is null
             ? null
             : new JwtOptions
@@ -27,6 +37,7 @@ internal sealed class GatewayAuthOptionsValidator : IValidateOptions<GatewayAuth
                 Audience = startupJwt.Audience,
                 RequireHttpsMetadata = startupJwt.RequireHttpsMetadata
             };
+        _section = section;
     }
 
     /// <inheritdoc />
@@ -34,15 +45,23 @@ internal sealed class GatewayAuthOptionsValidator : IValidateOptions<GatewayAuth
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        var errors = GatewayAuthExtensions.Validate(options)
+        var errors = GatewayAuthExtensions.Validate(options, _section)
             .Select(e => $"{GatewayAuthOptions.SectionName}: {e}")
             .ToList();
+
+        if (options.Enabled != _startupEnabled)
+        {
+            errors.Add(
+                $"{GatewayAuthOptions.SectionName}: Enabled changed after startup (was {_startupEnabled}, now {options.Enabled}). " +
+                "Authorization policies are built once at startup, so restart the gateway to apply this change; " +
+                "protected requests are denied until then.");
+        }
 
         if (!JwtEquivalent(_startupJwt, options.Jwt))
         {
             errors.Add(
                 $"{GatewayAuthOptions.SectionName}: Jwt settings changed after startup. JWT bearer validation is configured " +
-                "once at startup, so restart the gateway to apply Auth:Jwt changes; authentication fails closed until then.");
+                "once at startup, so restart the gateway to apply Auth:Jwt changes; protected requests are denied until then.");
         }
 
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);

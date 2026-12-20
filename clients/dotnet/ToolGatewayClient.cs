@@ -10,6 +10,11 @@
 //
 //   // With fallback
 //   var url = await gateway.GetUrlAsync("ai-router", fallback: "http://localhost:5256");
+//
+//   // A gateway that requires credentials: pass a gateway API key (tgk_...) with the gateway.admin
+//   // scope, which discovery needs, or set TOOLGATEWAY_API_KEY. It is sent as X-API-Key; without
+//   // one, requests are sent as before.
+//   var keyed = new ToolGatewayClient(apiKey: "tgk_...");
 
 using System.Net.Http.Json;
 using System.Text.Json.Serialization;
@@ -23,10 +28,20 @@ public sealed class ToolGatewayClient : IDisposable
     private readonly bool _useProxy;
     private readonly Dictionary<string, ServiceInfo> _cache = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Creates a client for the gateway at <paramref name="gatewayUrl"/>.</summary>
+    /// <param name="gatewayUrl">Gateway address; defaults to TOOLGATEWAY_URL, then http://localhost:5234.</param>
+    /// <param name="useProxy">Prefer proxy URLs; defaults to TOOLGATEWAY_USE_PROXY, then true.</param>
+    /// <param name="timeoutSeconds">Request timeout.</param>
+    /// <param name="apiKey">
+    /// Optional gateway API key (tgk_...) with the gateway.admin scope, which discovery needs; sent as X-API-Key and
+    /// defaults to TOOLGATEWAY_API_KEY. Needed when the gateway does not trust local callers or the client runs on
+    /// another machine.
+    /// </param>
     public ToolGatewayClient(
         string? gatewayUrl = null,
         bool? useProxy = null,
-        int timeoutSeconds = 3)
+        int timeoutSeconds = 3,
+        string? apiKey = null)
     {
         _gatewayUrl = (gatewayUrl
             ?? Environment.GetEnvironmentVariable("TOOLGATEWAY_URL")
@@ -41,6 +56,10 @@ public sealed class ToolGatewayClient : IDisposable
             BaseAddress = new Uri(_gatewayUrl),
             Timeout = TimeSpan.FromSeconds(timeoutSeconds)
         };
+
+        var key = (apiKey ?? Environment.GetEnvironmentVariable("TOOLGATEWAY_API_KEY"))?.Trim();
+        if (!string.IsNullOrEmpty(key))
+            _http.DefaultRequestHeaders.TryAddWithoutValidation("X-API-Key", key);
     }
 
     /// <summary>Discover all services, optionally filtered by tag or type.</summary>

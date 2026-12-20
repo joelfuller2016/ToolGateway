@@ -13,9 +13,9 @@ namespace ToolGateway.Host.Tests;
 /// </summary>
 public sealed class ProxyDisabledApiTest : IPluginTest<ProxyGatewayMarker>
 {
-    private readonly IConfiguration _configuration;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public ProxyDisabledApiTest(IConfiguration configuration) => _configuration = configuration;
+    public ProxyDisabledApiTest(IHttpClientFactory httpClientFactory) => _httpClientFactory = httpClientFactory;
 
     public string TestName => "proxy-disabled-api-503";
     public string Description => "Verifies disabled proxy API returns 503 when accessed through /proxy/{name}";
@@ -25,10 +25,10 @@ public sealed class ProxyDisabledApiTest : IPluginTest<ProxyGatewayMarker>
     public async Task<TestResult> RunAsync(CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
-        var baseUrl = GetBaseUrl();
         var testApiName = $"__disabled-test-{Guid.NewGuid():N}__";
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(5);
 
         try
         {
@@ -43,7 +43,7 @@ public sealed class ProxyDisabledApiTest : IPluginTest<ProxyGatewayMarker>
                 DefaultHeaders = new Dictionary<string, string>()
             };
 
-            var createResponse = await client.PostAsJsonAsync($"{baseUrl}/api/proxy/apis", payload, ct);
+            var createResponse = await client.PostAsJsonAsync("/api/proxy/apis", payload, ct);
             if (!createResponse.IsSuccessStatusCode)
             {
                 sw.Stop();
@@ -52,10 +52,10 @@ public sealed class ProxyDisabledApiTest : IPluginTest<ProxyGatewayMarker>
             }
 
             // Access through proxy — should get 503
-            var proxyResponse = await client.GetAsync($"{baseUrl}/proxy/{testApiName}/test", ct);
+            var proxyResponse = await client.GetAsync($"/proxy/{testApiName}/test", ct);
 
             // Cleanup
-            await client.DeleteAsync($"{baseUrl}/api/proxy/apis/{testApiName}", ct);
+            await client.DeleteAsync($"/api/proxy/apis/{testApiName}", ct);
 
             sw.Stop();
 
@@ -73,18 +73,12 @@ public sealed class ProxyDisabledApiTest : IPluginTest<ProxyGatewayMarker>
         catch (Exception ex)
         {
             // Cleanup attempt
-            try { await client.DeleteAsync($"{baseUrl}/api/proxy/apis/{testApiName}", ct); }
+            try { await client.DeleteAsync($"/api/proxy/apis/{testApiName}", ct); }
             catch { /* best effort */ }
 
             sw.Stop();
             return new TestResult(false, TestName, PluginName, Category,
                 $"Disabled API test failed: {ex.Message}", sw.Elapsed, ex.Message);
         }
-    }
-
-    private string GetBaseUrl()
-    {
-        var urls = _configuration["urls"] ?? "http://localhost:5234";
-        return urls.Split(';').First().Trim();
     }
 }

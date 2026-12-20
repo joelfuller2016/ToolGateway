@@ -2,7 +2,6 @@
 @rendermode InteractiveServer
 @using ToolGateway.Host.Services
 @inject IHttpClientFactory HttpClientFactory
-@inject NavigationManager Nav
 
 <PageTitle>ToolGateway - Self-Improver Logs</PageTitle>
 
@@ -218,8 +217,7 @@ else
 
         try
         {
-            var baseUri = Nav.BaseUri.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(30);
 
             var offset = (_currentPage - 1) * _pageSize;
@@ -238,7 +236,7 @@ else
             if (_filterDateTo.HasValue)
                 queryParams.Add($"dateTo={_filterDateTo.Value:yyyy-MM-dd}");
 
-            var url = $"{baseUri}/api/self-improver/logs?{string.Join("&", queryParams)}";
+            var url = $"/api/self-improver/logs?{string.Join("&", queryParams)}";
             var response = await client.GetAsync(url);
 
             if (response.IsSuccessStatusCode)
