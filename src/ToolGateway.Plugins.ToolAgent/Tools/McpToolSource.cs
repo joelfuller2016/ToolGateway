@@ -120,20 +120,29 @@ public sealed class McpToolSource : IToolSource
         return result;
     }
 
-    /// <summary>Flattens MCP content blocks into text; non-text blocks are summarized, not inlined.</summary>
+    /// <summary>
+    /// Flattens MCP content blocks into text; non-text blocks are summarized, not inlined. When no block carries text,
+    /// the structured result (JSON) is added, so an image plus structured data still returns the data.
+    /// </summary>
     internal static string RenderContent(CallToolResult result)
     {
         var parts = new List<string>();
+        var hasText = false;
         foreach (var block in result.Content)
         {
-            parts.Add(block switch
+            if (block is TextContentBlock text)
             {
-                TextContentBlock text => text.Text,
-                _ => $"[{block.Type} content omitted]"
-            });
+                parts.Add(text.Text);
+                hasText |= !string.IsNullOrWhiteSpace(text.Text);
+            }
+            else
+            {
+                parts.Add($"[{block.Type} content omitted]");
+            }
         }
 
-        if (parts.Count == 0 && result.StructuredContent is { } structured)
+        // Servers that return structured content normally repeat it as text, so it is added only when no text came.
+        if (!hasText && result.StructuredContent is { } structured)
             parts.Add(structured.ToString());
 
         return string.Join("\n", parts);

@@ -82,6 +82,29 @@ public sealed class ToolNamingAndConfigTest : IPluginTest<ToolAgentPlugin>
         Check(McpToolSource.RenderContent(new CallToolResult { Content = [] }) == string.Empty,
             "Empty result did not render an empty string");
 
+        // Non-text blocks alone do not hide the structured result, and binary data is still never inlined.
+        var temperature = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>("""{"temperature":21}""");
+        var imageWithData = McpToolSource.RenderContent(new CallToolResult
+        {
+            Content = [new ImageContentBlock { Data = "iVBORw0KGgo="u8.ToArray(), MimeType = "image/png" }],
+            StructuredContent = temperature
+        });
+        Check(imageWithData == "[image content omitted]\n{\"temperature\":21}",
+            $"Image plus structured content lost the structured result or inlined the image: '{imageWithData}'");
+        var blankWithData = McpToolSource.RenderContent(new CallToolResult
+        {
+            Content = [new TextContentBlock { Text = " " }],
+            StructuredContent = temperature
+        });
+        Check(blankWithData.EndsWith("{\"temperature\":21}", StringComparison.Ordinal),
+            $"Blank text hid the structured result: '{blankWithData}'");
+        var textWithData = McpToolSource.RenderContent(new CallToolResult
+        {
+            Content = [new TextContentBlock { Text = "21 degrees" }],
+            StructuredContent = temperature
+        });
+        Check(textWithData == "21 degrees", $"Structured content was repeated next to the text that carries it: '{textWithData}'");
+
         // --- Config validation ------------------------------------------------
         var valid = new ToolAgentConfig
         {
