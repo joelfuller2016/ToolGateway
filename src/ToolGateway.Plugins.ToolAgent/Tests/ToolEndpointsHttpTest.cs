@@ -16,6 +16,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
+using ToolGateway.Plugins.ToolAgent.Agent;
 using ToolGateway.Plugins.ToolAgent.HealthChecks;
 using ToolGateway.Plugins.ToolAgent.Tools;
 
@@ -122,6 +123,15 @@ public sealed class ToolEndpointsHttpTest : IPluginTest<ToolAgentPlugin>
 
             var (arrayStatus, _) = await SendAsync(HttpMethod.Post, "/v1/tools/weather__get_weather/invoke", "tools.invoke", """{"arguments":[1]}""");
             Check(arrayStatus == 400, $"Array arguments returned {arrayStatus}");
+
+            // A disabled agent whose settings would not validate leaves the plugin ready and the tools API available
+            await plugin.InitializeAsync(new ToolAgentConfig
+            {
+                Agent = new AgentOptions { Enabled = false, InferenceBaseUrl = "", DefaultModelId = "retired-model" }
+            }, ct);
+            var (agentOffStatus, agentOffBody) = await SendAsync(HttpMethod.Get, "/v1/tools", "tools.invoke");
+            Check(plugin.Status == PluginStatus.Ready && agentOffStatus == 200,
+                $"A disabled agent with invalid settings left the plugin {plugin.Status} and GET /v1/tools at {agentOffStatus}: {agentOffBody}");
 
             // Not ready: endpoints return 503 and nothing contacts the tool source
             await plugin.ShutdownAsync(ct);

@@ -132,6 +132,16 @@ public sealed class AgentOptionsValidationTest : IPluginTest<ToolAgentPlugin>
         var nullAgent = ToolAgentConfigValidator.Validate(new ToolAgentConfig { Agent = null! });
         Check(nullAgent.Contains("Agent is required"), $"A null Agent section was not rejected: [{string.Join("; ", nullAgent)}]");
 
+        // Settings of a disabled agent are not validated (the tools API must not fail over them); enabled, they are.
+        var stale = new AgentOptions { Enabled = false, InferenceBaseUrl = "", DefaultModelId = "retired-model" };
+        var disabledErrors = ToolAgentConfigValidator.Validate(new ToolAgentConfig { Agent = stale });
+        Check(disabledErrors.Count == 0, $"Settings of a disabled agent failed plugin validation: [{string.Join("; ", disabledErrors)}]");
+        stale.Enabled = true;
+        var enabledErrors = ToolAgentConfigValidator.Validate(new ToolAgentConfig { Agent = stale });
+        Check(enabledErrors.Any(e => e.StartsWith("Agent.InferenceBaseUrl", StringComparison.Ordinal)) &&
+              enabledErrors.Any(e => e.Contains("DefaultModelId 'retired-model'", StringComparison.Ordinal)),
+            $"The same settings with the agent enabled were not rejected: [{string.Join("; ", enabledErrors)}]");
+
         sw.Stop();
         return Task.FromResult(new TestResult(errors.Count == 0, TestName, PluginName, Category,
             errors.Count == 0 ? "Agent options validation accepts valid settings and reports invalid ones" : $"{errors.Count} check(s) failed",

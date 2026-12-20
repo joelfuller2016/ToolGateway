@@ -188,9 +188,11 @@ public static partial class ToolAgentConfigValidator
         }
 
         // Configuration binding can set Agent to null ("Agent": null); endpoints require it, so fail validation.
+        // A disabled agent's settings are never used, so, like a disabled server's, they cannot fail the plugin and
+        // with it the tools API.
         if (config.Agent is null)
             errors.Add("Agent is required");
-        else
+        else if (config.Agent.Enabled)
             errors.AddRange(AgentOptionsValidator.Validate(config.Agent));
         return errors;
     }
