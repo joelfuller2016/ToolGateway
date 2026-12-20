@@ -54,7 +54,13 @@ internal static partial class JobDeduplicator
                            !pair.Key.Equals("fbclid", StringComparison.OrdinalIgnoreCase))
             .OrderBy(pair => pair.Key, StringComparer.Ordinal)
             .Select(pair => Uri.EscapeDataString(pair.Key) + (pair.Value is null ? "" : "=" + Uri.EscapeDataString(pair.Value)));
-        return new UriBuilder(uri) { Fragment = "", Query = string.Join("&", query) }.Uri.AbsoluteUri;
+
+        // Hash-routed employer sites name the posting in the fragment (#/posting/2), so it stays in the identity.
+        // Only an empty fragment and a text directive (#:~:text=...), which just scrolls the page, are dropped.
+        var fragment = uri.Fragment.TrimStart('#');
+        var directive = fragment.IndexOf(":~:", StringComparison.Ordinal);
+        if (directive >= 0) fragment = fragment[..directive];
+        return new UriBuilder(uri) { Fragment = fragment, Query = string.Join("&", query) }.Uri.AbsoluteUri;
     }
 
     private static string Decode(string text) => Uri.UnescapeDataString(text.Replace("+", " "));

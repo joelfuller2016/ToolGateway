@@ -33,7 +33,9 @@ backend. Choose an alternative explicitly after inspecting the first result.
 JobSpy responses merge matching posting URLs, direct employer URLs, known LinkedIn job
 IDs and differences limited to known tracking parameters. Every retained posting includes
 `sources`; `duplicatesRemoved` reports the count and `totalResults` is the unique count
-for that scrape. Unknown query parameters and case-sensitive paths are preserved.
+for that scrape. Unknown query parameters and case-sensitive paths are preserved, and so
+are URL fragments, which hash-routed employer sites use to name a posting (`#/posting/2`);
+only an empty fragment or a text directive (`#:~:text=`) is ignored.
 Listings without matching URL identities remain separate, even when title, employer and
 location match. Separate vacancies with similar wording must not disappear.
 
