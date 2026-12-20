@@ -34,6 +34,27 @@ class CatalogImportTests(unittest.TestCase):
         self.assertEqual(entry["Transport"], "Http")
         self.assertEqual(entry["Headers"]["Authorization"], "Bearer fixture")
 
+    def test_http_urls_are_limited_to_what_tool_agent_accepts(self):
+        for url in ["https://example.com/mcp", "HTTPS://Example.com:8443/mcp", "https://example.com:/mcp",
+                    "http://localhost:8000/mcp", "http://LOCALHOST/mcp", "http://127.0.0.1:8000/mcp",
+                    "http://127.10.20.30/mcp", "http://[::1]:8000/mcp", "https://[2001:db8::1]/mcp",
+                    "https://my_host.example/mcp"]:
+            with self.subTest(url=url):
+                entry = convert({"mcpServers": {"remote": {"url": url}}})["Plugins"]["ToolAgent"]["McpServers"][0]
+                self.assertEqual(entry["Url"], url)
+        # ToolAgentConfigValidator rejects these, and one invalid server stops the whole plugin.
+        rejected_by_tool_agent = ["http://192.168.1.20:8000/mcp", "http://example.com/mcp", "http://localhost.:8000/mcp",
+                                  "https://example.org:99999/mcp", "https://example.org:abc/mcp", "https://exa mple.org/mcp",
+                                  "https://exa\tmple.org/mcp", "https://example..org/mcp", "https://example.org\\mcp",
+                                  "https://ex%61mple.org/mcp", "https://1.2.3.-1/mcp", "https://[::1/mcp", "https:///mcp"]
+        # .NET accepts these, but they are not plain enough to be sure both parsers read the same endpoint.
+        unclear = ["http://[::ffff:127.0.0.1]/mcp", "http://127.1/mcp", "https://example.org:0/mcp",
+                   "https://b\u00fccher.example/mcp", " https://example.org/mcp", "https://example.org/mcp\n",
+                   "https://@example.org/mcp"]
+        for url in rejected_by_tool_agent + unclear:
+            with self.subTest(url=url), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"remote": {"url": url}}})
+
     def test_duplicate_aliases_and_conflicting_filters_fail(self):
         with self.assertRaises(ValueError):
             convert({"mcpServers": {"one": {"command": "server"}, "two": {"command": "server"}}})

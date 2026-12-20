@@ -4,6 +4,7 @@ Input/output may contain credentials. Neither is printed. Output must be a new
 file outside a Git checkout, in an operator-protected configuration directory.
 """
 import argparse
+import ipaddress
 import json
 import re
 from pathlib import Path
@@ -11,6 +12,11 @@ from urllib.parse import urlsplit
 
 # mcpo hides the tools named in disabledTools (older spelling disabled_tools); exclude_tools is this script's own.
 EXCLUSION_KEYS = ("disabledTools", "disabled_tools", "exclude_tools")
+DEFAULT_PORTS = {"http": 80, "https": 443}
+# A host name whose labels start and end with a letter or digit, or a bracketed IPv6 address, then an optional
+# port. Python and .NET's Uri read these the same way; other spellings are rejected rather than guessed.
+LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?"
+NETLOC = re.compile(rf"(?:\[(?P<ipv6>[0-9A-Fa-f:.]+)\]|(?P<host>{LABEL}(?:\.{LABEL})*))(?::(?P<port>[0-9]*))?")
 
 
 class CatalogError(ValueError):
@@ -66,16 +72,11 @@ def convert_source(name, source):
             item["WorkingDirectory"] = source["cwd"]
         item["Environment"] = string_map(source.get("env", {}))
     elif "url" in source:
-        url = source["url"]
-        if not isinstance(url, str):
-            raise CatalogError("HTTP URL must be a string")
-        parsed = urlsplit(url)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
-            raise CatalogError("Use an HTTP(S) URL without embedded credentials")
+        http_endpoint(source["url"])
         transport = source.get("type", "http")
         if transport not in ("http", "sse", "streamable_http", "streamable-http"):
             raise CatalogError("Unsupported HTTP transport")
-        item.update(Transport="Http", Url=url, Headers=string_map(source.get("headers", {})))
+        item.update(Transport="Http", Url=source["url"], Headers=string_map(source.get("headers", {})))
     else:
         raise CatalogError("Enabled server needs a command or URL")
     include, exclude = tool_names(source, ("include_tools",)), tool_names(source, EXCLUSION_KEYS)
@@ -97,6 +98,41 @@ def tool_names(source, keys):
     if any(values != lists[0] for values in lists[1:]):
         raise CatalogError("disabledTools, disabled_tools and exclude_tools disagree; keep one list")
     return lists[0] if lists else []
+
+
+def http_endpoint(url):
+    """Checks a URL against ToolAgentConfigValidator; returns (scheme, host, port, path, query, fragment)."""
+    if not isinstance(url, str):
+        raise CatalogError("HTTP URL must be a string")
+    # urlsplit silently drops tabs and newlines and .NET trims or rejects them, so both could read different hosts.
+    if any(character.isspace() or not character.isprintable() for character in url):
+        raise CatalogError("HTTP URL must not contain spaces or control characters")
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        raise CatalogError("HTTP URL is malformed") from None
+    endpoint = NETLOC.fullmatch(parsed.netloc)
+    if parsed.scheme not in DEFAULT_PORTS or not endpoint:
+        raise CatalogError("Use an HTTP(S) URL with a plain ASCII host name or IP address and no embedded credentials")
+    port = int(endpoint["port"]) if endpoint["port"] else DEFAULT_PORTS[parsed.scheme]
+    if not 1 <= port <= 65535:
+        raise CatalogError("HTTP URL port must be 1-65535")
+    try:
+        host = str(ipaddress.IPv6Address(endpoint["ipv6"])) if endpoint["ipv6"] else endpoint["host"].lower()
+    except ValueError:
+        raise CatalogError("HTTP URL has an invalid IPv6 address") from None
+    # ToolAgent allows plain http only to loopback hosts, and a single invalid server stops the whole plugin.
+    if parsed.scheme == "http" and not is_loopback(host):
+        raise CatalogError("Plain http is allowed only for localhost, 127.x.x.x or [::1]; use https")
+    return parsed.scheme, host, port, parsed.path or "/", parsed.query, parsed.fragment
+
+
+def is_loopback(host):
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host == "localhost"
+    return address == ipaddress.IPv6Address("::1") or (address.version == 4 and address.is_loopback)
 
 
 def string_map(value):
