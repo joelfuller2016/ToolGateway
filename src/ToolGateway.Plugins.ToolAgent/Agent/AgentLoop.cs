@@ -112,11 +112,21 @@ public sealed class AgentLoop
                 return AgentPreparation.Invalid("Each message must be an object with a string 'role'.");
         }
 
-        var requestedModel = GetString(request["model"]);
-        if (string.IsNullOrWhiteSpace(requestedModel))
+        // The default model stands in only for an omitted 'model'; a supplied one that is not a model name (42, "", null)
+        // is an error rather than a silent switch to the default.
+        string? requestedModel;
+        if (request.TryGetPropertyValue("model", out var modelNode))
+        {
+            requestedModel = GetString(modelNode);
+            if (string.IsNullOrWhiteSpace(requestedModel))
+                return AgentPreparation.Invalid("'model' must be a non-empty string; omit it to use the default model.");
+        }
+        else
+        {
             requestedModel = _options.DefaultModelId;
-        if (string.IsNullOrWhiteSpace(requestedModel))
-            return AgentPreparation.Invalid("'model' is required because no default model is configured.");
+            if (string.IsNullOrWhiteSpace(requestedModel))
+                return AgentPreparation.Invalid("'model' is required because no default model is configured.");
+        }
 
         var model = _options.Models.FirstOrDefault(m => string.Equals(m.Id, requestedModel, StringComparison.Ordinal));
         string inferenceModel;

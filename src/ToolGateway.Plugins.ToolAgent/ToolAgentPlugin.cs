@@ -186,7 +186,8 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
               `tool_choice: "none"` or `function_call: "none"` is passed through: it is forwarded upstream with only
               `model` mapped to the configured `InferenceModel` and the gateway-only `tool_trace` field removed. Every
               other request runs the gateway's tool loop. `tools` and `functions` must be arrays when present (any other
-              value is a 400). Supports `stream: true`. The tool loop returns one choice, so
+              value is a 400). An omitted `model` uses `DefaultModelId`; a supplied `model` must be a non-empty string.
+              Supports `stream: true`. The tool loop returns one choice, so
               `n` must be 1 or omitted unless the request is passed through. Add `"tool_trace": true` to include
               executed calls in the response. Scope `chat`.
             - `GET /v1/models`: models served by the agent. Scope `chat`.

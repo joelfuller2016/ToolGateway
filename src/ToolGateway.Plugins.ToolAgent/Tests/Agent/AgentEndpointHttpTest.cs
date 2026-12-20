@@ -203,6 +203,12 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
                 $"3c: 'tools': {{}} returned status {status3c}, body {body3c}, with {inference.Requests.Count - beforeMalformed.Requests} " +
                 $"inference request(s) and {source.Calls.Count - beforeMalformed.Calls} tool call(s)");
 
+            // 3d. A supplied model that is not a string is a 400; the default model stands in only for an omitted one
+            var beforeBadModel = inference.Requests.Count;
+            var (status3d, body3d, _) = await PostAsync(client, """{"model":42,"messages":[{"role":"user","content":"hi"}]}""", ct);
+            Check(status3d == 400 && ErrorType(body3d) == "invalid_request_error" && inference.Requests.Count == beforeBadModel,
+                $"3d: 'model': 42 returned status {status3d}, body {body3d}, with {inference.Requests.Count - beforeBadModel} inference request(s)");
+
             // 4. Invalid JSON
             var (status4, body4, _) = await PostAsync(client, "{not json", ct);
             Check(status4 == 400 && ErrorType(body4) == "invalid_request_error", $"4: status {status4}, body {body4}");

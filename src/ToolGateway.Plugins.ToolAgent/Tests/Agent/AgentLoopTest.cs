@@ -333,6 +333,14 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
             var unknown = h.Loop.Prepare(Json("""{"model":"gpt-9","messages":[{"role":"user","content":"hi"}]}"""));
             Check(!unknown.IsValid && unknown.ErrorType == "model_not_found", "F: unknown model not reported as model_not_found");
 
+            // The default model applies only when 'model' is omitted, never in place of a supplied value that is not a name
+            foreach (var value in new[] { "42", "\"\"", "\"  \"", "null", """{"id":"agent-small"}""" })
+            {
+                var badModel = h.Loop.Prepare(Json($$"""{"model":{{value}},"messages":[{"role":"user","content":"hi"}]}"""));
+                Check(!badModel.IsValid && badModel.ErrorType == "invalid_request_error" && badModel.Error!.Contains("'model'", StringComparison.Ordinal),
+                    $"F: 'model': {value} was accepted as model '{badModel.RequestedModel}' (error '{badModel.Error}')");
+            }
+
             var multiple = h.Loop.Prepare(Json("""{"model":"agent-small","n":2,"messages":[{"role":"user","content":"hi"}]}"""));
             Check(!multiple.IsValid && multiple.ErrorType == "invalid_request_error" && multiple.Error!.Contains("'n'", StringComparison.Ordinal),
                 "F: n=2 was accepted in agent mode, which returns a single completion");
