@@ -9,9 +9,9 @@ namespace ToolGateway.Plugins.ToolAgent.Tests;
 
 /// <summary>
 /// Verifies the tool-call timeout covers the whole invocation: time spent waiting for the catalog counts against it,
-/// the call ends within its budget and reports the time it spent, and no tool is started for a caller that has
-/// already cancelled. Also verifies that only an expired deadline is reported as a timeout: a source's own
-/// cancellation is a failed call, and the caller's cancellation propagates.
+/// the call ends within its budget (even when the source ignores cancellation) and reports the time it spent, and no
+/// tool is started for a caller that has already cancelled. Also verifies that only an expired deadline is reported
+/// as a timeout: a source's own cancellation is a failed call, and the caller's cancellation propagates.
 /// </summary>
 public sealed class ToolInvocationBudgetTest : IPluginTest<ToolAgentPlugin>
 {
@@ -111,6 +111,25 @@ public sealed class ToolInvocationBudgetTest : IPluginTest<ToolAgentPlugin>
             {
                 // expected: the caller's own cancellation propagates
             }
+        }
+
+        // --- A source that ignores the deadline cannot hold the call --------------
+        var deaf = new FakeToolSource("deaf", [new SourceTool("late", "Ignores cancellation and answers after 3s", default)],
+            call: async (_, _, _) =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(3), CancellationToken.None);
+                return new SourceToolResult(false, "late answer");
+            });
+        await using (var registry = new ToolRegistry([deaf], new ToolAgentConfig { ToolCallTimeoutSeconds = 1 },
+                         NullLogger<ToolRegistry>.Instance, TimeProvider.System))
+        {
+            await registry.GetCatalogAsync(false, ct);
+            var wall = Stopwatch.StartNew();
+            var late = await registry.InvokeAsync("deaf__late", Json("{}"), ct);
+            wall.Stop();
+            Check(late.IsError && late.Content.Contains("timed out after 1 seconds", StringComparison.Ordinal) &&
+                  wall.Elapsed < TimeSpan.FromSeconds(1.6),
+                $"A source that ignores the deadline returned '{late.Content}' after {wall.Elapsed.TotalSeconds:0.0}s with a 1s budget");
         }
 
         sw.Stop();

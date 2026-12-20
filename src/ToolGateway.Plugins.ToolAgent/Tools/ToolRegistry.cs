@@ -141,11 +141,16 @@ public sealed class ToolRegistry : IAsyncDisposable
         var args = ParseArguments(entry.Descriptor, arguments);
 
         SourceToolResult raw;
+        Task<SourceToolResult>? call = null;
         try
         {
             // Resolution may have used up the budget; a tool operation is never started after it has expired.
             deadline.Token.ThrowIfCancellationRequested();
-            raw = await entry.Source.CallToolAsync(entry.Descriptor.OriginalName, args, deadline.Token).ConfigureAwait(false);
+            call = entry.Source.CallToolAsync(entry.Descriptor.OriginalName, args, deadline.Token);
+
+            // The wait is bounded as well as the token, so a source that ignores it, or is slow to clean up after it
+            // (for example while reconnecting to a server that does not answer), cannot hold the call past its budget.
+            raw = await call.WaitAsync(deadline.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
         {
@@ -159,6 +164,11 @@ public sealed class ToolRegistry : IAsyncDisposable
             sw.Stop();
             _logger.LogWarning(ex, "Tool {Tool} failed", name);
             return new ToolInvocationResult(name, true, ToolCallFailedMessage, false, sw.Elapsed);
+        }
+        finally
+        {
+            // Abandoned at the deadline or by the caller, the call may still finish; the source keeps owning it.
+            ObserveIfRunning(call);
         }
 
         sw.Stop();
