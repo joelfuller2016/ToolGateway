@@ -34,6 +34,14 @@ class CatalogImportTests(unittest.TestCase):
         self.assertEqual(entry["Transport"], "Http")
         self.assertEqual(entry["Headers"]["Authorization"], "Bearer fixture")
 
+    def test_every_mcpo_remote_type_spelling_converts(self):
+        # mcpo's normalize_server_type accepts three spellings of Streamable HTTP; ToolAgent auto-detects SSE.
+        for transport in ["sse", "streamable-http", "streamable_http", "streamablehttp", "http"]:
+            with self.subTest(transport=transport):
+                entry = convert({"mcpServers": {"remote": {"url": "https://example.com/mcp", "type": transport}}})[
+                    "Plugins"]["ToolAgent"]["McpServers"][0]
+                self.assertEqual((entry["Transport"], entry["Url"]), ("Http", "https://example.com/mcp"))
+
     def test_http_urls_are_limited_to_what_tool_agent_accepts(self):
         for url in ["https://example.com/mcp", "HTTPS://Example.com:8443/mcp", "https://example.com:/mcp",
                     "http://localhost:8000/mcp", "http://LOCALHOST/mcp", "http://127.0.0.1:8000/mcp",

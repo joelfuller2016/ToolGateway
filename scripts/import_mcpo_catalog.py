@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 
 # mcpo hides the tools named in disabledTools (older spelling disabled_tools); exclude_tools is this script's own.
 EXCLUSION_KEYS = ("disabledTools", "disabled_tools", "exclude_tools")
+# mcpo's normalize_server_type accepts all three Streamable HTTP spellings. ToolAgent auto-detects SSE.
+REMOTE_TYPES = ("http", "sse", "streamable-http", "streamable_http", "streamablehttp")
 DEFAULT_PORTS = {"http": 80, "https": 443}
 # A host name whose labels start and end with a letter or digit, or a bracketed IPv6 address, then an optional
 # port. Python and .NET's Uri read these the same way; other spellings are rejected rather than guessed.
@@ -87,7 +89,7 @@ def convert_source(name, source):
     elif "url" in source:
         http_endpoint(source["url"])
         transport = source.get("type", "http")
-        if transport not in ("http", "sse", "streamable_http", "streamable-http"):
+        if transport not in REMOTE_TYPES:
             raise CatalogError("Unsupported HTTP transport")
         item.update(Transport="Http", Url=source["url"], Headers=string_map(source.get("headers", {})))
     else:
