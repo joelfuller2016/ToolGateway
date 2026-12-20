@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
@@ -9,6 +10,9 @@ namespace ToolGateway.Host.Services;
 [McpServerToolType]
 public sealed class GatewayMcpTools(IPluginManager plugins, InstructionService instructions)
 {
+    private const int MaxPluginNameLength = 128;
+    private const string ListPluginsFirst = "Call gateway_plugins and pass one of the names it returns.";
+
     [McpServerTool(Name = "gateway_status", ReadOnly = true, Destructive = false, OpenWorld = false)]
     [Description("Read ToolGateway status, server UTC time, and registered plugin count. Does not start plugins.")]
     public object GetStatus() => new
@@ -40,8 +44,13 @@ public sealed class GatewayMcpTools(IPluginManager plugins, InstructionService i
     [Description("Read usage instructions for one registered gateway plugin. Instructions describe capabilities; check status before use.")]
     public object GetInstructions([Description("Exact plugin name returned by gateway_plugins.")] string pluginName)
     {
-        if (string.IsNullOrWhiteSpace(pluginName) || pluginName.Length > 128 || plugins.GetPlugin(pluginName) is null)
-            throw new ArgumentException("Unknown plugin. List gateway_plugins first.", nameof(pluginName));
+        // Only an McpException's message reaches the client; any other exception becomes a generic tool error.
+        if (string.IsNullOrWhiteSpace(pluginName))
+            throw new McpException($"pluginName is required. {ListPluginsFirst}");
+        if (pluginName.Length > MaxPluginNameLength)
+            throw new McpException($"pluginName is longer than {MaxPluginNameLength} characters. {ListPluginsFirst}");
+        if (plugins.GetPlugin(pluginName) is null)
+            throw new McpException($"No registered plugin is named '{pluginName}'. {ListPluginsFirst}");
         return instructions.GetPluginInstructions(pluginName);
     }
 }
