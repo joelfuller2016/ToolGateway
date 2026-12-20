@@ -125,9 +125,12 @@ def verify(base, token, model, timeout, generate=False, expected_tool="gateway__
         status, _, elapsed, _ = request("/models", credential)
         checks.append({"check": name, "passed": status == 401, "status": status, "seconds": elapsed})
     status, body, elapsed, media_type = request("/models", token)
-    models = json.loads(body).get("data", []) if status == 200 else []
+    listing = json.loads(body) if status == 200 else None
+    # Like a completion, a model list that reports an error fails before its data is read.
+    models = listing.get("data") if isinstance(listing, dict) and "error" not in listing else None
     checks.append({"check": "authenticated_model", "status": status, "seconds": elapsed,
-                   "passed": status == 200 and media_type == "application/json" and any(m.get("id") == model for m in models)})
+                   "passed": status == 200 and media_type == "application/json" and isinstance(models, list)
+                   and any(isinstance(entry, dict) and entry.get("id") == model for entry in models)})
     if generate and all(check["passed"] for check in checks):
         for stream in [False, True]:
             status, body, elapsed, media_type = request("/chat/completions", token, {

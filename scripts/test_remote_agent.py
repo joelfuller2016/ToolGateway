@@ -60,7 +60,10 @@ def fake_agent(state):
                     body = json.dumps(result)
             else:
                 content_type = state.get("models_type", "application/json")
-                body = json.dumps({"data": [{"id": "dell-gpt-oss"}, {"id": "dell-qwen"}]})
+                listing = {"object": "list", "data": [{"id": "dell-gpt-oss"}, {"id": "dell-qwen"}]}
+                if state.get("models_error"):
+                    listing["error"] = {"message": "The tool agent is not available.", "type": "service_unavailable"}
+                body = json.dumps(listing)
             data = body.encode()
             self.send_response(status); self.send_header("Content-Type", content_type)
             # Streams end when the connection closes, unless a test announces more bytes than it sends.
@@ -481,6 +484,13 @@ class CandidateTests(unittest.TestCase):
             report = verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)
         self.assertEqual([False], [check["passed"] for check in report["checks"] if check["check"] == "authenticated_model"])
         self.assertEqual({}, agent_checks(report))
+
+    def test_http_verifier_rejects_a_model_list_that_reports_an_error(self):
+        state = {"tool": True, "requests": [], "models_error": True}
+        with fake_agent(state) as base:
+            report = verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)
+        self.assertEqual([False], [check["passed"] for check in report["checks"] if check["check"] == "authenticated_model"])
+        self.assertEqual([], state["requests"])
 
     def test_http_verifier_rejects_a_json_completion_that_reports_an_error(self):
         with fake_agent({"tool": True, "requests": [], "json_error": True}) as base:
