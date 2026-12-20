@@ -63,16 +63,22 @@ def extract_stream(body):
     completion = chunks[0].get("id")
     if not isinstance(completion, str) or not completion or any(chunk.get("id") != completion for chunk in chunks):
         raise ValueError("Stream chunks belong to different completions")
-    choices = [choice for chunk in chunks for choice in chunk.get("choices", [])]
-    if any(type(choice.get("index")) is not int or choice["index"] != 0 for choice in choices):
-        raise ValueError("Stream carries a choice other than index 0")
-    reasons = [choice.get("finish_reason") for choice in choices]
-    if any(reason is not None for reason in reasons[:-1]):
+    choices = [single_choice(chunk) for chunk in chunks]
+    if any(choice.get("finish_reason") is not None for choice in choices[:-1]):
         raise ValueError("Stream finished before its last chunk")
     content = "".join(choice.get("delta", {}).get("content") or "" for choice in choices)
     trace = next((chunk["tool_trace"] for chunk in reversed(chunks) if "tool_trace" in chunk), {})
-    return {"model": model, "choices": [{"message": {"content": content}, "finish_reason": reasons[-1] if reasons else None}],
+    return {"model": model, "choices": [{"message": {"content": content}, "finish_reason": choices[-1].get("finish_reason")}],
             "tool_trace": trace}
+
+
+def single_choice(chunk):
+    """Return the one choice, index 0, that each chunk of an agent stream carries."""
+    choices = chunk.get("choices")
+    if (not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict)
+            or type(choices[0].get("index")) is not int or choices[0]["index"] != 0):
+        raise ValueError("Each stream chunk must carry exactly one choice, index 0")
+    return choices[0]
 
 
 def trace_summary(trace):

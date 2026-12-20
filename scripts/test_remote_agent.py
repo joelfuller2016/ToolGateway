@@ -263,14 +263,16 @@ class CandidateTests(unittest.TestCase):
         body = ": keep-alive\n\n" + chunk.replace("\n", "\r\n") + ": keep-alive\n\ndata: [DONE]\n\n: keep-alive\n\n"
         self.assertEqual("Ready", extract_stream(body)["choices"][0]["message"]["content"])
 
-    def test_stream_keeps_one_choice_and_one_completion(self):
+    def test_stream_keeps_one_choice_per_chunk_and_one_completion(self):
         content = {"id": "chatcmpl-1", "choices": [{"index": 0, "delta": {"content": "Ready"}, "finish_reason": None}]}
         finish = {"id": "chatcmpl-1", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
         stream = lambda *chunks: "".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n"
         choice = extract_stream(stream(content, finish))["choices"][0]
         self.assertEqual(("Ready", "stop"), (choice["message"]["content"], choice["finish_reason"]))
         for chunks in [(content, {**finish, "choices": [{"index": 1, "delta": {}, "finish_reason": "stop"}]}),
-                       (content, {**finish, "id": "chatcmpl-2"}), ({**content, "id": None}, {**finish, "id": None})]:
+                       (content, {**finish, "id": "chatcmpl-2"}), ({**content, "id": None}, {**finish, "id": None}),
+                       (content, finish, {"id": "chatcmpl-1", "choices": []}), (content, {"id": "chatcmpl-1"}),
+                       ({"id": "chatcmpl-1", "choices": content["choices"] + finish["choices"]},)]:
             with self.subTest(chunks=chunks), self.assertRaises(ValueError):
                 extract_stream(stream(*chunks))
 

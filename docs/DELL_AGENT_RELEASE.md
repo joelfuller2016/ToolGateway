@@ -77,8 +77,9 @@ executing it. The streaming call asks for `text/event-stream`, and the response 
 use that media type (parameters such as `charset` are allowed). SSE must arrive as
 complete `data:` events separated by blank lines and end with exactly one `[DONE]`;
 keep-alive comments are allowed. Every chunk must carry the same completion `id` and
-only choice index 0, so an answer is never assembled from different completions or
-choices. Redirects are disabled.
+exactly one choice, index 0, and only the final chunk may carry the finish reason, so
+an answer is never assembled from different completions or choices. Redirects are
+disabled.
 Optional `--report <new-file>` writes token-free status, timing and tool names; it does
 not log prompts, outputs or tool arguments. The verifier creates that file before its
 first request, so an existing file or a missing folder stops it at once instead of
