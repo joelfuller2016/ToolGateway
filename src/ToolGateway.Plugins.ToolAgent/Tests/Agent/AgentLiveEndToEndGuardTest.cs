@@ -12,12 +12,13 @@ namespace ToolGateway.Plugins.ToolAgent.Tests.Agent;
 /// <summary>
 /// Runs <see cref="AgentLiveEndToEndTest"/> against in-memory tool sources and a scripted inference endpoint to check
 /// its guards: it contacts neither the MCP servers nor the inference endpoint unless the plugin is ready and the agent
-/// enabled, and the model it runs is offered the time tool and no other configured tool.
+/// enabled, it skips when models or the time tool are not configured but fails when configured inference fails, and
+/// the model it runs is offered the time tool and no other configured tool.
 /// </summary>
 public sealed class AgentLiveEndToEndGuardTest : IPluginTest<ToolAgentPlugin>
 {
     public string TestName => "agent-live-end-to-end-guards";
-    public string Description => "Checks that the live agent test skips without listing tools or calling inference unless the plugin is ready and the agent enabled, and offers only the time tool";
+    public string Description => "Checks that the live agent test skips unless the agent can serve and is configured, fails on configured inference errors, and offers only the time tool";
     public TestCategory Category => TestCategory.Unit;
     public string PluginName => ToolAgentPlugin.PluginName;
 
@@ -52,6 +53,37 @@ public sealed class AgentLiveEndToEndGuardTest : IPluginTest<ToolAgentPlugin>
                 $"{name} (plugin {h.Plugin.Status}): expected a skip, got passed={result.Passed}: {result.Message}");
             Check(h.Time.ListCount == 0 && h.Inference.Requests.Count == 0,
                 $"{name}: the live test listed tools {h.Time.ListCount} time(s) and sent {h.Inference.Requests.Count} inference request(s)");
+        }
+
+        // Ready and enabled, but a prerequisite is not configured: a skip, as for an optional server that is missing.
+        await using (var h = Harness.Create())
+        {
+            h.Config.Agent.Models = [];
+            h.Config.Agent.DefaultModelId = null;
+            await h.Plugin.InitializeAsync(h.Config, ct);
+            var result = await h.Test.RunAsync(ct);
+            Check(result.Passed && result.Message?.StartsWith("Skipped: no agent models", StringComparison.Ordinal) == true,
+                $"no models: expected a skip, got passed={result.Passed}: {result.Message}");
+            Check(h.Time.ListCount == 0 && h.Inference.Requests.Count == 0,
+                $"no models: the live test listed tools {h.Time.ListCount} time(s) and sent {h.Inference.Requests.Count} inference request(s)");
+        }
+
+        await using (var h = Harness.Create(withTimeTool: false))
+        {
+            await h.Plugin.InitializeAsync(h.Config, ct);
+            var result = await h.Test.RunAsync(ct);
+            Check(result.Passed && result.Message?.StartsWith("Skipped: no MCP server exposes get_current_time", StringComparison.Ordinal) == true,
+                $"no time tool: expected a skip, got passed={result.Passed}: {result.Message}");
+            Check(h.Inference.Requests.Count == 0, $"no time tool: the live test sent {h.Inference.Requests.Count} inference request(s)");
+        }
+
+        // Everything configured but inference fails: a failure, not a skip.
+        await using (var h = Harness.Create())
+        {
+            await h.Plugin.InitializeAsync(h.Config, ct);
+            var result = await h.Test.RunAsync(ct); // no scripted response: the inference call fails
+            Check(!result.Passed && result.Message?.StartsWith("Inference failed", StringComparison.Ordinal) == true,
+                $"failing inference: expected a failure, got passed={result.Passed}: {result.Message}");
         }
 
         // Ready and enabled, with a state-changing tool configured beside the time tool: the model is offered the time
@@ -90,7 +122,7 @@ public sealed class AgentLiveEndToEndGuardTest : IPluginTest<ToolAgentPlugin>
         public required FakeToolSource Files { get; init; }
         public required ToolRegistry Registry { get; init; }
 
-        public static Harness Create()
+        public static Harness Create(bool withTimeTool = true)
         {
             var time = new FakeToolSource("time",
                 [
@@ -116,7 +148,7 @@ public sealed class AgentLiveEndToEndGuardTest : IPluginTest<ToolAgentPlugin>
             };
 
             var options = Options.Create(config);
-            var registry = new ToolRegistry([time, files], config, NullLogger<ToolRegistry>.Instance, TimeProvider.System);
+            var registry = new ToolRegistry(withTimeTool ? [time, files] : [files], config, NullLogger<ToolRegistry>.Instance, TimeProvider.System);
             var inference = new FakeChatInference();
             var plugin = new ToolAgentPlugin(NullLogger<ToolAgentPlugin>.Instance);
 

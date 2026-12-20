@@ -19,7 +19,8 @@ namespace ToolGateway.Plugins.ToolAgent.Tests.Agent;
 /// Runs only while the plugin is ready and the agent enabled, and reports a skip otherwise, so it never lists
 /// tools from MCP servers (which can launch processes) or calls inference when the endpoints would not. Requires
 /// <c>Plugins:ToolAgent:Agent:Models</c>, a reachable inference endpoint, and an MCP server exposing
-/// <c>get_current_time</c> (for example <c>mcp-server-time</c>). Fails with an explicit message otherwise.
+/// <c>get_current_time</c> (for example <c>mcp-server-time</c>); without models or that tool it reports a skip, as
+/// <c>McpStdioRoundTripTest</c> does for a missing server, and with them a failed run fails the test.
 /// The model is offered the time tool and nothing else, so it cannot call any other configured tool, some of
 /// which may change state.
 /// </remarks>
@@ -64,13 +65,15 @@ public sealed class AgentLiveEndToEndTest : IPluginTest<ToolAgentPlugin>
         if (agent is not { Enabled: true })
             return Skip(sw, "the agent is disabled (Plugins:ToolAgent:Agent:Enabled is false)");
 
+        // Prerequisites that are not configured are skips: /api/tests/run executes every category, and the default
+        // configuration has no agent models. Once they are configured, an inference failure fails the test.
         if (agent.Models.Count == 0)
-            return Fail(sw, "Configure Plugins:ToolAgent:Agent:Models and a reachable inference endpoint to run this test");
+            return Skip(sw, "no agent models are configured (set Plugins:ToolAgent:Agent:Models and a reachable inference endpoint to run it)");
 
         var catalog = await _registry.GetCatalogAsync(false, ct);
         var timeTool = catalog.Tools.FirstOrDefault(t => t.OriginalName == "get_current_time");
         if (timeTool is null)
-            return Fail(sw, "Requires an MCP server exposing get_current_time (for example mcp-server-time)");
+            return Skip(sw, "no MCP server exposes get_current_time (for example mcp-server-time)");
 
         // The agent loop offers every tool of its registry when they fit the limit, so it gets a registry that holds
         // the time tool only; calls still run through the live registry and its MCP connection.
