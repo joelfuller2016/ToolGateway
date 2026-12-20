@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import threading
 from typing import Any
+import urllib.parse
 import uuid
 
 
@@ -175,6 +176,18 @@ def main() -> None:
                                            for plugin in plugin_data), "Plugins must remain disabled and uninitialized"
 
             alice, bob = workers
+            # Names the account route filter would refuse later are rejected on save; others round-trip.
+            for route, field, body in [("/api/settings", "key", {"value": "50", "category": "Personal"}),
+                                       ("/api/proxy/apis", "name", {"baseUrl": "https://example.test"})]:
+                for name in ["Tax%", "QA (50%)", "a/b", "a\\b", ".", "..", "tab\tname"]:
+                    alice.request(route, {field: name, **body}, "POST", expected=400)
+                    assert all(row[field] != name for row in alice.request(route)), f"{route} stored {name!r}"
+                name = "QA (50 percent) & tax"
+                path = route + "/" + urllib.parse.quote(name, safe="")
+                alice.request(route, {field: name, **body}, "POST")
+                assert alice.request(path)[field] == name
+                alice.request(path, method="DELETE")
+                alice.request(path, expected=404)
             alice.request("/api/settings", key=bob.key, expected=401)
             bob.request("/api/settings", key=alice.key, expected=401)
 
@@ -193,7 +206,7 @@ def main() -> None:
             restarted = Worker(alice.directory, assembly)
             workers.append(restarted)
             assert next(row["value"] for row in restarted.request("/api/settings") if row["key"] == "private-note") == "ALICE"
-            print("PASS: real account workers, authentication, independent databases and caches, inherited configuration rejection, host route denial, MCP, and persistence")
+            print("PASS: real account workers, authentication, independent databases and caches, inherited configuration rejection, host route denial, routable saved names, MCP, and persistence")
         finally:
             for worker in workers:
                 worker.close()

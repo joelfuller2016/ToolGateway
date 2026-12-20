@@ -107,4 +107,15 @@ public sealed class AccountMode(string id, string directory, string accessKey)
         if ((method is "GET" or "DELETE") && Regex.IsMatch(path, "^/api/(settings|proxy/apis)/[^/]+$")) return true;
         return method == "DELETE" && path == "/api/proxy/logs";
     }
+
+    /// <summary>
+    /// Whether a setting key or connection name saved under <paramref name="collection"/> can be read and
+    /// deleted again. <see cref="RouteAllowed"/> sees the unescaped path, so a name it refuses would be stranded.
+    /// </summary>
+    public static bool IdentifierRoutable(string collection, string identifier) =>
+        RouteAllowed("GET", $"{collection}/{identifier}") && RouteAllowed("DELETE", $"{collection}/{identifier}");
+
+    /// <summary>The 400 message for a name that <see cref="IdentifierRoutable"/> rejects.</summary>
+    public static string IdentifierRule(string field) =>
+        $"{field} cannot contain '/', '\\', '%' or control characters, or be '.' or '..': account workers could not read or delete it.";
 }

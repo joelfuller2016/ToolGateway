@@ -612,6 +612,8 @@ api.MapPost("/settings", async (AppSettingEntity setting, SettingsService svc, C
 {
     if (setting is null || string.IsNullOrWhiteSpace(setting.Key) || string.IsNullOrWhiteSpace(setting.Value))
         return Results.BadRequest(new { Error = "Key and Value are required." });
+    if (accountMode is not null && !AccountMode.IdentifierRoutable("/api/settings", setting.Key))
+        return Results.BadRequest(new { Error = AccountMode.IdentifierRule("Key") });
 
     var category = string.IsNullOrWhiteSpace(setting.Category) ? "General" : setting.Category;
     await svc.SetAsync(setting.Key, setting.Value, setting.Description, category, ct);
@@ -635,6 +637,8 @@ api.MapPost("/proxy/apis", async (ProxyApiConfig config, ProxyApiRegistry reg) =
 {
     if (string.IsNullOrWhiteSpace(config.Name) || string.IsNullOrWhiteSpace(config.BaseUrl))
         return Results.BadRequest(new { Error = "Name and BaseUrl are required." });
+    if (accountMode is not null && !AccountMode.IdentifierRoutable("/api/proxy/apis", config.Name))
+        return Results.BadRequest(new { Error = AccountMode.IdentifierRule("Name") });
     if (!Uri.TryCreate(config.BaseUrl, UriKind.Absolute, out var uri) ||
         (uri.Scheme != "http" && uri.Scheme != "https"))
         return Results.BadRequest(new { Error = "BaseUrl must be a valid http or https URL." });
