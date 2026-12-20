@@ -31,24 +31,34 @@ than write a catalog that means something else or that ToolAgent would reject:
   address, and no credentials, spaces, control characters or `%` outside an
   escape. ToolAgent rejects other URLs, and one invalid server stops the whole
   plugin.
-- A URL path must not contain backslashes or `.` or `..` segments, escaped or
-  not: mcpo's HTTPX and ToolAgent's .NET client would request different paths.
+- A URL path must not contain `.` or `..` segments, escaped or not, and neither
+  the path nor the query may contain any of `` \ ^ | ` { } ``. Escapes must be
+  upper case and must not stand for letters, digits or `- . _ ~`. mcpo's HTTPX
+  and ToolAgent's .NET client would otherwise send a different request target.
 - Header names must be HTTP tokens. Content headers such as `Content-Type`, and
   `Accept` and the `Mcp-*` and `Last-Event-ID` headers the MCP transport sets
   itself, cannot be configured; values must be visible ASCII, spaces or tabs.
   The transport could not send other headers and would fail to connect.
+  `Accept-Encoding` may only be `identity`, as ToolAgent does not decompress.
 - On Windows the MCP SDK starts every command through `cmd.exe /c`, and mcpo
   starts `.cmd` shims such as `npx.cmd` through it as well. A `command` must
   therefore not contain spaces or any of `" % ! & | < > ^ , ; = ( )`, and an
   argument must not contain control characters or any of `" % ! & | < > ^`.
   Put a program under `Program Files` on `PATH` and use its bare name, and pass
   such values through `env` instead of arguments.
-- A `cwd` must be an absolute path: mcpo resolved a relative one against the
-  folder it started in, ToolGateway would use its own. A source without `cwd`
-  starts in ToolGateway's working folder, so give it an absolute `cwd` if its
-  command or arguments use relative paths.
-- `type` must match the connection: none or `stdio` with a `command`; none, `sse`,
-  `streamable-http` (or `streamable_http`, `streamablehttp`) or `http` with a `url`.
+- A `cwd` must be a drive path such as `C:\work`: mcpo resolved a relative one
+  against the folder it started in, ToolGateway would use its own, and cmd.exe
+  does not start in a UNC folder. A source without `cwd` starts in ToolGateway's
+  working folder, so give it a `cwd` if its command or arguments use relative
+  paths.
+- Environment names must not contain `=` or NUL, and values must not contain
+  NUL: Windows stores the environment as `name=value` records.
+- `type` must match the connection: none or `stdio` with a `command`;
+  `streamable-http` (or `streamable_http`, `streamablehttp`) or `http` with a
+  `url`. SSE servers, `"type": "sse"` or a `url` without a type, which mcpo
+  connects to over SSE, cannot be migrated: the catalog has no SSE-only mode and
+  ToolAgent tries Streamable HTTP first. Use the server's Streamable HTTP
+  endpoint.
 - mcpo `oauth` settings and enabled `client_header_forwarding` cannot be
   migrated: ToolAgent sends only static `Headers`. Set up those credentials by hand.
 - Exclusion lists must agree with each other and cannot be combined with
@@ -58,12 +68,13 @@ than write a catalog that means something else or that ToolAgent would reject:
   `:` as a nested section.
 - No JSON object may repeat a key, and no two enabled servers may share a name
   (ignoring case) or a connection. HTTP connections are compared by the request
-  .NET sends: scheme, host and header names ignoring case, default ports filled
-  in, escaped unreserved characters decoded and no fragment. Stdio connections
+  both clients send: scheme, host and header names ignoring case, default ports
+  filled in, characters escaped the same way and no fragment. Stdio connections
   are compared as Windows reads them: environment names ignoring case, and the
-  command and `cwd` ignoring case, separator style and trailing separators.
-  URL paths, queries, arguments, values and tool filters keep connections
-  distinct.
+  command and `cwd` ignoring case, separator style and trailing separators, with
+  a command's `.com`, `.exe`, `.bat` or `.cmd` extension ignored (`npx` and
+  `npx.cmd` are one program). URL paths, queries, arguments, values and tool
+  filters keep connections distinct.
 
 ```powershell
 python scripts/import_mcpo_catalog.py `
