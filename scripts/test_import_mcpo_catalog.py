@@ -184,6 +184,19 @@ class CatalogImportTests(unittest.TestCase):
                                           "two": {"command": "server", "env": {"DATA_ROOT": "y"}}}})["Plugins"]["ToolAgent"]["McpServers"]
         self.assertEqual([entry["Environment"] for entry in catalog], [{"Data_Root": "x"}, {"DATA_ROOT": "y"}])
 
+    def test_null_cwd_and_headers_count_as_omitted(self):
+        # mcpo's validator accepts both and treats them like missing keys.
+        local = convert({"mcpServers": {"local": {"command": "server", "cwd": None}}})["Plugins"]["ToolAgent"]["McpServers"][0]
+        self.assertNotIn("WorkingDirectory", local)
+        remote = convert({"mcpServers": {"remote": {"url": "https://example.com/mcp", "headers": None}}})["Plugins"]["ToolAgent"][
+            "McpServers"][0]
+        self.assertEqual(remote["Headers"], {})
+        # Other types are still rejected; mcpo fails on a null env itself.
+        for source in [{"command": "server", "cwd": 5}, {"url": "https://example.com/mcp", "headers": []},
+                       {"command": "server", "env": None}]:
+            with self.subTest(source=source), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"bad": source}})
+
     def test_disabled_entries_do_not_start(self):
         self.assertEqual(convert({"mcpServers": {"inactive": {"disabled": True}}})["Plugins"]["ToolAgent"]["McpServers"], [])
 

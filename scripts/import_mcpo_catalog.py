@@ -89,7 +89,8 @@ def convert_source(name, source):
         if not isinstance(arguments, list) or any(not isinstance(a, str) for a in arguments):
             raise CatalogError("Stdio args must be an array of strings")
         item.update(Transport="Stdio", Command=source["command"], Arguments=arguments)
-        if "cwd" in source:
+        # mcpo treats a null cwd or headers value like a missing one.
+        if source.get("cwd") is not None:
             if not isinstance(source["cwd"], str):
                 raise CatalogError("Stdio cwd must be a string")
             item["WorkingDirectory"] = source["cwd"]
@@ -99,7 +100,8 @@ def convert_source(name, source):
         # mcpo reads a url without a type as SSE.
         if declared is not None and declared not in REMOTE_TYPES:
             raise CatalogError("Unsupported HTTP transport")
-        item.update(Transport="Http", Url=source["url"], Headers=string_map(source.get("headers", {})))
+        headers = source.get("headers")
+        item.update(Transport="Http", Url=source["url"], Headers=string_map({} if headers is None else headers))
     else:
         raise CatalogError("Enabled server needs a command or URL")
     include, exclude = tool_names(source, ("include_tools",)), tool_names(source, EXCLUSION_KEYS)
