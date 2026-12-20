@@ -22,8 +22,8 @@ From a clean checkout, use a full 40-character commit SHA and a **new** output
 directory outside Git. The helper restores the revision's NuGet packages before it
 creates that directory, so a fresh checkout works and a failed restore leaves nothing
 behind. It then restricts directory access before writing secrets, publishes the
-Release binaries, generates a chat-only client key, and records the revision plus
-assembly hashes. It never starts a server or changes Funnel/boot tasks. If publishing
+Release binaries, generates a chat-only client key, and records the revision, plugin
+sections and assembly hashes. It never starts a server or changes Funnel/boot tasks. If publishing
 fails, read `publish.log` in the directory, then delete it or choose another new
 directory before retrying. The directory contains outbound credentials: retain its
 restricted permissions and do not copy it into a repository or a public report.
@@ -41,6 +41,13 @@ verifies the assemblies, removes inherited listener, environment, `Auth`, `Mcp`,
 `Section__Key`, or either with a `DOTNET_` or `ASPNETCORE_` prefix) and starts that
 isolated host in the foreground. Ctrl+C stops the owned candidate. Logs and its
 own SQLite database remain inside the candidate directory. This is not a boot task.
+
+Both the run and `--check` first require the staged `appsettings.json`; without it the
+host falls back to code defaults that enable OpenCli with a checkout in the user's
+profile. Its `Urls` must be the loopback listener recorded in `release.json`, it must
+have no `Kestrel` section, and every plugin section recorded in `release.json` must
+still be present with `Enabled` and every AutoStart flag set to `false` (ToolAgent
+excepted). Otherwise the launcher stops without starting anything.
 
 In another terminal, first check authentication/models without generating:
 

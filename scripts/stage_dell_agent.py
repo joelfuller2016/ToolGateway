@@ -61,6 +61,14 @@ def publish_release(repo, target):
                        cwd=repo, check=True, stdout=output, stderr=subprocess.STDOUT)
 
 
+def release_manifest(target, revision, config):
+    # The launcher checks that every plugin section recorded here is still present and disabled.
+    hashes = {p.relative_to(target).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in target.rglob("*.dll")}
+    return {"revision": revision, "state": "staged-not-deployed", "listener": config["Urls"],
+            "models": config["Plugins"]["ToolAgent"]["Agent"]["Models"], "plugins": sorted(config["Plugins"]),
+            "dll_sha256": hashes}
+
+
 def configuration_key(name):
     """Return the .NET configuration key an environment variable sets, in lower case."""
     key = name.lower()
@@ -114,9 +122,7 @@ def main():
     config = candidate_config(template, target, router_token, mcp_token, client_key, args.port)
     (target / "appsettings.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     (target / "client-key.txt").write_text(client_key, encoding="utf-8")
-    hashes = {p.relative_to(target).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in target.rglob("*.dll")}
-    manifest = {"revision": args.revision, "state": "staged-not-deployed", "listener": config["Urls"],
-                "models": config["Plugins"]["ToolAgent"]["Agent"]["Models"], "dll_sha256": hashes}
+    manifest = release_manifest(target, args.revision, config)
     (target / "release.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"revision": args.revision, "state": manifest["state"], "output": str(target)}))
 

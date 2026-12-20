@@ -10,8 +10,11 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
-from stage_dell_agent import candidate_config, publish_release, runtime_environment
+import run_dell_agent
+from stage_dell_agent import candidate_config, publish_release, release_manifest, runtime_environment
 from verify_remote_agent import extract_stream, main, validate_base, verify
+
+TEMPLATE = Path(__file__).resolve().parents[1] / "src/ToolGateway.Host/appsettings.json"
 
 
 @contextlib.contextmanager
@@ -65,9 +68,50 @@ def agent_checks(report):
     return {check["check"]: check["passed"] for check in report["checks"] if check["check"].startswith("agent_")}
 
 
+def write_json(path, value):
+    path.write_text(json.dumps(value), encoding="utf-8")
+
+
+@contextlib.contextmanager
+def staged_release():
+    """Write a release the way stage_dell_agent.py does, with stand-in assemblies that cannot run."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        config = candidate_config(json.loads(TEMPLATE.read_text(encoding="utf-8-sig")), root, "router-fixture", "mcp-fixture", "tgk_fixture")
+        for name in ["ToolGateway.Host.dll", "Dependency.dll"]:
+            (root / name).write_bytes(name.encode())
+        write_json(root / "appsettings.json", config)
+        write_json(root / "release.json", release_manifest(root, "0" * 40, config))
+        yield root, config
+
+
+def launch(root, *options):
+    """Run the launcher with the process start replaced; return its exit value and the commands it started."""
+    started = []
+
+    class Process:
+        def __init__(self, command, **_):
+            started.append(command)
+
+        def wait(self, timeout=None):
+            return 0
+
+        def poll(self):
+            return 0
+
+    with (mock.patch("sys.argv", ["run_dell_agent.py", str(root), *options]), mock.patch("subprocess.Popen", Process),
+          contextlib.redirect_stdout(io.StringIO())):
+        try:
+            run_dell_agent.main()
+            code = None
+        except SystemExit as exited:
+            code = exited.code
+    return code, started
+
+
 class CandidateTests(unittest.TestCase):
     def test_profile_has_one_agent_and_private_dependencies(self):
-        template = json.loads((Path(__file__).resolve().parents[1] / "src/ToolGateway.Host/appsettings.json").read_text(encoding="utf-8-sig"))
+        template = json.loads(TEMPLATE.read_text(encoding="utf-8-sig"))
         config = candidate_config(template, Path("candidate"), "router-fixture", "mcp-fixture", "tgk_fixture")
         self.assertEqual(["ToolAgent"], [name for name, value in config["Plugins"].items() if value["Enabled"]])
         self.assertFalse(config["Auth"]["TrustLoopbackForInternal"])
@@ -108,6 +152,37 @@ class CandidateTests(unittest.TestCase):
         self.assertFalse(names & {name.upper() for name in blocked})
         self.assertTrue({name.upper() for name in kept} <= names)
         self.assertEqual("Production", env["ASPNETCORE_ENVIRONMENT"])
+
+    def test_launcher_starts_a_staged_release_on_its_loopback_listener(self):
+        with staged_release() as (root, config):
+            self.assertEqual((None, []), launch(root, "--check"))
+            code, started = launch(root)
+        self.assertEqual(0, code)
+        self.assertEqual([["--urls", config["Urls"]]], [command[-2:] for command in started])
+
+    def test_launcher_refuses_a_release_without_its_isolating_configuration(self):
+        public = "http://0.0.0.0:5235"
+        changes = {"plugin enabled": lambda config, manifest: config["Plugins"]["OpenCli"].update(Enabled=True),
+                   "AutoStart on": lambda config, manifest: config["Plugins"]["FlareSolverr"].update(AutoStart=True),
+                   "flag left to its default": lambda config, manifest: config["Plugins"]["OpenCli"].pop("DaemonAutoStart"),
+                   "plugin section removed": lambda config, manifest: config["Plugins"].pop("OpenCli"),
+                   "Kestrel endpoint": lambda config, manifest: config.update(Kestrel={"Endpoints": {"Public": {"Url": public}}}),
+                   "listener changed": lambda config, manifest: config.update(Urls=public),
+                   "public listener": lambda config, manifest: (config.update(Urls=public), manifest.update(listener=public)),
+                   "missing file": None}
+        for label, change in changes.items():
+            with self.subTest(label), staged_release() as (root, config):
+                if change:
+                    manifest = json.loads((root / "release.json").read_text(encoding="utf-8"))
+                    change(config, manifest)
+                    write_json(root / "appsettings.json", config)
+                    write_json(root / "release.json", manifest)
+                else:
+                    (root / "appsettings.json").unlink()
+                for options in [("--check",), ()]:
+                    code, started = launch(root, *options)
+                    self.assertIsInstance(code, str)
+                    self.assertEqual([], started)
 
     def test_client_rejects_insecure_remote_or_credential_urls(self):
         for value in ["http://192.0.2.1/v1", "https://user:secret@example.com/v1", "https://example.com/v1?token=secret", "https://example.com/"]:

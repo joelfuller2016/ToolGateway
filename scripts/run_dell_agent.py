@@ -3,8 +3,31 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 from stage_dell_agent import runtime_environment
+
+STARTUP_FLAGS = ("Enabled", "AutoStart", "DaemonAutoStart", "ContainerAutoStart")
+
+
+def check_isolation(root, manifest):
+    """Refuse a release whose staged settings would not keep the host on loopback with only ToolAgent on."""
+    # The host treats appsettings.json as optional and falls back to code defaults, which enable OpenCli with a
+    # checkout in the user's profile, so the staged file must exist and state every isolation setting.
+    path = root / "appsettings.json"
+    if not path.is_file():
+        raise SystemExit("Staged configuration is missing")
+    config = json.loads(path.read_text(encoding="utf-8"))
+    listener = manifest["listener"]
+    if (not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", listener) or config.get("Urls") != listener
+            or "kestrel" in {key.lower() for key in config}):
+        raise SystemExit("Candidate listener is not the staged loopback address")
+    plugins, staged = config.get("Plugins"), manifest.get("plugins")
+    if not isinstance(plugins, dict) or not isinstance(staged, list) or not set(staged) <= plugins.keys():
+        raise SystemExit("Staged plugin settings are missing")
+    for name, plugin in plugins.items():
+        if name != "ToolAgent" and not (isinstance(plugin, dict) and all(plugin.get(flag) is False for flag in STARTUP_FLAGS)):
+            raise SystemExit("Plugin " + name + " must set Enabled and every AutoStart flag to false")
 
 
 def main():
@@ -20,6 +43,7 @@ def main():
             raise SystemExit("Published assembly verification failed")
     if not manifest["dll_sha256"] or not (root / "ToolGateway.Host.dll").exists():
         raise SystemExit("No published host assemblies")
+    check_isolation(root, manifest)
     if args.check:
         print(json.dumps({"revision": manifest["revision"], "assemblies_verified": len(manifest["dll_sha256"])}))
         return
