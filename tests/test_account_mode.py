@@ -217,6 +217,34 @@ def main() -> None:
                     assert db.execute("SELECT Value FROM AppSettings WHERE Key = ?", ("private-note",)).fetchone()[0] == expected
             alice.close()
             workers.remove(alice)
+            # An imported single-user database can hold names the portal and worker cannot route back. The worker
+            # refuses to start, counting those rows per rule without naming them, until they are renamed.
+            database = alice.directory / "toolgateway.sqlite"
+            unroutable = ["Tax%", "office?A", "Categories"]
+            with closing(sqlite3.connect(database)) as db:
+                db.executemany("INSERT INTO AppSettings (Key, Value, Category, LastModified) "
+                               "VALUES (?, 'imported', 'Personal', '2026-01-01 00:00:00')", [(key,) for key in unroutable])
+                db.execute("INSERT INTO ProxyApiSettings (Name, BaseUrl, Enabled, TimeoutSeconds, DefaultHeadersJson, "
+                           "TagsJson) VALUES ('QA (50%)', 'https://example.test', 1, 30, '{}', '[]')")
+                db.commit()
+            log = alice.directory / "test-host.log"
+            start = log.stat().st_size
+            try:
+                unexpected = Worker(alice.directory, assembly)
+            except AssertionError:
+                unexpected = None
+            if unexpected:
+                unexpected.close()
+                raise AssertionError("A database with unroutable names must fail startup")
+            failure = log.read_bytes()[start:].decode("utf-8", "replace")
+            for expected in ["2 setting keys cannot contain", "1 setting key must not be 'categories'",
+                             "1 connection name cannot contain"]:
+                assert expected in failure, failure
+            assert not any(name in failure for name in [*unroutable, "QA (50%)"]), "Startup errors must not show stored names"
+            with closing(sqlite3.connect(database)) as db:
+                db.executemany("DELETE FROM AppSettings WHERE Key = ?", [(key,) for key in unroutable])
+                db.execute("UPDATE ProxyApiSettings SET Name = 'qa-50-percent' WHERE Name = 'QA (50%)'")
+                db.commit()
             restarted = Worker(alice.directory, assembly)
             workers.append(restarted)
             assert next(row["value"] for row in restarted.request("/api/settings") if row["key"] == "private-note") == "ALICE"

@@ -144,4 +144,22 @@ public sealed class AccountMode(string id, string directory, string accessKey)
         IdentifierRuleBroken(collection, identifier) is { } rule
             ? $"{field} {rule}: the account portal and worker could not read or delete it."
             : null;
+
+    /// <summary>
+    /// The startup error for an account database whose stored names break <see cref="IdentifierRuleBroken"/>,
+    /// counted per rule and never naming the rows, or null when every stored name can be read and deleted.
+    /// </summary>
+    public static string? StoredNamesError(IEnumerable<string> settingKeys, IEnumerable<string> connectionNames)
+    {
+        var broken = settingKeys.Select(key => (Noun: "setting key", Rule: IdentifierRuleBroken("/api/settings", key)))
+            .Concat(connectionNames.Select(name => (Noun: "connection name", Rule: IdentifierRuleBroken("/api/proxy/apis", name))))
+            .Where(row => row.Rule is not null)
+            .GroupBy(row => row)
+            .Select(group => $"{group.Count()} {group.Key.Noun}{(group.Count() == 1 ? "" : "s")} {group.Key.Rule}")
+            .ToList();
+        return broken.Count == 0 ? null
+            : "The account database holds names the account portal and worker could not read or delete: " +
+              string.Join("; ", broken) +
+              ". Rename or delete those rows with the single-user host or a SQLite tool, then start the worker again.";
+    }
 }

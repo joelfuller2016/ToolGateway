@@ -301,6 +301,13 @@ if (!string.IsNullOrWhiteSpace(mcpApiKey))
     await db.Database.ExecuteSqlRawAsync(
         """CREATE INDEX IF NOT EXISTS "IX_AppComponents_LocalAppId" ON "AppComponents" ("LocalAppId")""");
 
+    // An imported database can hold names saved before these rules. Fail closed rather than serve rows
+    // that the account portal and worker could neither read nor delete.
+    if (accountMode is not null && AccountMode.StoredNamesError(
+            await db.AppSettings.Select(s => s.Key).ToListAsync(),
+            await db.ProxyApiSettings.Select(p => p.Name).ToListAsync()) is { } storedNamesError)
+        throw new InvalidOperationException(storedNamesError);
+
     // Seed proxy API settings from appsettings.json if DB is empty (first run)
     if (accountMode is null && !await db.ProxyApiSettings.AnyAsync())
     {
