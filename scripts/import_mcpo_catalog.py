@@ -144,6 +144,9 @@ def http_endpoint(url):
     endpoint = NETLOC.fullmatch(parsed.netloc)
     if parsed.scheme not in DEFAULT_PORTS or not endpoint:
         raise CatalogError("Use an HTTP(S) URL with a plain ASCII host name or IP address and no embedded credentials")
+    # DNS limits; .NET's Uri also rejects a leading all-digit label longer than 63 characters.
+    if endpoint["host"] and (len(endpoint["host"]) > 253 or any(len(label) > 63 for label in endpoint["host"].split("."))):
+        raise CatalogError("Host names allow at most 63 characters per label and 253 in all")
     port = int(endpoint["port"]) if endpoint["port"] else DEFAULT_PORTS[parsed.scheme]
     if not 1 <= port <= 65535:
         raise CatalogError("HTTP URL port must be 1-65535")

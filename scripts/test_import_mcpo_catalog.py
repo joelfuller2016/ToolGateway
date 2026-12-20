@@ -42,6 +42,17 @@ class CatalogImportTests(unittest.TestCase):
                     "Plugins"]["ToolAgent"]["McpServers"][0]
                 self.assertEqual((entry["Transport"], entry["Url"]), ("Http", "https://example.com/mcp"))
 
+    def test_host_names_keep_dns_length_limits(self):
+        # .NET's Uri rejects a leading all-digit label of 64 or more characters; DNS allows 63 per label, 253 in all.
+        longest = ".".join(["a" * 63] * 3 + ["b" * 61])
+        for host in ["1" * 63 + ".example", longest]:
+            with self.subTest(host=host):
+                self.assertEqual(len(convert({"mcpServers": {"remote": {"url": f"https://{host}/mcp"}}})["Plugins"]["ToolAgent"][
+                    "McpServers"]), 1)
+        for host in ["1" * 64 + ".example", "example." + "a" * 64, longest + "b"]:
+            with self.subTest(host=host), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"remote": {"url": f"https://{host}/mcp"}}})
+
     def test_declared_type_must_match_the_connection_fields(self):
         # mcpo requires a url for sse and streamable-http, so these are malformed, not local processes to launch.
         for source in [{"type": "sse", "command": "server"}, {"type": "streamable-http", "command": "server"},
