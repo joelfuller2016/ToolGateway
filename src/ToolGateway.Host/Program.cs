@@ -490,19 +490,27 @@ await pluginManager.RegisterPlugin(toolAgentPlugin, toolAgentConfig);
 
 await pluginManager.InitializeAllAsync(CancellationToken.None);
 
-// Register plugin routes with the application
-openCliPlugin.RegisterRoutes(app);
-flareSolverrPlugin.RegisterRoutes(app);
-jobSpyPlugin.RegisterRoutes(app);
-resumeMatcherPlugin.RegisterRoutes(app);
-aiCounselPlugin.RegisterRoutes(app);
-linkedInMcpPlugin.RegisterRoutes(app);
-linkedInEasyApplyPlugin.RegisterRoutes(app);
-jobFunnelPlugin.RegisterRoutes(app);
-jobSyncPlugin.RegisterRoutes(app);
-linkedInJobsScraperPlugin.RegisterRoutes(app);
-selfImproverPlugin.RegisterRoutes(app);
-toolAgentPlugin.RegisterRoutes(app);
+// Register plugin routes with the application. A disabled plugin is neither initialized nor routed
+// (IPluginConfig.Enabled), so its install, update, restart and backend operations stay unreachable.
+foreach (var (plugin, config) in new (IPlugin, IPluginConfig)[]
+{
+    (openCliPlugin, openCliConfig),
+    (flareSolverrPlugin, flareSolverrConfig),
+    (jobSpyPlugin, jobSpyConfig),
+    (resumeMatcherPlugin, resumeMatcherConfig),
+    (aiCounselPlugin, aiCounselConfig),
+    (linkedInMcpPlugin, linkedInMcpConfig),
+    (linkedInEasyApplyPlugin, linkedInEasyApplyConfig),
+    (jobFunnelPlugin, jobFunnelConfig),
+    (jobSyncPlugin, jobSyncConfig),
+    (linkedInJobsScraperPlugin, linkedInJobsScraperConfig),
+    (selfImproverPlugin, selfImproverConfig),
+    (toolAgentPlugin, toolAgentConfig)
+})
+{
+    if (config.Enabled)
+        plugin.RegisterRoutes(app);
+}
 
 // ---------------------------------------------------------------------------
 // Middleware pipeline (order matters)
