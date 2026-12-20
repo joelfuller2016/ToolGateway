@@ -14,7 +14,8 @@ import unittest
 from unittest import mock
 import run_dell_agent
 import stage_dell_agent
-from stage_dell_agent import candidate_config, publish_release, release_manifest, runtime_environment, snapshot
+from stage_dell_agent import (CREDENTIAL_KEYS, candidate_config, candidate_credentials, file_hashes, publish_release,
+                              release_manifest, runtime_environment, snapshot)
 from verify_remote_agent import extract_stream, main, uses_https, validate_base, verify
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "src/ToolGateway.Host/appsettings.json"
@@ -92,14 +93,17 @@ def write_json(path, value):
 
 @contextlib.contextmanager
 def staged_release():
-    """Write a release the way stage_dell_agent.py does, with stand-in assemblies that cannot run."""
+    """Write release/ and runtime/ the way stage_dell_agent.py does, with stand-in assemblies that cannot run."""
     with tempfile.TemporaryDirectory() as folder:
-        root = Path(folder)
-        config = candidate_config(json.loads(TEMPLATE.read_text(encoding="utf-8-sig")), root, "router-fixture", "mcp-fixture", "tgk_fixture")
+        root, runtime = Path(folder) / "release", Path(folder) / "runtime"
+        root.mkdir()
+        runtime.mkdir()
+        config = candidate_config(json.loads(TEMPLATE.read_text(encoding="utf-8-sig")), runtime, "tgk_fixture")
         for name in ["ToolGateway.Host.dll", "Dependency.dll"]:
             (root / name).write_bytes(name.encode())
         write_json(root / "appsettings.json", config)
         write_json(root / "release.json", release_manifest(root, "0" * 40, config))
+        write_json(runtime / "credentials.json", candidate_credentials("router-fixture", "mcp-fixture"))
         yield root, config
 
 
@@ -131,12 +135,12 @@ def stage(base):
 
 
 def launch(root, *options):
-    """Run the launcher with the process start replaced; return its exit value and the commands it started."""
+    """Run the launcher on root's candidate folder with the process start replaced; return its exit value and starts."""
     started = []
 
     class Process:
-        def __init__(self, command, **_):
-            started.append(command)
+        def __init__(self, command, **options):
+            started.append({"command": command, **options})
 
         def wait(self, timeout=None):
             return 0
@@ -144,7 +148,7 @@ def launch(root, *options):
         def poll(self):
             return 0
 
-    with (mock.patch("sys.argv", ["run_dell_agent.py", str(root), *options]), mock.patch("subprocess.Popen", Process),
+    with (mock.patch("sys.argv", ["run_dell_agent.py", str(root.parent), *options]), mock.patch("subprocess.Popen", Process),
           contextlib.redirect_stdout(io.StringIO())):
         try:
             run_dell_agent.main()
@@ -157,8 +161,15 @@ def launch(root, *options):
 class CandidateTests(unittest.TestCase):
     def test_profile_has_one_agent_and_private_dependencies(self):
         template = json.loads(TEMPLATE.read_text(encoding="utf-8-sig"))
-        config = candidate_config(template, Path("candidate"), "router-fixture", "mcp-fixture", "tgk_fixture")
+        config = candidate_config(template, Path("runtime"), "tgk_fixture")
         self.assertEqual(["ToolAgent"], [name for name, value in config["Plugins"].items() if value["Enabled"]])
+        # The staged settings are hashed with the release, so they must not carry any credential.
+        self.assertEqual({}, config["Mcp"])
+        self.assertNotIn("Headers", config["Plugins"]["ToolAgent"]["McpServers"][0])
+        self.assertNotIn("InferenceApiKey", config["Plugins"]["ToolAgent"]["Agent"])
+        credentials = candidate_credentials("router-fixture", "mcp-fixture")
+        self.assertEqual(list(CREDENTIAL_KEYS), list(credentials))
+        self.assertEqual(["router-fixture", "Bearer mcp-fixture"], [credentials[key] for key in CREDENTIAL_KEYS[1:]])
         self.assertFalse(config["Auth"]["TrustLoopbackForInternal"])
         self.assertEqual(["chat"], config["Auth"]["ApiKeys"][0]["Scopes"])
         self.assertEqual(hashlib.sha256(b"tgk_fixture").hexdigest(), config["Auth"]["ApiKeys"][0]["KeyHash"])
@@ -219,10 +230,25 @@ class CandidateTests(unittest.TestCase):
     def test_staging_builds_and_reads_its_template_from_the_snapshot(self):
         with tempfile.TemporaryDirectory() as folder:
             output, calls, snapshots = stage(Path(folder))
-            config = json.loads((output / "appsettings.json").read_text(encoding="utf-8"))
+            config = json.loads((output / "release" / "appsettings.json").read_text(encoding="utf-8"))
         self.assertEqual("0" * 40, config["SnapshotMarker"])
         self.assertEqual([("restore", snapshots[0]), ("publish", snapshots[0])], calls)
         self.assertFalse(snapshots[0].exists())
+
+    def test_staging_keeps_credentials_and_the_client_key_out_of_the_release(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output, _, _ = stage(Path(folder))
+            release, runtime = output / "release", output / "runtime"
+            published = "".join(path.read_text(encoding="utf-8", errors="replace") for path in release.rglob("*") if path.is_file())
+            credentials = json.loads((runtime / "credentials.json").read_text(encoding="utf-8"))
+            client_key = (runtime / "client-key.txt").read_text(encoding="utf-8")
+            manifest = json.loads((release / "release.json").read_text(encoding="utf-8"))
+            self.assertEqual(file_hashes(release), manifest["files_sha256"])
+        self.assertEqual(sorted(CREDENTIAL_KEYS), sorted(credentials))
+        self.assertEqual(["router-fixture-token", "Bearer gateway-fixture-token"], [credentials[key] for key in CREDENTIAL_KEYS[1:]])
+        for secret in [*credentials.values(), "router-fixture-token", "gateway-fixture-token", client_key]:
+            self.assertNotIn(secret, published)
+        self.assertIn(hashlib.sha256(client_key.encode()).hexdigest(), published)
 
     def test_staging_counts_untracked_files_as_changes(self):
         commands = []
@@ -258,18 +284,46 @@ class CandidateTests(unittest.TestCase):
 
     def test_launcher_starts_a_verified_release_on_its_loopback_listener(self):
         with staged_release() as (root, config):
+            runtime = root.parent / "runtime"
             self.assertEqual((None, []), launch(root, "--check"))
-            # A relaunch finds the files the previous run created next to the staged ones.
-            (root / "candidate.log").write_text("earlier run", encoding="utf-8")
-            (root / "toolgateway.db").write_bytes(b"candidate database")
+            # A relaunch finds the previous run's log, database and settings copy in runtime/, and no client key
+            # file, which the operator deletes once the key is delivered.
+            (runtime / "candidate.log").write_text("earlier run", encoding="utf-8")
+            (runtime / "toolgateway.db").write_bytes(b"candidate database")
+            (runtime / "appsettings.json").write_text('{"Plugins": {"OpenCli": {"Enabled": true}}}', encoding="utf-8")
             code, started = launch(root)
+            settings = (runtime / "appsettings.json").read_bytes()
+            staged = (root / "appsettings.json").read_bytes()
         self.assertEqual(0, code)
-        self.assertEqual(config["Urls"], started[0][started[0].index("--urls") + 1])
+        command = started[0]["command"]
+        self.assertEqual(config["Urls"], command[command.index("--urls") + 1])
+        self.assertEqual([str(root / "ToolGateway.Host.dll"), str(runtime), str(root / "wwwroot")],
+                         [command[1], command[command.index("--contentRoot") + 1], command[command.index("--webroot") + 1]])
+        self.assertEqual((runtime, staged), (started[0]["cwd"], settings))
+        self.assertEqual("router-fixture", started[0]["env"]["Plugins__ToolAgent__Agent__InferenceApiKey"])
+        self.assertFalse(any("router-fixture" in argument or "mcp-fixture" in argument for argument in command))
+
+    def test_launcher_refuses_a_runtime_folder_that_is_not_as_staged(self):
+        def credentials(change):
+            def apply(runtime):
+                values = candidate_credentials("router-fixture", "mcp-fixture")
+                change(values)
+                write_json(runtime / "credentials.json", values)
+            return apply
+
+        changes = {"credentials removed": lambda runtime: (runtime / "credentials.json").unlink(),
+                   "credential emptied": credentials(lambda values: values.update({"Mcp:ApiKey": ""})),
+                   "setting added": credentials(lambda values: values.update({"Kestrel:Endpoints:Public:Url": "http://0.0.0.0:5235"})),
+                   "environment file added": lambda runtime: write_json(runtime / "appsettings.Production.json", {})}
+        for label, change in changes.items():
+            with self.subTest(label), staged_release() as (root, config):
+                change(root.parent / "runtime")
+                self.assert_refused(root)
 
     def test_launcher_pins_the_isolation_settings_on_the_command_line(self):
         with staged_release() as (root, config):
             code, started = launch(root)
-        command = set(started[0])
+        command = set(started[0]["command"])
         flags = {f"--Plugins:{name}:{flag}={'true' if (name, flag) == ('ToolAgent', 'Enabled') else 'false'}"
                  for name in config["Plugins"] for flag in run_dell_agent.STARTUP_FLAGS}
         self.assertEqual(0, code)
@@ -278,7 +332,7 @@ class CandidateTests(unittest.TestCase):
         self.assertTrue({"--Auth:Enabled=true", "--Auth:TrustLoopbackForInternal=false", "--Auth:ApiKeys:0:Name=dell-agent-client",
                          "--Auth:ApiKeys:0:Enabled=true", "--Auth:ApiKeys:0:KeyHash=" + config["Auth"]["ApiKeys"][0]["KeyHash"],
                          "--Auth:ApiKeys:0:Scopes:0=chat", "--Auth:Jwt:Authority="} <= command)
-        self.assertNotIn("--Auth:ApiKeys:0:Scopes:1", " ".join(started[0]))
+        self.assertNotIn("--Auth:ApiKeys:0:Scopes:1", " ".join(started[0]["command"]))
 
     def test_launcher_refuses_a_release_whose_files_differ_from_the_manifest(self):
         def rewrite(change):

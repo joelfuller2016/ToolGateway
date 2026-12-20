@@ -26,12 +26,16 @@ configuration template from it, so ignored files (a source file under a nested `
 is still compiled by the SDK) and edits made while it runs cannot enter the build; the
 snapshot is deleted afterwards. It restores the snapshot's NuGet packages before it
 creates the output directory, so a failed restore leaves nothing behind. It then
-restricts directory access before writing secrets, publishes the Release binaries, generates a chat-only
-client key, and records the revision plus the SHA-256 of every file it published or
-wrote. It never starts a server or changes Funnel/boot tasks. If publishing fails, read
-`publish.log` in the directory, then delete it or choose another new directory before
-retrying. The directory contains outbound credentials: retain its restricted
-permissions and do not copy it into a repository or a public report.
+restricts that directory's access and fills two folders inside it. `release` holds the
+published binaries, the staged settings (no credentials) and `release.json`, which
+records the revision and the SHA-256 of every file in `release`; a copy of `release`
+carries no secrets. `runtime` is the host's content root: `credentials.json` (the
+router token, the gateway MCP token and the candidate's own MCP key), `client-key.txt`
+(the chat-only client key to hand over; delete it once it is delivered) and, after a
+run, the SQLite database and `candidate.log`. The helper never starts a server or
+changes Funnel/boot tasks. If publishing fails, read `release\publish.log`, then delete
+the output directory or choose another new one before retrying. Keep `runtime` with
+its restricted permissions, and never copy it into a repository or a public report.
 
 ```powershell
 $taskRevision = (git rev-parse HEAD).Trim()
@@ -44,16 +48,20 @@ For an approved candidate run, `python scripts/run_dell_agent.py $taskRelease`
 verifies the release, removes inherited listener, environment, `Auth`, `Mcp`,
 `Plugins`, `Proxy` and `Kestrel` overrides in every form .NET reads (`Section:Key`,
 `Section__Key`, or either with a `DOTNET_` or `ASPNETCORE_` prefix) and starts that
-isolated host in the foreground. Ctrl+C stops the owned candidate. Logs and its own
-SQLite database remain inside the candidate directory. This is not a boot task.
+isolated host in the foreground, with `runtime` as its content root and
+`release\wwwroot` as its web root. Before each start it copies the verified settings to
+`runtime\appsettings.json` and passes the credentials as environment variables, which
+outrank the settings files and, unlike arguments, are not visible to other users.
+Ctrl+C stops the owned candidate. The log and the SQLite database stay in `runtime`.
+This is not a boot task.
 
-Both the run and `--check` first compare every file in the release with the manifest,
-and a missing, extra or changed file stops the launcher before anything starts. Only
-`release.json` itself, `candidate.log` and the candidate's SQLite database files may
-exist beyond the manifest. The manifest must cover `ToolGateway.Host.dll` and
+Both the run and `--check` first compare every file in `release` with `release.json`,
+and a missing, extra or changed file stops the launcher before anything starts.
+`runtime` must hold `credentials.json` with exactly the staged keys, none empty;
+`client-key.txt` is not needed. The manifest must cover `ToolGateway.Host.dll` and
 `appsettings.json`; without the staged file the host would fall back to code defaults
-that enable OpenCli with a checkout in the user's profile. The release may contain no
-`appsettings.*.json` file, which the host would layer over the staged settings. The
+that enable OpenCli with a checkout in the user's profile. Neither folder may contain
+an `appsettings.*.json` file, which the host would layer over the staged settings. The
 recorded listener must be on `http://127.0.0.1`, and the staged configuration may
 define no Kestrel settings in any key form, because Kestrel endpoints replace `--urls`.
 As defense in depth, the launch also passes the isolation settings as command-line
@@ -64,7 +72,7 @@ configuration, which outranks every file and environment variable: the listener,
 In another terminal, first check authentication/models without generating:
 
 ```powershell
-python scripts/verify_remote_agent.py --base-url http://127.0.0.1:5235/v1 --token-file "$taskRelease\client-key.txt"
+python scripts/verify_remote_agent.py --base-url http://127.0.0.1:5235/v1 --token-file "$taskRelease\runtime\client-key.txt"
 ```
 
 Check active Ollama requests and context before scheduling generation. Add `--generate`

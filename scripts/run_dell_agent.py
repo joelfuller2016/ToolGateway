@@ -3,8 +3,9 @@ import argparse
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
-from stage_dell_agent import file_hashes, runtime_environment
+from stage_dell_agent import CREDENTIAL_KEYS, file_hashes, runtime_environment
 
 STARTUP_FLAGS = ("Enabled", "AutoStart", "DaemonAutoStart", "ContainerAutoStart")
 
@@ -40,6 +41,11 @@ def configuration_keys(value, prefix=""):
         yield prefix[:-1]
 
 
+def environment_files(names):
+    """Return the appsettings.<environment>.json names the host would layer over appsettings.json."""
+    return [name for name in names if re.fullmatch(r"appsettings\..+\.json", name, re.IGNORECASE)]
+
+
 def check_release(root, manifest):
     """Return the staged configuration of a release whose files are exactly the ones staging recorded."""
     expected, actual = manifest["files_sha256"], file_hashes(root)
@@ -50,7 +56,7 @@ def check_release(root, manifest):
         changed = sorted(name for name in expected.keys() & actual.keys() if expected[name] != actual[name])
         raise SystemExit(f"Release files differ from the manifest (missing {missing}, extra {extra}, changed {changed})")
     # Staging writes only appsettings.json; the host would layer an environment file over it.
-    if any(re.fullmatch(r"appsettings\..+\.json", name, re.IGNORECASE) for name in actual):
+    if environment_files(actual):
         raise SystemExit("The release contains an environment configuration file")
     if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", manifest["listener"]):
         raise SystemExit("Candidate listener is not a loopback address")
@@ -61,21 +67,42 @@ def check_release(root, manifest):
     return config
 
 
+def check_runtime(runtime):
+    """Return the protected runtime folder's credentials as environment variables for the host."""
+    path = runtime / "credentials.json"
+    if not path.is_file():
+        raise SystemExit("Runtime credentials are missing")
+    credentials = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(credentials, dict) or sorted(credentials) != sorted(CREDENTIAL_KEYS)
+            or not all(isinstance(value, str) and value.strip() for value in credentials.values())):
+        raise SystemExit("Runtime credentials must hold exactly the staged keys")
+    # runtime/ is the host's content root, so an environment file there would be layered over the settings.
+    if environment_files(item.name for item in runtime.iterdir()):
+        raise SystemExit("The runtime folder contains an environment configuration file")
+    # Environment variables outrank the JSON files and, unlike arguments, are not visible to other users.
+    return {key.replace(":", "__"): value for key, value in credentials.items()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("release", type=Path)
-    parser.add_argument("--check", action="store_true", help="Check every release file against the manifest and exit")
+    parser.add_argument("candidate", type=Path, help="Staged output folder holding release/ and runtime/")
+    parser.add_argument("--check", action="store_true", help="Check the release files and runtime credentials, then exit")
     args = parser.parse_args()
-    root = args.release.resolve()
-    manifest = json.loads((root / "release.json").read_text(encoding="utf-8"))
-    config = check_release(root, manifest)
+    release, runtime = args.candidate.resolve() / "release", args.candidate.resolve() / "runtime"
+    manifest = json.loads((release / "release.json").read_text(encoding="utf-8"))
+    config = check_release(release, manifest)
+    credentials = check_runtime(runtime)
     if args.check:
         print(json.dumps({"revision": manifest["revision"], "files_verified": len(manifest["files_sha256"])}))
         return
-    with (root / "candidate.log").open("a", encoding="utf-8") as log:
-        process = subprocess.Popen(["dotnet", str(root / "ToolGateway.Host.dll"), "--contentRoot", str(root),
-                                    *isolation_arguments(manifest["listener"], config)], cwd=root, env=runtime_environment(),
-                                   stdout=log, stderr=subprocess.STDOUT)
+    # The host reads its settings from its content root, so it gets a fresh copy of the verified file each time.
+    settings = runtime / "appsettings.json"
+    settings.unlink(missing_ok=True)
+    shutil.copyfile(release / "appsettings.json", settings)
+    with (runtime / "candidate.log").open("a", encoding="utf-8") as log:
+        process = subprocess.Popen(["dotnet", str(release / "ToolGateway.Host.dll"), "--contentRoot", str(runtime),
+                                    "--webroot", str(release / "wwwroot"), *isolation_arguments(manifest["listener"], config)],
+                                   cwd=runtime, env=runtime_environment() | credentials, stdout=log, stderr=subprocess.STDOUT)
         try:
             raise SystemExit(process.wait())
         finally:

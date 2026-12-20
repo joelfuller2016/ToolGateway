@@ -13,30 +13,29 @@ import tarfile
 import tempfile
 
 PROJECT = "src/ToolGateway.Host/ToolGateway.Host.csproj"
-# Written after staging: the manifest, the launcher's log and the host's own SQLite database.
-RUNTIME_FILES = {"release.json", "candidate.log", "toolgateway.db", "toolgateway.db-shm", "toolgateway.db-wal",
-                 "toolgateway.db-journal"}
+# Secrets live only in runtime/credentials.json; the launcher passes them to the host as environment variables.
+CREDENTIAL_KEYS = ("Mcp:ApiKey", "Plugins:ToolAgent:Agent:InferenceApiKey",
+                   "Plugins:ToolAgent:McpServers:0:Headers:Authorization")
 
 
-def candidate_config(template, root, router_token, mcp_token, client_key, port=5235):
+def candidate_config(template, runtime, client_key, port=5235):
+    """Return the staged settings, which hold no credentials and are hashed with the release."""
     config = copy.deepcopy(template)
     config["Urls"] = f"http://127.0.0.1:{port}"
     config["Auth"] = {"Enabled": True, "TrustLoopbackForInternal": False,
                       "ApiKeys": [{"Name": "dell-agent-client", "Enabled": True,
                                    "KeyHash": hashlib.sha256(client_key.encode()).hexdigest(), "Scopes": ["chat"]}]}
-    config["Mcp"] = {"ApiKey": secrets.token_hex(32)}
+    config["Mcp"] = {}
     config["Proxy"] = {"Apis": []}
     for name, plugin in config["Plugins"].items():
         plugin.update(Enabled=False, DaemonAutoStart=False, ContainerAutoStart=False, AutoStart=False,
-                      LocalPath=str(root / "plugins" / name))
+                      LocalPath=str(runtime / "plugins" / name))
     config["Plugins"]["ToolAgent"] = {
         "Enabled": True, "ToolCallTimeoutSeconds": 30, "MaxResultChars": 8000,
         "McpServers": [{"Name": "gateway", "Enabled": True, "Transport": "Http",
                         "Url": "http://127.0.0.1:5234/mcp",
-                        "Headers": {"Authorization": "Bearer " + mcp_token},
                         "IncludeTools": ["gateway_status", "gateway_plugins", "gateway_instructions"]}],
-        "Agent": {"Enabled": True, "InferenceBaseUrl": "http://127.0.0.1:3000/v1",
-                  "InferenceApiKey": router_token, "InferenceTimeoutSeconds": 600,
+        "Agent": {"Enabled": True, "InferenceBaseUrl": "http://127.0.0.1:3000/v1", "InferenceTimeoutSeconds": 600,
                   "RequestTimeoutSeconds": 900, "MaxModelCalls": 3, "MaxToolRounds": 2,
                   "MaxToolsPerRequest": 3, "MaxToolCallsPerRound": 2, "MaxInvalidToolCalls": 1,
                   "EmbeddingBaseUrl": None, "EmbeddingModel": None,
@@ -45,6 +44,11 @@ def candidate_config(template, root, router_token, mcp_token, client_key, port=5
                   "Models": [{"Id": "dell-gpt-oss", "InferenceModel": "gpt-oss:20b"},
                              {"Id": "dell-qwen", "InferenceModel": "qwen3.6:35b"}]}}
     return config
+
+
+def candidate_credentials(router_token, mcp_token):
+    """Return the outbound credentials and the candidate's own MCP key, keyed as CREDENTIAL_KEYS."""
+    return dict(zip(CREDENTIAL_KEYS, [secrets.token_hex(32), router_token, "Bearer " + mcp_token]))
 
 
 def private_directory(path):
@@ -66,29 +70,32 @@ def snapshot(repo, revision, folder):
 
 
 def publish_release(source, target):
+    """Publish into target/release, inside the new private target directory."""
     # A fresh snapshot has no obj/project.assets.json, which --no-restore requires. Restoring before the
     # directory exists means a failed restore leaves nothing behind to block a retry with the same path.
     subprocess.run(["dotnet", "restore", PROJECT], cwd=source, check=True, stdout=sys.stderr)
     private_directory(target)
-    with (target / "publish.log").open("w", encoding="utf-8") as output:
-        subprocess.run(["dotnet", "publish", PROJECT, "-c", "Release", "--no-restore", "--nologo", "-o", str(target)],
+    release = target / "release"
+    release.mkdir()
+    with (release / "publish.log").open("w", encoding="utf-8") as output:
+        subprocess.run(["dotnet", "publish", PROJECT, "-c", "Release", "--no-restore", "--nologo", "-o", str(release)],
                        cwd=source, check=True, stdout=output, stderr=subprocess.STDOUT)
 
 
-def file_hashes(root):
-    """SHA-256 of every release file except the manifest itself and the files a candidate run creates."""
+def file_hashes(release):
+    """SHA-256 of every file in the release folder except the manifest itself."""
     hashes = {}
-    for path in root.rglob("*"):
-        name = path.relative_to(root).as_posix()
-        if path.is_file() and name not in RUNTIME_FILES:
+    for path in release.rglob("*"):
+        name = path.relative_to(release).as_posix()
+        if path.is_file() and name != "release.json":
             hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
     return hashes
 
 
-def release_manifest(target, revision, config):
+def release_manifest(release, revision, config):
     # The launcher refuses any release whose files are not exactly these.
     return {"revision": revision, "state": "staged-not-deployed", "listener": config["Urls"],
-            "models": config["Plugins"]["ToolAgent"]["Agent"]["Models"], "files_sha256": file_hashes(target)}
+            "models": config["Plugins"]["ToolAgent"]["Agent"]["Models"], "files_sha256": file_hashes(release)}
 
 
 def configuration_key(name):
@@ -146,12 +153,18 @@ def main():
         snapshot(repo, args.revision, source)
         publish_release(source, target)
         template = json.loads((source / "src/ToolGateway.Host/appsettings.json").read_text(encoding="utf-8-sig"))
+    # release/ holds only hashed, secret-free artifacts. runtime/ is the host's content root and holds the
+    # credentials, the database and the client key handoff file, which can be deleted once the key is delivered.
+    release, runtime = target / "release", target / "runtime"
     client_key = "tgk_" + secrets.token_hex(32)
-    config = candidate_config(template, target, router_token, mcp_token, client_key, args.port)
-    (target / "appsettings.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-    (target / "client-key.txt").write_text(client_key, encoding="utf-8")
-    manifest = release_manifest(target, args.revision, config)
-    (target / "release.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    config = candidate_config(template, runtime, client_key, args.port)
+    (release / "appsettings.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    runtime.mkdir()
+    credentials = candidate_credentials(router_token, mcp_token)
+    (runtime / "credentials.json").write_text(json.dumps(credentials, indent=2) + "\n", encoding="utf-8")
+    (runtime / "client-key.txt").write_text(client_key, encoding="utf-8")
+    manifest = release_manifest(release, args.revision, config)
+    (release / "release.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"revision": args.revision, "state": manifest["state"], "output": str(target)}))
 
 
