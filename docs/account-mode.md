@@ -20,7 +20,7 @@ The portal supplies these private process variables; public callers must never c
 | --- | --- |
 | `TOOLGATEWAY_ACCOUNT_ID` | Canonical account UUID |
 | `TOOLGATEWAY_ACCOUNT_DIRECTORY` | Absolute private directory whose final component is that UUID |
-| `TOOLGATEWAY_ACCOUNT_KEY` | Random per-process key, at least 32 characters |
+| `TOOLGATEWAY_ACCOUNT_KEY` | Random per-process key, at least 32 characters, written as an RFC 6750 bearer token: `A-Z`, `a-z`, `0-9` and `-._~+/`, then optional `=` padding |
 
 All three are required together. Invalid or partial configuration fails startup. With none set, the existing single-user host behavior remains available. Account mode overrides inherited app settings and binds an ephemeral port on `127.0.0.1`. Readiness is reported as `ACCOUNT_READY {"accountId":"...","port":12345}`; no access key is logged. Every HTTP route requires that worker's private bearer key, including health and MCP. Requests with another account's key return 401.
 

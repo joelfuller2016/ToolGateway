@@ -29,7 +29,7 @@ public sealed class AccountMode(string id, string directory, string accessKey)
         if (!Guid.TryParseExact(id, "D", out var guid) || guid.ToString() != id ||
             string.IsNullOrEmpty(directory) || !Path.IsPathFullyQualified(directory) ||
             Path.GetFileName(Path.TrimEndingDirectorySeparator(directory)) != id ||
-            string.IsNullOrWhiteSpace(key) || key.Length < 32 || key.Any(char.IsWhiteSpace))
+            string.IsNullOrWhiteSpace(key) || key.Length < 32 || !BearerKeyUsable(key))
             throw new InvalidOperationException("Invalid account worker configuration.");
 
         Directory.CreateDirectory(directory);
@@ -64,6 +64,14 @@ public sealed class AccountMode(string id, string directory, string accessKey)
             .SetApplicationName("ToolGateway-account-" + id);
         return mode;
     }
+
+    /// <summary>
+    /// Whether a worker key is an RFC 6750 bearer token (b64token) that the header parser in <see cref="Use"/>
+    /// hands back unchanged. Any other key would pass startup, then fail every request with 401.
+    /// </summary>
+    private static bool BearerKeyUsable(string key) =>
+        Regex.IsMatch(key, @"\A[A-Za-z0-9._~+/-]+=*\z") &&
+        AuthenticationHeaderValue.TryParse("Bearer " + key, out var header) && header.Parameter == key;
 
     /// <summary>Authenticate every worker request and expose the restricted account surface.</summary>
     public void Use(WebApplication app)

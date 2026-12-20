@@ -48,9 +48,9 @@ def isolated_environment(home: Path, values: dict[str, str]) -> dict[str, str]:
 class Worker:
     """A published host with one private account directory and access key."""
 
-    def __init__(self, directory: Path, assembly: Path) -> None:
+    def __init__(self, directory: Path, assembly: Path, key: str | None = None) -> None:
         self.directory = directory
-        self.key = secrets.token_urlsafe(32)
+        self.key = key or secrets.token_urlsafe(32)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.log = (directory / "test-host.log").open("a", encoding="utf-8")
         env = isolated_environment(directory, {
@@ -145,8 +145,20 @@ def main() -> None:
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 timeout=20, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0, check=False)
             assert weak.returncode != 0 and b'Mcp:ApiKey' in weak.stdout, 'Weak legacy MCP credentials must fail startup'
+            # A worker key must be a bearer token the header parser hands back; others pass startup, then get 401.
+            account = str(uuid.uuid4())
+            for bad_key in ["k" * 32 + ",k", "k" * 32 + '"', "k" * 32 + "\u00e9"]:
+                bad = subprocess.run([os.environ.get('DOTNET_EXECUTABLE', 'dotnet'), str(assembly)], cwd=root,
+                    env=isolated_environment(root, {'TOOLGATEWAY_ACCOUNT_ID': account,
+                        'TOOLGATEWAY_ACCOUNT_DIRECTORY': str(root / account), 'TOOLGATEWAY_ACCOUNT_KEY': bad_key}),
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    timeout=20, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0, check=False)
+                assert bad.returncode != 0 and b'Invalid account worker configuration' in bad.stdout, \
+                    'A worker key the bearer parser cannot hand back must fail startup'
             for label in ["ALICE", "BOB"]:
-                worker = Worker(root / str(uuid.uuid4()), assembly)
+                # Bob's key also uses the other RFC 6750 bearer characters, which must authenticate as well.
+                worker = Worker(root / str(uuid.uuid4()), assembly,
+                                key=secrets.token_urlsafe(32) + "+/~.==" if label == "BOB" else None)
                 workers.append(worker)
                 assert worker.request("/api/account-context") == {
                     "accountId": worker.directory.name, "hostExecutionEnabled": False}
