@@ -16,9 +16,10 @@ namespace ToolGateway.Host.Tests.Security;
 public sealed class AuthEnforcementEndpointTest : IPluginTest<ProxyGatewayMarker>
 {
     private readonly IConfiguration _configuration;
-    private readonly IOptions<GatewayAuthOptions> _authOptions;
+    private readonly IOptionsMonitor<GatewayAuthOptions> _authOptions;
 
-    public AuthEnforcementEndpointTest(IConfiguration configuration, IOptions<GatewayAuthOptions> authOptions)
+    // IOptionsMonitor, like the authorization handlers: IOptions would keep the value from the first run after a reload.
+    public AuthEnforcementEndpointTest(IConfiguration configuration, IOptionsMonitor<GatewayAuthOptions> authOptions)
     {
         _configuration = configuration;
         _authOptions = authOptions;
@@ -33,7 +34,7 @@ public sealed class AuthEnforcementEndpointTest : IPluginTest<ProxyGatewayMarker
     {
         var sw = Stopwatch.StartNew();
         var errors = new List<string>();
-        var options = _authOptions.Value;
+        var options = _authOptions.CurrentValue;
         var baseUrl = (_configuration["urls"] ?? "http://localhost:5234").Split(';').First().Trim().TrimEnd('/');
 
         using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };

@@ -22,13 +22,14 @@ public sealed class ProxyLogRedactionEndpointTest : IPluginTest<ProxyGatewayMark
     private readonly ProxyLogService _logService;
     private readonly ProxyApiRegistry _registry;
     private readonly IConfiguration _configuration;
-    private readonly IOptions<GatewayAuthOptions> _authOptions;
+    private readonly IOptionsMonitor<GatewayAuthOptions> _authOptions;
 
+    // IOptionsMonitor, like the authorization handlers: IOptions would keep the value from the first run after a reload.
     public ProxyLogRedactionEndpointTest(
         ProxyLogService logService,
         ProxyApiRegistry registry,
         IConfiguration configuration,
-        IOptions<GatewayAuthOptions> authOptions)
+        IOptionsMonitor<GatewayAuthOptions> authOptions)
     {
         _logService = logService;
         _registry = registry;
@@ -44,7 +45,7 @@ public sealed class ProxyLogRedactionEndpointTest : IPluginTest<ProxyGatewayMark
     public async Task<TestResult> RunAsync(CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
-        var options = _authOptions.Value;
+        var options = _authOptions.CurrentValue;
         if (options.Enabled && !options.TrustLoopbackForInternal)
         {
             // A hardened host (the recommended exposed configuration) is not a defect. Header redaction is
