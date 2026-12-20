@@ -107,8 +107,27 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
                 var lastChunk = JsonNode.Parse(dataLines[1]);
                 Check(S(firstChunk?["object"]) == "chat.completion.chunk" && S(firstChunk?["choices"]?[0]?["delta"]?["content"]) == "Streamed answer.",
                     "2: first chunk lacks the answer delta");
-                Check(S(lastChunk?["choices"]?[0]?["finish_reason"]) == "stop" && lastChunk?["usage"] is JsonObject,
-                    "2: final chunk lacks finish_reason or usage");
+                Check(S(lastChunk?["choices"]?[0]?["finish_reason"]) == "stop", "2: final chunk lacks finish_reason");
+                Check(dataLines.Take(2).All(l => JsonNode.Parse(l) is JsonObject chunk && !chunk.ContainsKey("usage")),
+                    $"2: a chunk carried usage although stream_options.include_usage was not set: [{string.Join(" | ", dataLines)}]");
+            }
+
+            // 2b. stream_options.include_usage: the usage arrives in one more chunk with no choices, as OpenAI sends it
+            inference.Then(FakeChatInference.Text("Counted answer.", promptTokens: 12, completionTokens: 4));
+            var (status2b, body2b, _) = await PostAsync(client,
+                """{"model":"agent-small","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"Say something"}]}""", ct);
+            var usageLines = body2b.Split('\n').Where(l => l.StartsWith("data: ", StringComparison.Ordinal)).Select(l => l[6..]).ToList();
+            Check(status2b == 200 && usageLines.Count == 4 && usageLines[^1] == "[DONE]", $"2b: SSE data lines were [{string.Join(" | ", usageLines)}]");
+            if (usageLines.Count == 4)
+            {
+                var chunks = usageLines.Take(3).Select(l => JsonNode.Parse(l)!.AsObject()).ToList();
+                Check(chunks.Take(2).All(c => c.ContainsKey("usage") && c["usage"] is null) && S(chunks[1]["choices"]?[0]?["finish_reason"]) == "stop",
+                    $"2b: the answer and finish chunks must carry \"usage\": null: [{string.Join(" | ", usageLines)}]");
+                Check(chunks[2]["choices"] is JsonArray { Count: 0 } &&
+                      chunks[2]["usage"]?["prompt_tokens"]?.GetValue<long>() == 12 &&
+                      chunks[2]["usage"]?["completion_tokens"]?.GetValue<long>() == 4 &&
+                      chunks[2]["usage"]?["total_tokens"]?.GetValue<long>() == 16,
+                    $"2b: the usage chunk was {usageLines[2]}");
             }
 
             // 3. Passthrough stream when the client brings its own tools

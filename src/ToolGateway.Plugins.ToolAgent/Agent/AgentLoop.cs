@@ -22,6 +22,10 @@ public enum AgentMode
 }
 
 /// <summary>Validated routing decision for a chat request.</summary>
+/// <param name="IncludeUsage">
+/// The client set <c>stream_options.include_usage</c>: a streamed agent response ends with a chunk that carries the
+/// usage of the whole request and has no choices.
+/// </param>
 public sealed record AgentPreparation(
     string? Error,
     string? ErrorType,
@@ -30,13 +34,14 @@ public sealed record AgentPreparation(
     string InferenceModel,
     int MaxToolRounds,
     bool Stream,
-    bool IncludeTrace)
+    bool IncludeTrace,
+    bool IncludeUsage)
 {
     /// <summary>True when the request can be served.</summary>
     public bool IsValid => Error is null;
 
     internal static AgentPreparation Invalid(string error, string type = "invalid_request_error") =>
-        new(error, type, AgentMode.Agent, string.Empty, string.Empty, 0, false, false);
+        new(error, type, AgentMode.Agent, string.Empty, string.Empty, 0, false, false, false);
 }
 
 /// <summary>One executed (or rejected) tool call.</summary>
@@ -148,7 +153,8 @@ public sealed class AgentLoop
             inferenceModel,
             maxRounds,
             GetBool(request["stream"]),
-            GetBool(request["tool_trace"]));
+            GetBool(request["tool_trace"]),
+            GetBool((request["stream_options"] as JsonObject)?["include_usage"]));
     }
 
     /// <summary>Returns the request to forward upstream in passthrough mode.</summary>

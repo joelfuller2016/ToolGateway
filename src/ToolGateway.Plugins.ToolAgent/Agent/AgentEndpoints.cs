@@ -212,31 +212,50 @@ internal static class AgentEndpoints
 
         var response = result.Response;
         var finishReason = AgentLoop.GetString(((response["choices"] as JsonArray)?[0] as JsonObject)?["finish_reason"]) ?? "stop";
+        var includeUsage = preparation.IncludeUsage;
 
-        await WriteDataAsync(http, Chunk(response, new JsonObject { ["role"] = "assistant", ["content"] = result.Content }, null), ct).ConfigureAwait(false);
+        var answer = new JsonObject { ["role"] = "assistant", ["content"] = result.Content };
+        await WriteDataAsync(http, Chunk(response, Choice(answer, null), includeUsage), ct).ConfigureAwait(false);
 
-        var last = Chunk(response, new JsonObject(), finishReason);
-        if (response["usage"] is { } usage)
-            last["usage"] = usage.DeepClone();
+        var last = Chunk(response, Choice(new JsonObject(), finishReason), includeUsage);
         if (response["tool_trace"] is { } trace)
             last["tool_trace"] = trace.DeepClone();
         await WriteDataAsync(http, last, ct).ConfigureAwait(false);
+
+        // As OpenAI streams with stream_options.include_usage: one more chunk, with an empty choices array, carries the
+        // usage of the whole request (every inference call of the run). Without the option no chunk carries usage.
+        if (includeUsage)
+        {
+            var usage = Chunk(response, new JsonArray(), includeUsage: false);
+            usage["usage"] = response["usage"]?.DeepClone();
+            await WriteDataAsync(http, usage, ct).ConfigureAwait(false);
+        }
+
         await WriteRawAsync(http, "data: [DONE]\n\n", ct).ConfigureAwait(false);
     }
 
-    private static JsonObject Chunk(JsonObject response, JsonObject delta, string? finishReason) => new()
+    // With include_usage, OpenAI sends "usage": null on every chunk except the final usage chunk.
+    private static JsonObject Chunk(JsonObject response, JsonArray choices, bool includeUsage)
     {
-        ["id"] = response["id"]?.DeepClone(),
-        ["object"] = "chat.completion.chunk",
-        ["created"] = response["created"]?.DeepClone(),
-        ["model"] = response["model"]?.DeepClone(),
-        ["choices"] = new JsonArray(new JsonObject
+        var chunk = new JsonObject
         {
-            ["index"] = 0,
-            ["delta"] = delta,
-            ["finish_reason"] = finishReason
-        })
-    };
+            ["id"] = response["id"]?.DeepClone(),
+            ["object"] = "chat.completion.chunk",
+            ["created"] = response["created"]?.DeepClone(),
+            ["model"] = response["model"]?.DeepClone(),
+            ["choices"] = choices
+        };
+        if (includeUsage)
+            chunk["usage"] = null;
+        return chunk;
+    }
+
+    private static JsonArray Choice(JsonObject delta, string? finishReason) => new(new JsonObject
+    {
+        ["index"] = 0,
+        ["delta"] = delta,
+        ["finish_reason"] = finishReason
+    });
 
     private static Task WriteDataAsync(HttpContext http, JsonObject payload, CancellationToken ct) =>
         WriteRawAsync(http, $"data: {payload.ToJsonString()}\n\n", ct);
