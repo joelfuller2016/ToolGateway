@@ -9,12 +9,14 @@ namespace ToolGateway.Plugins.ToolAgent.Tests;
 
 /// <summary>
 /// Verifies the tool-call timeout covers the whole invocation: while an unrelated source blocks the catalog refresh,
-/// a call ends within its budget, reports the time it spent, and never starts the tool once the budget is gone.
+/// a call ends within its budget, reports the time it spent, and never starts the tool once the budget is gone. Also
+/// verifies that only an expired deadline is reported as a timeout: a source's own cancellation is a failed call, and
+/// the caller's cancellation propagates.
 /// </summary>
 public sealed class ToolInvocationBudgetTest : IPluginTest<ToolAgentPlugin>
 {
     public string TestName => "tool-invocation-budget";
-    public string Description => "Counts catalog resolution against the tool-call timeout and never starts a tool after it expires";
+    public string Description => "Counts resolution against the tool-call timeout, never starts a tool after it expires, and reports only its expiry as a timeout";
     public TestCategory Category => TestCategory.Unit;
     public string PluginName => ToolAgentPlugin.PluginName;
 
@@ -72,9 +74,46 @@ public sealed class ToolInvocationBudgetTest : IPluginTest<ToolAgentPlugin>
             stuckGate.TrySetResult();
         }
 
+        // --- Only the expired deadline is a timeout ------------------------------
+        var cancelling = new FakeToolSource("cancel",
+        [
+            new SourceTool("abort", "Cancels its own operation", default),
+            new SourceTool("slow", "Takes 5s", default)
+        ],
+        call: async (tool, _, token) =>
+        {
+            if (tool == "abort")
+                throw new OperationCanceledException("The source cancelled its own operation.");
+            await Task.Delay(TimeSpan.FromSeconds(5), token);
+            return new SourceToolResult(false, "late");
+        });
+        await using (var registry = new ToolRegistry([cancelling], new ToolAgentConfig { ToolCallTimeoutSeconds = 1 },
+                         NullLogger<ToolRegistry>.Instance, TimeProvider.System))
+        {
+            var aborted = await registry.InvokeAsync("cancel__abort", Json("{}"), ct);
+            Check(aborted.IsError && aborted.Content == ToolRegistry.ToolCallFailedMessage,
+                $"A cancellation the source raised itself was reported as '{aborted.Content}' instead of a failed call");
+
+            var expired = await registry.InvokeAsync("cancel__slow", Json("{}"), ct);
+            Check(expired.IsError && expired.Content.Contains("timed out after 1 seconds", StringComparison.Ordinal),
+                $"The expired deadline was reported as '{expired.Content}'");
+
+            using var caller = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            caller.CancelAfter(TimeSpan.FromMilliseconds(200));
+            try
+            {
+                var result = await registry.InvokeAsync("cancel__slow", Json("{}"), caller.Token);
+                errors.Add($"The caller's cancellation returned a result ('{result.Content}') instead of propagating");
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // expected: the caller's own cancellation propagates
+            }
+        }
+
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
-            errors.Count == 0 ? "The tool-call timeout covers resolution and dispatch" : $"{errors.Count} check(s) failed",
+            errors.Count == 0 ? "The tool-call timeout covers resolution and dispatch, and only its expiry is a timeout" : $"{errors.Count} check(s) failed",
             sw.Elapsed, errors.Count == 0 ? null : string.Join("\n", errors));
     }
 

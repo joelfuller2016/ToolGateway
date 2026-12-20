@@ -102,10 +102,13 @@ public sealed class ToolRegistry : IAsyncDisposable
     /// <summary>
     /// Invokes a gateway tool. Tool-level failures (errors, timeouts, exceptions from the source) are
     /// returned as <see cref="ToolInvocationResult.IsError"/> results so callers can relay them to a model.
+    /// A timeout is reported only when the tool-call deadline expired; a cancellation the source raised on
+    /// its own is a failed call.
     /// </summary>
     /// <exception cref="UnknownToolException">The tool is not in the catalog.</exception>
     /// <exception cref="ToolArgumentException">The arguments are not an object or miss required properties.</exception>
     /// <exception cref="ObjectDisposedException">The registry has been disposed.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled.</exception>
     public async Task<ToolInvocationResult> InvokeAsync(string name, JsonElement arguments, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -121,7 +124,7 @@ public sealed class ToolRegistry : IAsyncDisposable
         {
             entry = await ResolveAsync(name, deadline.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
         {
             return TimedOut(name, sw);
         }
@@ -135,14 +138,15 @@ public sealed class ToolRegistry : IAsyncDisposable
             deadline.Token.ThrowIfCancellationRequested();
             raw = await entry.Source.CallToolAsync(entry.Descriptor.OriginalName, args, deadline.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
         {
             return TimedOut(name, sw);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            // Exception text can contain executable paths, working directories, or remote endpoints;
-            // it stays in the log and callers get a stable message.
+            // Includes a cancellation that neither the caller nor the deadline requested. Exception text can contain
+            // executable paths, working directories, or remote endpoints; it stays in the log and callers get a
+            // stable message.
             sw.Stop();
             _logger.LogWarning(ex, "Tool {Tool} failed", name);
             return new ToolInvocationResult(name, true, ToolCallFailedMessage, false, sw.Elapsed);
