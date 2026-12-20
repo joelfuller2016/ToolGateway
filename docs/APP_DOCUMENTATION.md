@@ -579,11 +579,15 @@ named HTTP client, `ToolGateway.Self` (`GatewayHttpClients.Self` in `ToolGateway
 client's requests to the gateway's own loopback address and port carry a random credential that the
 gateway creates at each start (never stored, logged, or shown) and that grants `gateway.admin`; the
 gateway accepts it only from direct local connections. No other client carries it: not the default
-`HttpClient`, not other named clients, and not the proxy's forwarded requests. The pages send paths
-relative to the client's base address, the gateway's own loopback address, so their calls work with
-`TrustLoopbackForInternal` off whichever address or hostname the browser used to open the dashboard
-(the gateway must listen on a loopback or wildcard address). Use the self client only for the
-gateway's calls to itself, never to fetch a URL that a caller or a model supplied.
+`HttpClient`, not other named clients, and not the proxy's forwarded requests. The self client follows
+no redirects, so the credential cannot travel on to another host. It goes in `Authorization: Bearer`,
+or in `X-API-Key` when the request already carries an `Authorization` header for a proxied backend
+(an API Tester request with the backend's own credential); a gateway credential the caller set is
+sent unchanged. The pages send paths relative to the client's base address, the gateway's own
+loopback address, so their calls work with `TrustLoopbackForInternal` off whichever address or
+hostname the browser used to open the dashboard (the gateway must listen on a loopback or wildcard
+address). Use the self client only for the gateway's calls to itself, never to fetch a URL that a
+caller or a model supplied.
 
 Proxy logs (`GET /api/proxy/logs`) store `[REDACTED]` in place of `Authorization`,
 `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`, `Cookie`, and `Set-Cookie` header values.

@@ -14,21 +14,31 @@ namespace ToolGateway.Host.Security;
 /// never changed.
 /// </summary>
 /// <remarks>
-/// The credential travels as <c>Authorization: Bearer</c>, which the HTTP client clears before it follows a
-/// redirect, so a redirect cannot carry it to another host; the proxy strips it like any gateway key. A request that
-/// already carries <c>Authorization</c> or <c>X-API-Key</c> is sent unchanged and judged on its own credential.
+/// <para>
+/// The self client follows no redirects, so the credential can never travel on to another host. The credential goes
+/// in <c>Authorization: Bearer</c> when the request has no <c>Authorization</c>. When the request already carries an
+/// <c>Authorization</c> header meant for a proxied backend (an API Tester request with the backend's Basic credential,
+/// say), it goes in <c>X-API-Key</c> instead: that header takes precedence for gateway authentication, the backend
+/// header is forwarded untouched, and the proxy strips <c>X-API-Key</c>.
+/// </para>
+/// <para>
+/// A request that already carries a gateway credential (<c>X-API-Key</c>, a bearer gateway key, or any bearer token
+/// when JWT is enabled) is sent unchanged and judged on that credential.
+/// </para>
 /// </remarks>
 internal sealed class GatewaySelfCallHandler : DelegatingHandler
 {
     private const string AuthorizationHeader = "Authorization";
 
     private readonly GatewayInternalCredential _credential;
+    private readonly GatewayCredentialFilter _credentials;
     private readonly IServer _server;
 
     /// <summary>Creates the handler.</summary>
-    public GatewaySelfCallHandler(GatewayInternalCredential credential, IServer server)
+    public GatewaySelfCallHandler(GatewayInternalCredential credential, GatewayCredentialFilter credentials, IServer server)
     {
         _credential = credential;
+        _credentials = credentials;
         _server = server;
     }
 
@@ -48,14 +58,16 @@ internal sealed class GatewaySelfCallHandler : DelegatingHandler
 
     private void AddCredentialToSelfCall(HttpRequestMessage request)
     {
-        if (request.Headers.NonValidated.Contains(AuthorizationHeader) ||
-            request.Headers.NonValidated.Contains(ApiKeyAuthenticationHandler.HeaderName))
+        if (request.Headers.NonValidated.Contains(ApiKeyAuthenticationHandler.HeaderName) ||
+            !IsSelfTarget(request.RequestUri, ListeningAddresses(_server)))
         {
             return;
         }
 
-        if (IsSelfTarget(request.RequestUri, ListeningAddresses(_server)))
+        if (!request.Headers.NonValidated.TryGetValues(AuthorizationHeader, out var authorization))
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _credential.Key);
+        else if (!_credentials.IsGatewayAuthorization(authorization.ToString()))
+            request.Headers.TryAddWithoutValidation(ApiKeyAuthenticationHandler.HeaderName, _credential.Key);
     }
 
     /// <summary>The addresses the server is bound to (empty until it has started).</summary>

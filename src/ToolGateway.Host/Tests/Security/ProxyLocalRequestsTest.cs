@@ -125,6 +125,13 @@ public sealed class ProxyLocalRequestsTest : IPluginTest<ProxyGatewayMarker>
             var (selfStatus, selfEcho) = await SendAsync(self);
             Check(selfStatus == HttpStatusCode.OK && selfEcho is { Authorization: false, ApiKey: false },
                 $"The self client's /proxy request returned {(int)selfStatus} ({selfEcho}); expected 200 with no credential at the backend");
+
+            // 4. The API Tester with a custom backend Authorization: the self client authenticates the gateway hop with
+            //    X-API-Key, which the proxy strips, and the backend receives only its own header.
+            var (testerStatus, testerEcho) = await SendAsync(self, ("Authorization", BackendBasic));
+            Check(testerStatus == HttpStatusCode.OK && testerEcho is { Authorization: true, ApiKey: false },
+                $"The self client's /proxy request with a backend Basic credential returned {(int)testerStatus} ({testerEcho}); " +
+                "expected 200 with only the backend's Authorization at the backend");
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {

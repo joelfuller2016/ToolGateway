@@ -13,10 +13,14 @@ namespace ToolGateway.Host.Tests.Security;
 /// that only the <see cref="GatewayHttpClients.Self"/> client carries the gateway's internal credential, and only to the
 /// gateway's own address and port: the default factory client, another named client, and a plain
 /// <see cref="HttpClient"/> never carry it, even to the gateway itself, and the self client never sends it to the
-/// other service, directly or through a redirect from the gateway.
+/// other service and follows no redirect. A request carrying a backend's own Authorization (the API Tester's custom
+/// header) is authenticated with X-API-Key instead, and a gateway credential the caller set is never replaced.
 /// </summary>
 public sealed class InternalSelfCallTest : IPluginTest<ProxyGatewayMarker>
 {
+    // A credential for a proxied backend (user "upstream"), never read by the gateway.
+    private const string BackendBasic = "Basic dXBzdHJlYW06c2VjcmV0";
+
     public string TestName => "auth-internal-self-call";
     public string Description => "Only the gateway's self client carries the internal credential, and only to the gateway's own address and port";
     public TestCategory Category => TestCategory.Integration;
@@ -91,26 +95,68 @@ public sealed class InternalSelfCallTest : IPluginTest<ProxyGatewayMarker>
             var own = await self.GetFromJsonAsync<CredentialEcho>($"{gatewayAddress}/echo", ct);
             Check(own is { Authorization: true, ApiKey: false }, $"The self client did not send the credential to the gateway's own address ({own})");
 
-            // 3. ...and only there: never to another port, directly or through a redirect from the gateway.
+            // 3. ...and only there: never to another port, and the self client follows no redirect at all, so nothing is
+            //    sent on to the redirect's target, with or without a backend Authorization header.
             var direct = await self.GetFromJsonAsync<CredentialEcho>($"{otherAddress}/echo", ct);
             Check(direct is { Authorization: false, ApiKey: false }, $"The self client sent a credential to another local port ({direct})");
-            using (var redirected = await self.GetAsync($"{gatewayAddress}/to-other", ct))
+            foreach (var backendAuthorization in new[] { null, BackendBasic })
             {
-                var echo = redirected.IsSuccessStatusCode ? await redirected.Content.ReadFromJsonAsync<CredentialEcho>(ct) : null;
-                Check(echo is { Authorization: false, ApiKey: false },
-                    $"A redirect from the gateway to another port carried a credential or failed ({(int)redirected.StatusCode}, {echo})");
+                using var request = new HttpRequestMessage(HttpMethod.Get, "/to-other");
+                if (backendAuthorization is not null)
+                    request.Headers.TryAddWithoutValidation("Authorization", backendAuthorization);
+                using var redirected = await self.SendAsync(request, ct);
+                Check(redirected.StatusCode == HttpStatusCode.Redirect && redirected.Headers.Location?.ToString() == $"{otherAddress}/echo",
+                    $"The self client followed a redirect from the gateway or did not return it ({(int)redirected.StatusCode}, " +
+                    $"{(backendAuthorization is null ? "no" : "a backend")} Authorization)");
             }
 
-            // 4. A credential the caller set is never replaced: an unknown key is still rejected.
-            using (var request = new HttpRequestMessage(HttpMethod.Get, $"{gatewayAddress}/internal"))
+            // 4. With a backend's own Authorization (the API Tester's custom header), the gateway hop is authenticated
+            //    with X-API-Key instead, and the backend header stays as it is.
+            using (var request = new HttpRequestMessage(HttpMethod.Get, "/internal"))
             {
-                request.Headers.TryAddWithoutValidation(ApiKeyAuthenticationHandler.HeaderName, ApiKeyHasher.GenerateKey());
+                request.Headers.TryAddWithoutValidation("Authorization", BackendBasic);
+                using var response = await self.SendAsync(request, ct);
+                var principal = await response.Content.ReadAsStringAsync(ct);
+                Check(response.StatusCode == HttpStatusCode.OK && principal == GatewayInternalCredential.PrincipalName,
+                    $"A self-call carrying a backend's Basic credential returned {(int)response.StatusCode} as '{principal}', " +
+                    $"expected 200 as {GatewayInternalCredential.PrincipalName} with loopback trust off");
+            }
+
+            using (var request = new HttpRequestMessage(HttpMethod.Get, "/echo"))
+            {
+                request.Headers.TryAddWithoutValidation("Authorization", BackendBasic);
+                using var response = await self.SendAsync(request, ct);
+                var echo = await response.Content.ReadFromJsonAsync<CredentialEcho>(ct);
+                Check(echo is { Authorization: true, ApiKey: true },
+                    $"A self-call carrying a backend's Basic credential did not keep it and add X-API-Key ({echo})");
+            }
+
+            // 5. A gateway credential the caller set is never replaced: an unknown key, in X-API-Key or as a bearer
+            //    gateway key, is still rejected.
+            foreach (var (header, value) in new[]
+                     {
+                         (ApiKeyAuthenticationHandler.HeaderName, ApiKeyHasher.GenerateKey()),
+                         ("Authorization", $"Bearer {ApiKeyHasher.GenerateKey()}")
+                     })
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, "/internal");
+                request.Headers.TryAddWithoutValidation(header, value);
                 using var response = await self.SendAsync(request, ct);
                 Check(response.StatusCode == HttpStatusCode.Unauthorized,
-                    $"A self-call with the caller's own unknown X-API-Key returned {(int)response.StatusCode}, expected 401");
+                    $"A self-call with the caller's own unknown gateway credential in {header} returned {(int)response.StatusCode}, expected 401");
             }
 
-            // 5. Which targets count as this gateway, and the base address, for the addresses Kestrel reports.
+            // Which Authorization values count as a gateway credential, so the self client leaves them alone.
+            var apiKeysOnly = new GatewayCredentialFilter(jwtEnabled: false);
+            var withJwt = new GatewayCredentialFilter(jwtEnabled: true);
+            Check(apiKeysOnly.IsGatewayAuthorization($"Bearer {ApiKeyHasher.GenerateKey()}") && withJwt.IsGatewayAuthorization($"Bearer {ApiKeyHasher.GenerateKey()}"),
+                "A bearer gateway key was not treated as a gateway credential");
+            Check(!apiKeysOnly.IsGatewayAuthorization("Bearer upstream-token") && withJwt.IsGatewayAuthorization("Bearer upstream-token"),
+                "A bearer token was not judged by whether JWT is enabled");
+            Check(!apiKeysOnly.IsGatewayAuthorization(BackendBasic) && !withJwt.IsGatewayAuthorization(BackendBasic) && !withJwt.IsGatewayAuthorization(null),
+                "A Basic or missing Authorization was treated as a gateway credential");
+
+            // 6. Which targets count as this gateway, and the base address, for the addresses Kestrel reports.
             var port = new Uri(gatewayAddress).Port;
             string[] ipv4 = [$"http://127.0.0.1:{port}"];
             foreach (var (target, addresses, expected) in new (string Target, string[] Addresses, bool Expected)[]

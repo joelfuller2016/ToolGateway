@@ -67,6 +67,9 @@ public static class GatewayAuthExtensions
                 if (server is not null && GatewaySelfCallHandler.LoopbackBaseAddress(GatewaySelfCallHandler.ListeningAddresses(server)) is { } baseAddress)
                     client.BaseAddress = baseAddress;
             })
+            // No automatic redirects, so the internal credential never follows one to another host, whichever header
+            // carries it.
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
             .AddHttpMessageHandler<GatewaySelfCallHandler>();
 
         var jwtEnabled = !string.IsNullOrWhiteSpace(authOptions.Jwt?.Authority);

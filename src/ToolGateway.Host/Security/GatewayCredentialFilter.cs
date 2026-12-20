@@ -57,8 +57,16 @@ public sealed class GatewayCredentialFilter
         if (request.Headers.ContainsKey(ApiKeyAuthenticationHandler.HeaderName))
             return false;
 
-        var authorization = request.Headers.Authorization.ToString();
-        if (!authorization.StartsWith(BearerPrefix, StringComparison.OrdinalIgnoreCase))
+        return IsGatewayAuthorization(request.Headers.Authorization.ToString());
+    }
+
+    /// <summary>
+    /// True when an <c>Authorization</c> value is one the gateway authenticates with when no <c>X-API-Key</c> is sent:
+    /// a bearer gateway key, or, with JWT enabled, any bearer token.
+    /// </summary>
+    internal bool IsGatewayAuthorization(string? authorization)
+    {
+        if (authorization is null || !authorization.StartsWith(BearerPrefix, StringComparison.OrdinalIgnoreCase))
             return false;
 
         return JwtEnabled || ApiKeyHasher.IsGatewayKey(authorization[BearerPrefix.Length..].Trim());
