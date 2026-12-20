@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 from import_mcpo_catalog import CatalogError, convert, write_private_output
 
 SCRIPT = Path(__file__).with_name("import_mcpo_catalog.py")
@@ -254,6 +255,32 @@ class CatalogImportTests(unittest.TestCase):
         self.assertIn("mcpServers entry 2: Use an HTTP(S) URL", process.stderr)
         self.assertNotIn("fixture-secret", process.stdout + process.stderr)
         self.assertNotIn("secret-name", process.stdout + process.stderr)
+
+    def test_cli_creates_no_file_for_text_utf8_cannot_carry(self):
+        # json.load accepts an escaped unpaired surrogate, but the UTF-8 catalog cannot encode it.
+        process, output = run_cli('{"mcpServers": {"files": {"command": "server", "env": {"TOKEN": "fixture-secret"}, '
+                                  '"args": ["\\ud800"]}}}')
+        self.assertEqual(process.returncode, 2)
+        self.assertIsNone(output)
+        self.assertIn("not valid Unicode", process.stderr)
+        self.assertNotIn("fixture-secret", process.stdout + process.stderr)
+
+    def test_failed_write_removes_the_new_file(self):
+        real_open = Path.open
+
+        def open_then_fail(path, *args, **kwargs):
+            handle = real_open(path, *args, **kwargs)
+            handle.write = mock.Mock(side_effect=OSError("disk full"))
+            return handle
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "catalog.json"
+            with mock.patch.object(Path, "open", open_then_fail), self.assertRaises(OSError):
+                write_private_output(target, {"Plugins": {"ToolAgent": {"McpServers": []}}})
+            self.assertFalse(target.exists())
+            # Nothing is left behind, so the same path can be used again.
+            write_private_output(target, {"Plugins": {"ToolAgent": {"McpServers": []}}})
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"Plugins": {"ToolAgent": {"McpServers": []}}})
 
     def test_cli_rejects_repeated_json_keys(self):
         # json.load keeps only the last occurrence, which would drop a server or a restriction unseen.

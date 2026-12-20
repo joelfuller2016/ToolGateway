@@ -243,9 +243,20 @@ def write_private_output(path, document):
         raise ValueError("Credential-bearing configuration must be outside a Git checkout")
     if not path.parent.is_dir():
         raise ValueError("Create a protected output directory first")
-    with path.open("x", encoding="utf-8") as output:
-        json.dump(document, output, indent=2, ensure_ascii=False)
-        output.write("\n")
+    # Serialize and encode before the file exists: json.load accepts escaped unpaired surrogates that UTF-8 cannot carry.
+    text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise CatalogError("The catalog has text that is not valid Unicode, such as an unpaired surrogate escape") from None
+    output = path.open("x", encoding="utf-8")  # exclusive: from here on the file is this run's own
+    try:
+        with output:
+            output.write(text)
+    except BaseException:
+        # Leave no partial credential-bearing file, which would also block a retry with the same path.
+        path.unlink(missing_ok=True)
+        raise
 
 
 def main():
