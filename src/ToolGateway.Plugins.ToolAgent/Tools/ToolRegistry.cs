@@ -111,24 +111,33 @@ public sealed class ToolRegistry : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ThrowIfDisposed();
 
-        var entry = await ResolveAsync(name, ct).ConfigureAwait(false);
-        var args = ParseArguments(entry.Descriptor, arguments);
-
+        // One budget covers the whole invocation: resolving the name, which can wait for a catalog refresh, and the call.
         var sw = Stopwatch.StartNew();
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(_config.ToolCallTimeoutSeconds));
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(_config.ToolCallTimeoutSeconds));
+
+        CatalogEntry entry;
+        try
+        {
+            entry = await ResolveAsync(name, deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return TimedOut(name, sw);
+        }
+
+        var args = ParseArguments(entry.Descriptor, arguments);
 
         SourceToolResult raw;
         try
         {
-            raw = await entry.Source.CallToolAsync(entry.Descriptor.OriginalName, args, timeout.Token).ConfigureAwait(false);
+            // Resolution may have used up the budget; a tool operation is never started after it has expired.
+            deadline.Token.ThrowIfCancellationRequested();
+            raw = await entry.Source.CallToolAsync(entry.Descriptor.OriginalName, args, deadline.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            sw.Stop();
-            _logger.LogWarning("Tool {Tool} timed out after {Timeout}s", name, _config.ToolCallTimeoutSeconds);
-            return new ToolInvocationResult(name, true,
-                $"Tool call timed out after {_config.ToolCallTimeoutSeconds} seconds.", false, sw.Elapsed);
+            return TimedOut(name, sw);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -142,6 +151,14 @@ public sealed class ToolRegistry : IAsyncDisposable
         sw.Stop();
         var (content, truncated) = Truncate(raw.Text, _config.MaxResultChars);
         return new ToolInvocationResult(name, raw.IsError, content, truncated, sw.Elapsed);
+    }
+
+    private ToolInvocationResult TimedOut(string name, Stopwatch sw)
+    {
+        sw.Stop();
+        _logger.LogWarning("Tool {Tool} timed out after {Timeout}s", name, _config.ToolCallTimeoutSeconds);
+        return new ToolInvocationResult(name, true,
+            $"Tool call timed out after {_config.ToolCallTimeoutSeconds} seconds.", false, sw.Elapsed);
     }
 
     /// <inheritdoc />
