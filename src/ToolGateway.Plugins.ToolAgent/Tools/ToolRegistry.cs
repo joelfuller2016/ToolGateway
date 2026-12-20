@@ -176,11 +176,15 @@ public sealed class ToolRegistry : IAsyncDisposable
         {
             // Resolution may have used up the budget; a tool operation is never started after it has expired.
             deadline.Token.ThrowIfCancellationRequested();
-            call = entry.Source.CallToolAsync(entry.Descriptor.OriginalName, args, deadline.Token);
 
-            // The wait is bounded as well as the token, so a source that ignores it, or is slow to clean up after it
-            // (for example while reconnecting to a server that does not answer), cannot hold the call past its budget.
+            // The call runs on its own task, so the source's synchronous work (the stdio transport starts its server
+            // process synchronously while reconnecting) cannot hold this wait. The wait is bounded as well as the
+            // token, so a source that ignores it, or is slow to clean up after it, cannot hold the call past its budget.
+            call = Task.Run(() => entry.Source.CallToolAsync(entry.Descriptor.OriginalName, args, deadline.Token), deadline.Token);
             raw = await call.WaitAsync(deadline.Token).ConfigureAwait(false);
+
+            // A result that arrived only as the budget ran out does not count.
+            deadline.Token.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
         {
@@ -388,10 +392,13 @@ public sealed class ToolRegistry : IAsyncDisposable
         string? error = null;
         try
         {
-            // The wait is bounded as well as the token: a source that ignores the token, or is slow to clean up after
-            // it, is recorded as failed at its timeout.
-            listing = source.ListToolsAsync(timeout.Token);
+            // The listing runs on its own task, so the source's synchronous work (the stdio transport starts its server
+            // process synchronously while connecting) cannot hold this wait or the other sources. The wait is bounded
+            // as well as the token: a source that ignores the token, or is slow to clean up after it, is recorded as
+            // failed at its timeout, and a listing that arrived only as the timeout fired does not count.
+            listing = Task.Run(() => source.ListToolsAsync(timeout.Token), timeout.Token);
             tools = await listing.WaitAsync(timeout.Token).ConfigureAwait(false);
+            timeout.Token.ThrowIfCancellationRequested();
         }
         catch (Exception ex)
         {

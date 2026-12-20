@@ -1,15 +1,20 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
+using ToolGateway.Plugins.ToolAgent.HealthChecks;
 using ToolGateway.Plugins.ToolAgent.Tools;
 
 namespace ToolGateway.Plugins.ToolAgent.Tests;
 
 /// <summary>
 /// Verifies sources cannot spend each other's time: resolving a tool consults only the source that owns it, so a
-/// stalled unrelated source costs calls nothing, even with ToolListCacheSeconds 0.
+/// stalled unrelated source costs calls nothing, even with ToolListCacheSeconds 0; and synchronous work in a source
+/// (as when the stdio transport starts a process) holds neither the health probe, the other sources' listings, nor a
+/// call past its deadline.
 /// </summary>
 public sealed class ToolSourceIsolationTest : IPluginTest<ToolAgentPlugin>
 {
@@ -55,6 +60,44 @@ public sealed class ToolSourceIsolationTest : IPluginTest<ToolAgentPlugin>
         finally
         {
             stalledGate.TrySetResult();
+        }
+
+        // --- A source that blocks synchronously holds neither the health probe nor the other sources ----------
+        var probeConfig = new ToolAgentConfig { ToolCallTimeoutSeconds = 30, HealthCheckTimeoutSeconds = 1 };
+        var plugin = new ToolAgentPlugin(NullLogger<ToolAgentPlugin>.Instance);
+        await plugin.InitializeAsync(probeConfig, ct);
+        var blocking = new FakeToolSource("blocking", [new SourceTool("slow", null, default)]) { ListBlocksFor = TimeSpan.FromMilliseconds(1800) };
+        var quick = new FakeToolSource("quick", [new SourceTool("ping", null, default)]);
+        await using (var registry = new ToolRegistry([blocking, quick], probeConfig, NullLogger<ToolRegistry>.Instance, TimeProvider.System))
+        {
+            var probe = Stopwatch.StartNew();
+            var health = await new McpServersHealthCheck(registry, plugin, Options.Create(probeConfig)).CheckHealthAsync(new HealthCheckContext(), ct);
+            probe.Stop();
+            Check(probe.Elapsed < TimeSpan.FromSeconds(1.5),
+                $"A source that blocked synchronously for 1.8s held a 1s health probe for {probe.Elapsed.TotalSeconds:0.00}s");
+            Check(health.Status == HealthStatus.Degraded &&
+                  health.Description?.Contains("1/2", StringComparison.Ordinal) == true &&
+                  health.Description.Contains("not answering: blocking", StringComparison.Ordinal),
+                $"Expected Degraded with the other source listed and 'blocking' named, got {health.Status}: {health.Description}");
+            await registry.GetCatalogAsync(false, ct); // let the blocked listing finish before disposal
+        }
+
+        // --- A call that blocks synchronously does not run past its deadline -----------------------------------
+        var syncCall = new FakeToolSource("sync", [new SourceTool("work", "Blocks its thread for 1.8s", default)], call: (_, _, _) =>
+        {
+            Thread.Sleep(TimeSpan.FromMilliseconds(1800));
+            return Task.FromResult(new SourceToolResult(false, "late success"));
+        });
+        await using (var registry = new ToolRegistry([syncCall], new ToolAgentConfig { ToolCallTimeoutSeconds = 1 },
+                         NullLogger<ToolRegistry>.Instance, TimeProvider.System))
+        {
+            await registry.GetCatalogAsync(false, ct);
+            var wall = Stopwatch.StartNew();
+            var result = await registry.InvokeAsync("sync__work", Json("{}"), ct);
+            wall.Stop();
+            Check(result.IsError && result.Content.Contains("timed out after 1 seconds", StringComparison.Ordinal) &&
+                  wall.Elapsed < TimeSpan.FromSeconds(1.5),
+                $"A call that blocked synchronously for 1.8s returned '{result.Content}' after {wall.Elapsed.TotalSeconds:0.00}s with a 1s budget");
         }
 
         sw.Stop();
