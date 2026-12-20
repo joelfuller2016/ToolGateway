@@ -2,9 +2,12 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import subprocess
+import tempfile
 import threading
 import unittest
-from stage_dell_agent import candidate_config
+from unittest import mock
+from stage_dell_agent import candidate_config, publish_release
 from verify_remote_agent import extract_stream, validate_base, verify
 
 
@@ -22,6 +25,23 @@ class CandidateTests(unittest.TestCase):
         for name, plugin in config["Plugins"].items():
             if name != "ToolAgent":
                 self.assertFalse(plugin["DaemonAutoStart"] or plugin["ContainerAutoStart"] or plugin["AutoStart"])
+
+    def test_publish_restores_before_creating_the_candidate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target, steps = Path(folder) / "candidate", []
+            with mock.patch("subprocess.run", lambda command, **_: steps.append((command[:2], target.exists()))):
+                publish_release(Path(folder), target)
+            self.assertEqual([(["dotnet", "restore"], False), (["dotnet", "publish"], True)],
+                             [step for step in steps if step[0][0] == "dotnet"])
+
+    def test_failed_restore_leaves_no_candidate_directory(self):
+        def fail(command, **_):
+            raise subprocess.CalledProcessError(1, command)
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch("subprocess.run", fail):
+            with self.assertRaises(subprocess.CalledProcessError):
+                publish_release(Path(folder), Path(folder) / "candidate")
+            self.assertFalse((Path(folder) / "candidate").exists())
 
     def test_client_rejects_insecure_remote_or_credential_urls(self):
         for value in ["http://192.0.2.1/v1", "https://user:secret@example.com/v1", "https://example.com/v1?token=secret", "https://example.com/"]:

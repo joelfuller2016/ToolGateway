@@ -19,11 +19,14 @@ adapter and dependency. Optional plugins and independent startup flags stay disa
 ## Stage and validate a revision
 
 From a clean checkout, use a full 40-character commit SHA and a **new** output
-directory outside Git. The helper restricts directory access before writing secrets,
-publishes the Release binaries, generates a chat-only client key, and records the
-revision plus assembly hashes. It never starts a server or changes Funnel/boot tasks.
-The directory contains outbound credentials: retain its restricted permissions and
-do not copy it into a repository or a public report.
+directory outside Git. The helper restores the revision's NuGet packages before it
+creates that directory, so a fresh checkout works and a failed restore leaves nothing
+behind. It then restricts directory access before writing secrets, publishes the
+Release binaries, generates a chat-only client key, and records the revision plus
+assembly hashes. It never starts a server or changes Funnel/boot tasks. If publishing
+fails, read `publish.log` in the directory, then delete it or choose another new
+directory before retrying. The directory contains outbound credentials: retain its
+restricted permissions and do not copy it into a repository or a public report.
 
 ```powershell
 $taskRevision = (git rev-parse HEAD).Trim()

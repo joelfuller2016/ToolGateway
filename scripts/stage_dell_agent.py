@@ -8,6 +8,9 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+import sys
+
+PROJECT = "src/ToolGateway.Host/ToolGateway.Host.csproj"
 
 
 def candidate_config(template, root, router_token, mcp_token, client_key, port=5235):
@@ -48,6 +51,16 @@ def private_directory(path):
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def publish_release(repo, target):
+    # A fresh checkout has no obj/project.assets.json, which --no-restore requires. Restoring before the
+    # directory exists means a failed restore leaves nothing behind to block a retry with the same path.
+    subprocess.run(["dotnet", "restore", PROJECT], cwd=repo, check=True, stdout=sys.stderr)
+    private_directory(target)
+    with (target / "publish.log").open("w", encoding="utf-8") as output:
+        subprocess.run(["dotnet", "publish", PROJECT, "-c", "Release", "--no-restore", "--nologo", "-o", str(target)],
+                       cwd=repo, check=True, stdout=output, stderr=subprocess.STDOUT)
+
+
 def runtime_environment():
     # Candidate settings must not inherit production credential/listener overrides.
     prefixes = ("auth__", "mcp__", "plugins__", "proxy__", "kestrel__", "aspnetcore_")
@@ -80,11 +93,7 @@ def main():
     mcp_token = json.loads(args.gateway_secrets_file.read_text(encoding="utf-8-sig"))["gateway_token"]
     if not router_token or not isinstance(mcp_token, str) or not mcp_token.strip():
         parser.error("Required outbound credentials are empty")
-    private_directory(target)
-    with (target / "publish.log").open("w", encoding="utf-8") as output:
-        subprocess.run(["dotnet", "publish", "src/ToolGateway.Host/ToolGateway.Host.csproj", "-c", "Release",
-                        "--no-restore", "--nologo", "-o", str(target)], cwd=repo, check=True,
-                       stdout=output, stderr=subprocess.STDOUT)
+    publish_release(repo, target)
     client_key = "tgk_" + secrets.token_hex(32)
     template = json.loads((repo / "src/ToolGateway.Host/appsettings.json").read_text(encoding="utf-8-sig"))
     config = candidate_config(template, target, router_token, mcp_token, client_key, args.port)
