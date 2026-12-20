@@ -184,6 +184,15 @@ class CatalogImportTests(unittest.TestCase):
                                           "two": {"command": "server", "env": {"DATA_ROOT": "y"}}}})["Plugins"]["ToolAgent"]["McpServers"]
         self.assertEqual([entry["Environment"] for entry in catalog], [{"Data_Root": "x"}, {"DATA_ROOT": "y"}])
 
+    def test_stdio_cwd_must_be_absolute(self):
+        # mcpo resolved a relative cwd against the folder it started in; ToolGateway would resolve it against its own.
+        absolute = str(Path(Path.cwd().anchor, "work", "files"))
+        entry = convert({"mcpServers": {"files": {"command": "server", "cwd": absolute}}})["Plugins"]["ToolAgent"]["McpServers"][0]
+        self.assertEqual(entry["WorkingDirectory"], absolute)
+        for cwd in ["workspace", "./workspace", "..\\workspace", "~/workspace", "C:workspace", "\\workspace", ""]:
+            with self.subTest(cwd=cwd), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"files": {"command": "server", "cwd": cwd}}})
+
     def test_null_cwd_and_headers_count_as_omitted(self):
         # mcpo's validator accepts both and treats them like missing keys.
         local = convert({"mcpServers": {"local": {"command": "server", "cwd": None}}})["Plugins"]["ToolAgent"]["McpServers"][0]
