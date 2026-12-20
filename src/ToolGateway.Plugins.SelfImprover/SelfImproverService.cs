@@ -472,7 +472,7 @@ public sealed partial class SelfImproverService : IDisposable
 
         var model = await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
         if (request.Mode == "sourced")
-            return await ResearchFromSourcesAsync(request, model, ct);
+            return await ResearchFromSourcesAsync(request, model, sw, ct);
 
         try
         {

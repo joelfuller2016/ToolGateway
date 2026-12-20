@@ -43,6 +43,13 @@ IDs such as `(S2)`, and URLs of any scheme in any case, or `www.` addresses. A
 numeric citation such as `[1]`, or a summary that cites no source ID, also falls
 back to the excerpts.
 
+Each sourced request that passes input checks records one `research` process log
+entry, shown under Recent Research: duration, model and token usage, the
+retrieval status, summary kind and source counts, and the model summary when it
+passed the citation checks. Retrieved source text, source URLs and backend error
+details stay out of it; a failure records a stable code such as
+`retrieval_failed`.
+
 Source text is supplied as untrusted data. Source references show provenance;
 they do not certify every factual claim or entailment in a generated summary.
 The API remains under the gateway's existing internal/admin policy. Model and

@@ -63,6 +63,7 @@ public class ResearchDataFake : DispatchProxy
 {
     public int CacheReads { get; private set; }
     public Dictionary<string, string> Settings { get; set; } = [];
+    public List<object?[]> Logs { get; } = [];
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
         if (method!.Name == "GetSettingsAsync") return Task.FromResult(new Dictionary<string, string>(Settings));
@@ -71,7 +72,7 @@ public class ResearchDataFake : DispatchProxy
             CacheReads++;
             return Task.FromResult(new List<ResearchResultDto> { new(1, "topic", "zerorouter", "Old generated summary", 1, DateTime.UtcNow) });
         }
-        if (method.Name == "LogProcessAsync") return Task.CompletedTask;
+        if (method.Name == "LogProcessAsync") { Logs.Add(args!); return Task.CompletedTask; }
         if (method.Name == "SaveResearchAsync") return Task.FromResult(2);
         throw new InvalidOperationException("Unexpected data operation in provenance test");
     }
