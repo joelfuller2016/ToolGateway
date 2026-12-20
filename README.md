@@ -54,3 +54,9 @@ hosted daemons or containers also require their `DaemonAutoStart`,
 
 For the Dell deployment, the host runs on `http://127.0.0.1:5234`; ZeroRouter
 forwards authenticated `/mcp` requests and keeps the remaining host routes local.
+
+## Local assistant integration
+
+See [component ownership and deployment boundaries](docs/COMPONENT_OWNERSHIP.md)
+for the remote agent request path and responsibilities shared with ZeroRouter,
+Ollama, Open WebUI and KanbanFlow.
