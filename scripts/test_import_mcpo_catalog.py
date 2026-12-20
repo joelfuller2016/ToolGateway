@@ -42,6 +42,20 @@ class CatalogImportTests(unittest.TestCase):
                     "Plugins"]["ToolAgent"]["McpServers"][0]
                 self.assertEqual((entry["Transport"], entry["Url"]), ("Http", "https://example.com/mcp"))
 
+    def test_declared_type_must_match_the_connection_fields(self):
+        # mcpo requires a url for sse and streamable-http, so these are malformed, not local processes to launch.
+        for source in [{"type": "sse", "command": "server"}, {"type": "streamable-http", "command": "server"},
+                       {"type": "streamablehttp", "command": "server"}, {"type": "websocket", "command": "server"},
+                       {"type": "stdio", "url": "https://example.com/mcp"}, {"type": 5, "url": "https://example.com/mcp"}]:
+            with self.subTest(source=source), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"bad": source}})
+        # A missing or null type means stdio for a command and SSE for a url, as in mcpo.
+        for source, transport in [({"type": "stdio", "command": "server"}, "Stdio"), ({"type": None, "command": "server"}, "Stdio"),
+                                  ({"type": None, "url": "https://example.com/mcp"}, "Http")]:
+            with self.subTest(source=source):
+                self.assertEqual(convert({"mcpServers": {"ok": source}})["Plugins"]["ToolAgent"]["McpServers"][0]["Transport"],
+                                 transport)
+
     def test_http_urls_are_limited_to_what_tool_agent_accepts(self):
         for url in ["https://example.com/mcp", "HTTPS://Example.com:8443/mcp", "https://example.com:/mcp",
                     "http://localhost:8000/mcp", "http://LOCALHOST/mcp", "http://127.0.0.1:8000/mcp",

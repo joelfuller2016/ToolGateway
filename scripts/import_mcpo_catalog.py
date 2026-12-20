@@ -74,7 +74,11 @@ def convert_source(name, source):
     if "command" in source and "url" in source:
         raise CatalogError("Choose command or URL for each server")
     item = {"Name": name, "Enabled": True}
+    declared = source.get("type")
     if "command" in source:
+        # mcpo requires a url for sse and streamable-http: such an entry is malformed, not a process to launch.
+        if declared not in (None, "stdio"):
+            raise CatalogError("A server with a command must have no type or type stdio")
         if not isinstance(source["command"], str) or not source["command"].strip():
             raise CatalogError("Stdio command must be nonempty")
         arguments = source.get("args", [])
@@ -88,8 +92,8 @@ def convert_source(name, source):
         item["Environment"] = string_map(source.get("env", {}))
     elif "url" in source:
         http_endpoint(source["url"])
-        transport = source.get("type", "http")
-        if transport not in REMOTE_TYPES:
+        # mcpo reads a url without a type as SSE.
+        if declared is not None and declared not in REMOTE_TYPES:
             raise CatalogError("Unsupported HTTP transport")
         item.update(Transport="Http", Url=source["url"], Headers=string_map(source.get("headers", {})))
     else:
