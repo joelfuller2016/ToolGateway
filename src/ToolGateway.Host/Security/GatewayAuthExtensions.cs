@@ -216,19 +216,30 @@ public static class GatewayAuthExtensions
     }
 
     /// <summary>
-    /// Reports <c>Auth:ApiKeys</c> entries that are configured but missing from the bound list. The configuration
-    /// binder silently skips a list element whose properties cannot be converted (for example an <c>Enabled</c>
-    /// that is not true or false, or an <c>ExpiresAt</c> that is not a date) and an element that is a single value,
-    /// so the key would disappear without an error. Values are not repeated in the messages, because a misplaced
-    /// value can be a plaintext key.
+    /// Reports <c>Auth:ApiKeys</c> configuration that the binder leaves out of the bound list without an error: the
+    /// list itself given as one value (for example a JSON array in a single <c>Auth__ApiKeys</c> environment
+    /// variable), a list element whose properties cannot be converted (for example an <c>Enabled</c> that is not true
+    /// or false, or an <c>ExpiresAt</c> that is not a date), and an element that is a single value. Otherwise those
+    /// keys would disappear silently. Values are not repeated in the messages, because a misplaced value can be a
+    /// plaintext key.
     /// </summary>
     private static List<string> FindUnreadableApiKeys(IConfiguration section, int boundCount)
     {
-        var entries = section.GetSection(nameof(GatewayAuthOptions.ApiKeys)).GetChildren().ToList();
+        var apiKeys = section.GetSection(nameof(GatewayAuthOptions.ApiKeys));
         var errors = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(apiKeys.Value))
+        {
+            errors.Add("ApiKeys is a single value rather than a list of entries (for example a JSON array in one " +
+                       "Auth__ApiKeys environment variable); set each entry's properties separately, such as " +
+                       "Auth__ApiKeys__0__Name and Auth__ApiKeys__0__KeyHash");
+        }
+
+        var entries = apiKeys.GetChildren().ToList();
         if (entries.Count == boundCount)
             return errors;
 
+        var unreadable = 0;
         foreach (var entry in entries)
         {
             var problem = DescribeUnreadableEntry(entry);
@@ -238,9 +249,10 @@ public static class GatewayAuthExtensions
             var name = entry[nameof(ApiKeyEntry.Name)];
             var label = string.IsNullOrWhiteSpace(name) ? $"ApiKeys[{entry.Key}]" : $"ApiKeys[{entry.Key}] ('{name}')";
             errors.Add($"{label}: could not be read because {problem}");
+            unreadable++;
         }
 
-        if (errors.Count == 0)
+        if (unreadable == 0)
             errors.Add($"ApiKeys: {entries.Count} entries are configured but only {boundCount} could be read");
 
         return errors;

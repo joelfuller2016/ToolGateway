@@ -7,9 +7,10 @@ using ToolGateway.Host.Services;
 namespace ToolGateway.Host.Tests.Security;
 
 /// <summary>
-/// Checks that <c>Auth:ApiKeys</c> entries the configuration binder cannot read (a non-boolean <c>Enabled</c>, an
-/// invalid <c>ExpiresAt</c>, a single value instead of an object) stop startup and are rejected on reload, instead of
-/// being dropped without an error, and that the messages name the entry without repeating its values.
+/// Checks that <c>Auth:ApiKeys</c> configuration the binder cannot read (a non-boolean <c>Enabled</c>, an invalid
+/// <c>ExpiresAt</c>, an entry that is a single value, or the whole list given as one value) stops startup and is
+/// rejected on reload, instead of being dropped without an error, and that the messages name the entry without
+/// repeating its values.
 /// </summary>
 public sealed class ApiKeyConfigurationBindingTest : IPluginTest<ProxyGatewayMarker>
 {
@@ -47,12 +48,16 @@ public sealed class ApiKeyConfigurationBindingTest : IPluginTest<ProxyGatewayMar
         Dictionary<string, string?> Merge(params Dictionary<string, string?>[] parts) =>
             parts.SelectMany(p => p).ToDictionary(p => p.Key, p => p.Value);
 
+        // The whole list as one value, as a JSON array in a single Auth__ApiKeys environment variable gives it.
+        var listAsOneValue = $$"""[{"Name":"env-client","KeyHash":"{{hash}}","Scopes":["chat"]}]""";
+
         var unreadable = new (string Label, Dictionary<string, string?> Settings, string Expected, string Hidden)[]
         {
             ("an invalid ExpiresAt", Entry(0, "client-a", ("ExpiresAt", "not-a-date")), "ApiKeys[0] ('client-a')", "not-a-date"),
             ("a non-boolean Enabled", Entry(0, "client-a", ("Enabled", "maybe")), "ApiKeys[0] ('client-a')", "maybe"),
             ("an unreadable second entry", Merge(Entry(0, "client-a"), Entry(1, "client-b", ("Enabled", "yes please"))), "ApiKeys[1] ('client-b')", "yes please"),
-            ("a single value instead of an object", new() { ["Auth:ApiKeys:0"] = plaintextKey }, "ApiKeys[0]", plaintextKey)
+            ("a single value instead of an object", new() { ["Auth:ApiKeys:0"] = plaintextKey }, "ApiKeys[0]", plaintextKey),
+            ("the whole list as one value", new() { ["Auth:ApiKeys"] = listAsOneValue }, "ApiKeys is a single value", hash)
         };
 
         foreach (var (label, settings, expected, hidden) in unreadable)
@@ -75,8 +80,9 @@ public sealed class ApiKeyConfigurationBindingTest : IPluginTest<ProxyGatewayMar
             // Reload: the validator reads the live section and rejects options that lost the entry while binding.
             var section = configuration.GetSection(GatewayAuthOptions.SectionName);
             var bound = section.Get<GatewayAuthOptions>() ?? new GatewayAuthOptions();
-            var settingsCount = section.GetSection(nameof(GatewayAuthOptions.ApiKeys)).GetChildren().Count();
-            Check(bound.ApiKeys.Count < settingsCount, $"The binder kept every entry for {label}; the case no longer exercises a dropped entry");
+            var apiKeys = section.GetSection(nameof(GatewayAuthOptions.ApiKeys));
+            var configured = apiKeys.GetChildren().Count() + (string.IsNullOrWhiteSpace(apiKeys.Value) ? 0 : 1);
+            Check(bound.ApiKeys.Count < configured, $"The binder kept every entry for {label}; the case no longer exercises a dropped entry");
 
             var reload = new GatewayAuthOptionsValidator(true, null, section).Validate(null, bound);
             Check(reload.Failed && reload.FailureMessage?.Contains(expected, StringComparison.Ordinal) == true,
