@@ -5,9 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from stage_dell_agent import CREDENTIAL_KEYS, candidate_port, file_hashes, runtime_environment
-
-STARTUP_FLAGS = ("Enabled", "AutoStart", "DaemonAutoStart", "ContainerAutoStart")
+from stage_dell_agent import CREDENTIAL_KEYS, STARTUP_SWITCHES, candidate_port, file_hashes, runtime_environment
 
 
 def configuration_arguments(key, value):
@@ -22,9 +20,10 @@ def configuration_arguments(key, value):
 def isolation_arguments(listener, config):
     """Pin the isolation settings on the command line, which outranks every file and environment variable."""
     arguments = ["--urls", listener]
+    # Only settings the plugin has: ToolAgent fails on an unknown one, such as an AutoStart flag it does not have.
     for name in config["Plugins"]:
-        for flag in STARTUP_FLAGS:
-            arguments.append(f"--Plugins:{name}:{flag}={str(name == 'ToolAgent' and flag == 'Enabled').lower()}")
+        arguments.append(f"--Plugins:{name}:Enabled={str(name == 'ToolAgent').lower()}")
+        arguments += [f"--Plugins:{name}:{switch}=false" for switch in STARTUP_SWITCHES.get(name, ())]
     # An empty authority keeps JWT bearer off, as staged; a staged Jwt entry would follow and take precedence.
     return arguments + ["--Auth:Jwt:Authority="] + configuration_arguments("Auth", config["Auth"])
 

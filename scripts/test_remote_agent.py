@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -14,11 +15,23 @@ import unittest
 from unittest import mock
 import run_dell_agent
 import stage_dell_agent
-from stage_dell_agent import (CREDENTIAL_KEYS, candidate_config, candidate_credentials, file_hashes, publish_release,
-                              release_manifest, runtime_environment, snapshot)
+from stage_dell_agent import (CREDENTIAL_KEYS, STARTUP_SWITCHES, candidate_config, candidate_credentials, file_hashes,
+                              publish_release, release_manifest, runtime_environment, snapshot)
 from verify_remote_agent import extract_stream, main, uses_https, validate_base, verify
 
-TEMPLATE = Path(__file__).resolve().parents[1] / "src/ToolGateway.Host/appsettings.json"
+SOURCE = Path(__file__).resolve().parents[1] / "src"
+TEMPLATE = SOURCE / "ToolGateway.Host/appsettings.json"
+
+
+def switch_settings(config_class):
+    """Return the Enabled and *AutoStart settings that a plugin config class in src/ declares."""
+    for path in SOURCE.rglob("*.cs"):
+        body = re.search(rf"^[^\n]*\bclass {config_class}\b.*?(?=^[^\s/][^\n]*\b(?:class|record|struct|interface|enum) \w|\Z)",
+                         path.read_text(encoding="utf-8"), re.S | re.M)
+        if body and "/Tests/" not in path.as_posix():
+            return {name for name in re.findall(r"public bool (\w+) \{ get; set; \}", body[0])
+                    if name == "Enabled" or name.endswith("AutoStart")}
+    raise AssertionError(config_class + " is not declared in src/")
 
 
 @contextlib.contextmanager
@@ -335,15 +348,32 @@ class CandidateTests(unittest.TestCase):
         with staged_release() as (root, config):
             code, started = launch(root)
         command = set(started[0]["command"])
-        flags = {f"--Plugins:{name}:{flag}={'true' if (name, flag) == ('ToolAgent', 'Enabled') else 'false'}"
-                 for name in config["Plugins"] for flag in run_dell_agent.STARTUP_FLAGS}
+        plugins = {argument for argument in command if argument.startswith("--Plugins:")}
+        expected = {f"--Plugins:{name}:Enabled={str(name == 'ToolAgent').lower()}" for name in config["Plugins"]}
+        expected |= {"--Plugins:OpenCli:DaemonAutoStart=false", "--Plugins:FlareSolverr:AutoStart=false",
+                     "--Plugins:JobSpy:DaemonAutoStart=false", "--Plugins:JobOps:ContainerAutoStart=false",
+                     "--Plugins:RxResume:ContainerAutoStart=false"}
         self.assertEqual(0, code)
-        self.assertTrue({"--Plugins:OpenCli:DaemonAutoStart=false", "--Plugins:FlareSolverr:AutoStart=false"} <= flags)
-        self.assertTrue(flags <= command)
+        # Exactly Enabled and each plugin's own switches: ToolAgent fails on settings it does not have.
+        self.assertEqual(expected, plugins)
         self.assertTrue({"--Auth:Enabled=true", "--Auth:TrustLoopbackForInternal=false", "--Auth:ApiKeys:0:Name=dell-agent-client",
                          "--Auth:ApiKeys:0:Enabled=true", "--Auth:ApiKeys:0:KeyHash=" + config["Auth"]["ApiKeys"][0]["KeyHash"],
                          "--Auth:ApiKeys:0:Scopes:0=chat", "--Auth:Jwt:Authority="} <= command)
         self.assertNotIn("--Auth:ApiKeys:0:Scopes:1", " ".join(started[0]["command"]))
+
+    def test_startup_switches_match_the_registered_plugin_settings(self):
+        program = (SOURCE / "ToolGateway.Host/Program.cs").read_text(encoding="utf-8")
+        registered = {name: config_class for config_class, name in re.findall(
+            r'Configure<(\w+)>\(\s*builder\.Configuration\.GetSection\("Plugins:(\w+)"\)\)', program)}
+        registered |= {name: "ToolAgentConfig" for name in re.findall(
+            r'AddToolAgentConfig\(\s*builder\.Configuration\.GetSection\("Plugins:(\w+)"\)\)', program)}
+        config = candidate_config(json.loads(TEMPLATE.read_text(encoding="utf-8-sig")), Path("runtime"), "tgk_fixture")
+        # Every registered plugin is staged, so the launcher pins each one.
+        self.assertEqual(sorted(registered), sorted(config["Plugins"]))
+        self.assertIn("ToolAgent", registered)
+        for name, config_class in registered.items():
+            with self.subTest(name):
+                self.assertEqual({"Enabled", *STARTUP_SWITCHES.get(name, ())}, switch_settings(config_class))
 
     def test_launcher_refuses_a_release_whose_files_differ_from_the_manifest(self):
         def rewrite(change):

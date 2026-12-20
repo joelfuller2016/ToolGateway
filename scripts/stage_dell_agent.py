@@ -17,6 +17,10 @@ PROJECT = "src/ToolGateway.Host/ToolGateway.Host.csproj"
 CREDENTIAL_KEYS = ("Mcp:ApiKey", "Plugins:ToolAgent:Agent:InferenceApiKey",
                    "Plugins:ToolAgent:McpServers:0:Headers:Authorization")
 LIVE_PORTS = {3000, 5234, 5123, 8080, 11434}
+# Besides Enabled, the switches with which a registered plugin starts something by itself. Only these are settings
+# of each plugin (ToolAgent fails on unknown settings); test_remote_agent.py checks this against the config classes.
+STARTUP_SWITCHES = {"OpenCli": ("DaemonAutoStart",), "FlareSolverr": ("AutoStart",), "JobSpy": ("DaemonAutoStart",),
+                    "JobOps": ("ContainerAutoStart",), "RxResume": ("ContainerAutoStart",)}
 
 
 def candidate_port(port):

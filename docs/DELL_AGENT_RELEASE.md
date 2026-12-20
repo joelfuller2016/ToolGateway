@@ -68,8 +68,11 @@ may only repeat it. The staged configuration may define no Kestrel settings in a
 form, because Kestrel endpoints replace `--urls`.
 As defense in depth, the launch also passes the isolation settings as command-line
 configuration, which outranks every file and environment variable: the listener,
-`Enabled` and every AutoStart flag of each staged plugin (only ToolAgent on), the staged
-`Auth` profile, and an empty `Auth:Jwt:Authority`, which keeps JWT bearer off.
+`Enabled` of each staged plugin (only ToolAgent on), each plugin's own start switch
+(`DaemonAutoStart` for OpenCli and JobSpy, `AutoStart` for FlareSolverr,
+`ContainerAutoStart` for JobOps and RxResume; only switches a plugin has, because
+ToolAgent fails on unknown settings), the staged `Auth` profile, and an empty
+`Auth:Jwt:Authority`, which keeps JWT bearer off.
 
 In another terminal, first check authentication/models without generating:
 
