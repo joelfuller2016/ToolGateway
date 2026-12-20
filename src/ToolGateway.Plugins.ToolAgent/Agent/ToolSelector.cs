@@ -143,10 +143,30 @@ public sealed partial class ToolSelector
         if (vectors.Length != inputs.Count)
             throw new InferenceException($"Embedding client returned {vectors.Length} vectors for {inputs.Count} inputs.");
 
+        // The whole batch is checked before any of it is cached: a vector of the wrong size would otherwise stay in
+        // the cache and fail every later request, even after the embedding service recovers.
+        var dimension = vectors[0]?.Length ?? 0;
+        if (dimension == 0 || vectors.Any(v => v is null || v.Length != dimension))
+        {
+            throw new InferenceException(
+                $"Embedding client returned vectors of different sizes ({string.Join(", ", vectors.Select(v => v?.Length ?? 0).Distinct())}).");
+        }
+
         for (var j = 0; j < missing.Count; j++)
         {
             _toolVectors[keys[missing[j]]] = vectors[j + 1];
             toolVectors[missing[j]] = vectors[j + 1];
+        }
+
+        // Vectors cached before the model behind EmbeddingModel changed size cannot be compared with the new query
+        // vector. They are dropped (only if still the same entry), so the next request embeds those tools again.
+        var stale = Enumerable.Range(0, tools.Count).Where(i => toolVectors[i].Length != dimension).ToList();
+        if (stale.Count > 0)
+        {
+            foreach (var i in stale)
+                _toolVectors.TryRemove(new KeyValuePair<string, float[]>(keys[i], toolVectors[i]));
+            throw new InferenceException(
+                $"{stale.Count} cached tool embedding(s) have {toolVectors[stale[0]].Length} dimensions but the embedding model now returns {dimension}; they will be embedded again.");
         }
 
         var queryVector = vectors[0];

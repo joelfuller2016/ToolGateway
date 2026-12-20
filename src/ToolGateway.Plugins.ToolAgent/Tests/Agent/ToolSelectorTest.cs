@@ -128,6 +128,29 @@ public sealed class ToolSelectorTest : IPluginTest<ToolAgentPlugin>
             }
         }
 
+        // 10. A batch with a vector of the wrong size caches nothing, so embeddings work again once the service recovers
+        var faulty = true;
+        var flaky = new FakeEmbeddingClient(text => faulty && text.StartsWith("web search", StringComparison.Ordinal) ? new[] { 1f, 0f } : Embed(text));
+        var flakySelector = Selector(flaky, o => o.MaxToolsPerRequest = 3);
+        var duringFault = await flakySelector.SelectAsync(tools, "search the web for news", ct);
+        faulty = false;
+        var afterFault = await flakySelector.SelectAsync(tools, "search the web for news", ct);
+        Check(duringFault.Method == "lexical-fallback" && afterFault.Method == "embedding",
+            $"10: selection was '{duringFault.Method}' with a wrong-size vector, then '{afterFault.Method}' after recovery (expected lexical-fallback, then embedding)");
+
+        // 11. Cached vectors of an old size (the model behind the id changed) are dropped and embedded again
+        var dimensions = Axes.Length;
+        var resized = new FakeEmbeddingClient(text => dimensions == Axes.Length ? Embed(text) : Embed(text).Append(0.5f).ToArray());
+        var resizedSelector = Selector(resized, o => o.MaxToolsPerRequest = 3);
+        var beforeChange = await resizedSelector.SelectAsync(tools, "what time is it in Tokyo", ct);
+        dimensions = Axes.Length + 1;
+        var atChange = await resizedSelector.SelectAsync(tools, "what time is it in Tokyo", ct);
+        var afterChange = await resizedSelector.SelectAsync(tools, "what time is it in Tokyo", ct);
+        Check(beforeChange.Method == "embedding" && atChange.Method == "lexical-fallback" && afterChange.Method == "embedding" &&
+              afterChange.Tools.FirstOrDefault()?.Name == "time__get_current_time",
+            $"11: selection was '{beforeChange.Method}', '{atChange.Method}' when the size changed, then '{afterChange.Method}' " +
+            $"(first tool '{afterChange.Tools.FirstOrDefault()?.Name}'); expected embedding, lexical-fallback, embedding");
+
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
             errors.Count == 0 ? "Tool selection ranks, caches, and falls back correctly" : $"{errors.Count} check(s) failed",
