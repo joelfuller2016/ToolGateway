@@ -10,11 +10,9 @@ namespace ToolGateway.Host.Tests;
 /// </summary>
 public sealed class ProxyEndpointReachableTest : IPluginTest<ProxyGatewayMarker>
 {
-    private readonly IConfiguration _configuration;
     private readonly IHttpClientFactory _httpClientFactory;
 
-    public ProxyEndpointReachableTest(IConfiguration configuration, IHttpClientFactory httpClientFactory) =>
-        (_configuration, _httpClientFactory) = (configuration, httpClientFactory);
+    public ProxyEndpointReachableTest(IHttpClientFactory httpClientFactory) => _httpClientFactory = httpClientFactory;
 
     public string TestName => "proxy-api-reachable";
     public string Description => "Verifies /api/proxy/apis and /api/proxy/logs endpoints respond";
@@ -26,17 +24,14 @@ public sealed class ProxyEndpointReachableTest : IPluginTest<ProxyGatewayMarker>
         var sw = Stopwatch.StartNew();
         var errors = new List<string>();
 
-        // Determine the listening URL from configuration
-        var urls = _configuration["urls"] ?? "http://localhost:5234";
-        var baseUrl = urls.Split(';').First().Trim();
-
+        // Paths are relative to the self client's base address, the gateway's actual loopback address.
         using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
         client.Timeout = TimeSpan.FromSeconds(5);
 
         // Test /api/proxy/apis
         try
         {
-            var response = await client.GetAsync($"{baseUrl}/api/proxy/apis", ct);
+            var response = await client.GetAsync("/api/proxy/apis", ct);
             if (!response.IsSuccessStatusCode)
                 errors.Add($"GET /api/proxy/apis returned {(int)response.StatusCode}");
         }
@@ -48,7 +43,7 @@ public sealed class ProxyEndpointReachableTest : IPluginTest<ProxyGatewayMarker>
         // Test /api/proxy/logs
         try
         {
-            var response = await client.GetAsync($"{baseUrl}/api/proxy/logs", ct);
+            var response = await client.GetAsync("/api/proxy/logs", ct);
             if (!response.IsSuccessStatusCode)
                 errors.Add($"GET /api/proxy/logs returned {(int)response.StatusCode}");
         }

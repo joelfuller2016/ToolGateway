@@ -11,11 +11,9 @@ namespace ToolGateway.Host.Tests;
 /// </summary>
 public sealed class InstructionsEndpointTest : IPluginTest<ProxyGatewayMarker>
 {
-    private readonly IConfiguration _configuration;
     private readonly IHttpClientFactory _httpClientFactory;
 
-    public InstructionsEndpointTest(IConfiguration configuration, IHttpClientFactory httpClientFactory) =>
-        (_configuration, _httpClientFactory) = (configuration, httpClientFactory);
+    public InstructionsEndpointTest(IHttpClientFactory httpClientFactory) => _httpClientFactory = httpClientFactory;
 
     public string TestName => "instructions-endpoints";
     public string Description => "Verifies GET /api/instructions and /api/instructions/{category} return valid JSON";
@@ -26,7 +24,6 @@ public sealed class InstructionsEndpointTest : IPluginTest<ProxyGatewayMarker>
     {
         var sw = Stopwatch.StartNew();
         var errors = new List<string>();
-        var baseUrl = GetBaseUrl();
 
         using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
         client.Timeout = TimeSpan.FromSeconds(5);
@@ -34,7 +31,7 @@ public sealed class InstructionsEndpointTest : IPluginTest<ProxyGatewayMarker>
         // Test /api/instructions
         try
         {
-            var response = await client.GetAsync($"{baseUrl}/api/instructions", ct);
+            var response = await client.GetAsync("/api/instructions", ct);
             if (!response.IsSuccessStatusCode)
             {
                 errors.Add($"GET /api/instructions returned {(int)response.StatusCode}");
@@ -58,7 +55,7 @@ public sealed class InstructionsEndpointTest : IPluginTest<ProxyGatewayMarker>
         // Test /api/instructions with a category — use "General" as a safe default
         try
         {
-            var response = await client.GetAsync($"{baseUrl}/api/instructions/General", ct);
+            var response = await client.GetAsync("/api/instructions/General", ct);
             // Any success or 404 is acceptable (category may not exist)
             if ((int)response.StatusCode >= 500)
                 errors.Add($"GET /api/instructions/General returned server error {(int)response.StatusCode}");
@@ -79,11 +76,5 @@ public sealed class InstructionsEndpointTest : IPluginTest<ProxyGatewayMarker>
 
         return new TestResult(true, TestName, PluginName, Category,
             "Instructions endpoints responding with valid JSON", sw.Elapsed, null);
-    }
-
-    private string GetBaseUrl()
-    {
-        var urls = _configuration["urls"] ?? "http://localhost:5234";
-        return urls.Split(';').First().Trim();
     }
 }

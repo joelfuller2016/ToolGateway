@@ -11,13 +11,13 @@ namespace ToolGateway.Host.Tests;
 /// </summary>
 public sealed class PluginListEndpointTest : IPluginTest<ProxyGatewayMarker>
 {
-    private readonly IConfiguration _configuration;
     private readonly IPluginManager _pluginManager;
     private readonly IHttpClientFactory _httpClientFactory;
 
-    public PluginListEndpointTest(IConfiguration configuration, IPluginManager pluginManager, IHttpClientFactory httpClientFactory)
+    // The self client's base address is the gateway's actual loopback address; pass another gateway's factory to
+    // run this test against that gateway.
+    public PluginListEndpointTest(IPluginManager pluginManager, IHttpClientFactory httpClientFactory)
     {
-        _configuration = configuration;
         _pluginManager = pluginManager;
         _httpClientFactory = httpClientFactory;
     }
@@ -30,14 +30,13 @@ public sealed class PluginListEndpointTest : IPluginTest<ProxyGatewayMarker>
     public async Task<TestResult> RunAsync(CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
-        var baseUrl = GetBaseUrl();
 
         using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
         client.Timeout = TimeSpan.FromSeconds(5);
 
         try
         {
-            var response = await client.GetAsync($"{baseUrl}/api/plugins", ct);
+            var response = await client.GetAsync("/api/plugins", ct);
             if (!response.IsSuccessStatusCode)
             {
                 sw.Stop();
@@ -77,11 +76,5 @@ public sealed class PluginListEndpointTest : IPluginTest<ProxyGatewayMarker>
             return new TestResult(false, TestName, PluginName, Category,
                 $"GET /api/plugins failed: {ex.Message}", sw.Elapsed, ex.Message);
         }
-    }
-
-    private string GetBaseUrl()
-    {
-        var urls = _configuration["urls"] ?? "http://localhost:5234";
-        return urls.Split(';').First().Trim();
     }
 }

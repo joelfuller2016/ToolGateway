@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
@@ -15,13 +16,13 @@ namespace ToolGateway.Host.Tests.Security;
 /// </summary>
 public sealed class AuthEnforcementEndpointTest : IPluginTest<ProxyGatewayMarker>
 {
-    private readonly IConfiguration _configuration;
+    private readonly IServer _server;
     private readonly IOptionsMonitor<GatewayAuthOptions> _authOptions;
 
     // IOptionsMonitor, like the authorization handlers: IOptions would keep the value from the first run after a reload.
-    public AuthEnforcementEndpointTest(IConfiguration configuration, IOptionsMonitor<GatewayAuthOptions> authOptions)
+    public AuthEnforcementEndpointTest(IServer server, IOptionsMonitor<GatewayAuthOptions> authOptions)
     {
-        _configuration = configuration;
+        _server = server;
         _authOptions = authOptions;
     }
 
@@ -35,13 +36,14 @@ public sealed class AuthEnforcementEndpointTest : IPluginTest<ProxyGatewayMarker
         var sw = Stopwatch.StartNew();
         var errors = new List<string>();
         var options = _authOptions.CurrentValue;
-        var baseUrl = (_configuration["urls"] ?? "http://localhost:5234").Split(';').First().Trim().TrimEnd('/');
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        // A plain client, never the self client: these checks must be anonymous. It targets the address the server
+        // is actually bound to.
+        using var client = new HttpClient { BaseAddress = TestWebApps.GatewayAddress(_server), Timeout = TimeSpan.FromSeconds(10) };
 
         async Task<HttpStatusCode> GetAsync(string path, params (string Name, string Value)[] headers)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, baseUrl + path);
+            using var request = new HttpRequestMessage(HttpMethod.Get, path);
             foreach (var (name, value) in headers)
                 request.Headers.TryAddWithoutValidation(name, value);
             using var response = await client.SendAsync(request, ct);

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
+using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
@@ -22,7 +23,7 @@ public sealed class ProxyLogRedactionEndpointTest : IPluginTest<ProxyGatewayMark
 
     private readonly ProxyLogService _logService;
     private readonly ProxyApiRegistry _registry;
-    private readonly IConfiguration _configuration;
+    private readonly IServer _server;
     private readonly IOptionsMonitor<GatewayAuthOptions> _authOptions;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly GatewayInternalCredential _internalCredential;
@@ -31,14 +32,14 @@ public sealed class ProxyLogRedactionEndpointTest : IPluginTest<ProxyGatewayMark
     public ProxyLogRedactionEndpointTest(
         ProxyLogService logService,
         ProxyApiRegistry registry,
-        IConfiguration configuration,
+        IServer server,
         IOptionsMonitor<GatewayAuthOptions> authOptions,
         IHttpClientFactory httpClientFactory,
         GatewayInternalCredential internalCredential)
     {
         _logService = logService;
         _registry = registry;
-        _configuration = configuration;
+        _server = server;
         _authOptions = authOptions;
         _httpClientFactory = httpClientFactory;
         _internalCredential = internalCredential;
@@ -54,7 +55,6 @@ public sealed class ProxyLogRedactionEndpointTest : IPluginTest<ProxyGatewayMark
         var sw = Stopwatch.StartNew();
         var options = _authOptions.CurrentValue;
         var errors = new List<string>();
-        var baseUrl = (_configuration["urls"] ?? "http://localhost:5234").Split(';').First().Trim().TrimEnd('/');
         var apiName = $"__redaction-{Guid.NewGuid():N}__";
         const string cookieSecret = "redaction-cookie-secret";
         const string tokenSecret = "redaction-auth-token-secret";
@@ -65,7 +65,8 @@ public sealed class ProxyLogRedactionEndpointTest : IPluginTest<ProxyGatewayMark
         await _registry.AddOrUpdateAsync(new ProxyApiConfig
         {
             Name = apiName,
-            BaseUrl = baseUrl,
+            // The API points back at the gateway, at the address its server is actually bound to.
+            BaseUrl = TestWebApps.GatewayAddress(_server).ToString().TrimEnd('/'),
             Description = "Temporary API for proxy log redaction test",
             Enabled = true,
             TimeoutSeconds = 5
@@ -78,7 +79,7 @@ public sealed class ProxyLogRedactionEndpointTest : IPluginTest<ProxyGatewayMark
 
             // 1. Authorized request: the self client adds the internal credential in Authorization, and the request
             //    carries other credential-bearing headers that do not affect gateway authentication.
-            using (var request = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/proxy/{apiName}/health/live"))
+            using (var request = new HttpRequestMessage(HttpMethod.Get, $"/proxy/{apiName}/health/live"))
             {
                 request.Headers.TryAddWithoutValidation("Cookie", $"session={cookieSecret}");
                 request.Headers.TryAddWithoutValidation("X-Auth-Token", tokenSecret);
@@ -118,7 +119,7 @@ public sealed class ProxyLogRedactionEndpointTest : IPluginTest<ProxyGatewayMark
             //    authorization short-circuit before ProxyLoggingMiddleware, so an immediate check is sufficient.
             if (options.Enabled)
             {
-                using var rejected = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/proxy/{apiName}/health/live");
+                using var rejected = new HttpRequestMessage(HttpMethod.Get, $"/proxy/{apiName}/health/live");
                 rejected.Headers.TryAddWithoutValidation(ApiKeyAuthenticationHandler.HeaderName, ApiKeyHasher.GenerateKey());
                 rejected.Headers.TryAddWithoutValidation("X-Trace-Id", rejectedTrace);
                 using var rejectedResponse = await client.SendAsync(rejected, ct);

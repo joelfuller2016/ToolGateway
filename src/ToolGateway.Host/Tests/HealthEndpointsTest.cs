@@ -10,11 +10,9 @@ namespace ToolGateway.Host.Tests;
 /// </summary>
 public sealed class HealthEndpointsTest : IPluginTest<ProxyGatewayMarker>
 {
-    private readonly IConfiguration _configuration;
     private readonly IHttpClientFactory _httpClientFactory;
 
-    public HealthEndpointsTest(IConfiguration configuration, IHttpClientFactory httpClientFactory) =>
-        (_configuration, _httpClientFactory) = (configuration, httpClientFactory);
+    public HealthEndpointsTest(IHttpClientFactory httpClientFactory) => _httpClientFactory = httpClientFactory;
 
     public string TestName => "health-endpoints";
     public string Description => "Verifies /health, /health/live, /health/ready, /health/plugins all respond";
@@ -26,7 +24,6 @@ public sealed class HealthEndpointsTest : IPluginTest<ProxyGatewayMarker>
         var sw = Stopwatch.StartNew();
         var errors = new List<string>();
         var results = new List<string>();
-        var baseUrl = GetBaseUrl();
 
         using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
         client.Timeout = TimeSpan.FromSeconds(5);
@@ -45,7 +42,7 @@ public sealed class HealthEndpointsTest : IPluginTest<ProxyGatewayMarker>
         {
             try
             {
-                var response = await client.GetAsync($"{baseUrl}{endpoint}", ct);
+                var response = await client.GetAsync(endpoint, ct);
                 var code = (int)response.StatusCode;
 
                 if (mustBeHealthy && !response.IsSuccessStatusCode)
@@ -79,11 +76,5 @@ public sealed class HealthEndpointsTest : IPluginTest<ProxyGatewayMarker>
         return new TestResult(true, TestName, PluginName, Category,
             $"All health endpoints responding: {string.Join(", ", results)}",
             sw.Elapsed, null);
-    }
-
-    private string GetBaseUrl()
-    {
-        var urls = _configuration["urls"] ?? "http://localhost:5234";
-        return urls.Split(';').First().Trim();
     }
 }

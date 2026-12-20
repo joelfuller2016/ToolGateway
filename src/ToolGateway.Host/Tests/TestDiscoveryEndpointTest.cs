@@ -11,13 +11,11 @@ namespace ToolGateway.Host.Tests;
 /// </summary>
 public sealed class TestDiscoveryEndpointTest : IPluginTest<ProxyGatewayMarker>
 {
-    private readonly IConfiguration _configuration;
     private readonly ITestDiscoveryService _discovery;
     private readonly IHttpClientFactory _httpClientFactory;
 
-    public TestDiscoveryEndpointTest(IConfiguration configuration, ITestDiscoveryService discovery, IHttpClientFactory httpClientFactory)
+    public TestDiscoveryEndpointTest(ITestDiscoveryService discovery, IHttpClientFactory httpClientFactory)
     {
-        _configuration = configuration;
         _discovery = discovery;
         _httpClientFactory = httpClientFactory;
     }
@@ -30,14 +28,13 @@ public sealed class TestDiscoveryEndpointTest : IPluginTest<ProxyGatewayMarker>
     public async Task<TestResult> RunAsync(CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
-        var baseUrl = GetBaseUrl();
 
         using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
         client.Timeout = TimeSpan.FromSeconds(5);
 
         try
         {
-            var response = await client.GetAsync($"{baseUrl}/api/tests", ct);
+            var response = await client.GetAsync("/api/tests", ct);
             if (!response.IsSuccessStatusCode)
             {
                 sw.Stop();
@@ -78,11 +75,5 @@ public sealed class TestDiscoveryEndpointTest : IPluginTest<ProxyGatewayMarker>
             return new TestResult(false, TestName, PluginName, Category,
                 $"GET /api/tests failed: {ex.Message}", sw.Elapsed, ex.Message);
         }
-    }
-
-    private string GetBaseUrl()
-    {
-        var urls = _configuration["urls"] ?? "http://localhost:5234";
-        return urls.Split(';').First().Trim();
     }
 }

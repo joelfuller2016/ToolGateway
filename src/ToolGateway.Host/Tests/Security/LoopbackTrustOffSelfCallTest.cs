@@ -95,7 +95,7 @@ public sealed class LoopbackTrustOffSelfCallTest : IPluginTest<ProxyGatewayMarke
             }
 
             // The plugin-list self-test.
-            var pluginList = await new PluginListEndpointTest(_configuration, _pluginManager, _httpClientFactory).RunAsync(ct);
+            var pluginList = await new PluginListEndpointTest(_pluginManager, _httpClientFactory).RunAsync(ct);
             Check(pluginList.Passed, $"plugin-list-endpoint failed with loopback trust off: {pluginList.Message}");
 
             using var self = _httpClientFactory.CreateClient(GatewayHttpClients.Self);

@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using Microsoft.AspNetCore.Hosting.Server;
 using ToolGateway.Contracts;
 using ToolGateway.Contracts.Models;
 using ToolGateway.Host.Services;
+using ToolGateway.Host.Tests.Security;
 
 namespace ToolGateway.Host.Tests;
 
@@ -13,18 +15,18 @@ public sealed class ProxyLoggingMiddlewareTest : IPluginTest<ProxyGatewayMarker>
 {
     private readonly ProxyLogService _logService;
     private readonly ProxyApiRegistry _registry;
-    private readonly IConfiguration _configuration;
+    private readonly IServer _server;
     private readonly IHttpClientFactory _httpClientFactory;
 
     public ProxyLoggingMiddlewareTest(
         ProxyLogService logService,
         ProxyApiRegistry registry,
-        IConfiguration configuration,
+        IServer server,
         IHttpClientFactory httpClientFactory)
     {
         _logService = logService;
         _registry = registry;
-        _configuration = configuration;
+        _server = server;
         _httpClientFactory = httpClientFactory;
     }
 
@@ -37,7 +39,6 @@ public sealed class ProxyLoggingMiddlewareTest : IPluginTest<ProxyGatewayMarker>
     {
         var sw = Stopwatch.StartNew();
         var errors = new List<string>();
-        var baseUrl = GetBaseUrl();
 
         // We need at least one enabled API to proxy through.
         // If none exist, create a temporary one pointing at the gateway itself.
@@ -56,7 +57,7 @@ public sealed class ProxyLoggingMiddlewareTest : IPluginTest<ProxyGatewayMarker>
             await _registry.AddOrUpdateAsync(new ProxyApiConfig
             {
                 Name = tempApiName,
-                BaseUrl = baseUrl,
+                BaseUrl = TestWebApps.GatewayAddress(_server).ToString().TrimEnd('/'),
                 Description = "Temporary API for logging middleware test",
                 Enabled = true,
                 TimeoutSeconds = 5
@@ -73,7 +74,7 @@ public sealed class ProxyLoggingMiddlewareTest : IPluginTest<ProxyGatewayMarker>
             var countBefore = _logService.Count;
 
             // Send a GET request through the proxy
-            var proxyUrl = $"{baseUrl}/proxy/{targetApiName}/health/live";
+            var proxyUrl = $"/proxy/{targetApiName}/health/live";
             var response = await client.GetAsync(proxyUrl, ct);
 
             // Check 1: A new log entry should have been created
@@ -150,11 +151,5 @@ public sealed class ProxyLoggingMiddlewareTest : IPluginTest<ProxyGatewayMarker>
         return new TestResult(true, TestName, PluginName, Category,
             "Proxy logging middleware correctly captures method, URL, status code, and duration",
             sw.Elapsed, null);
-    }
-
-    private string GetBaseUrl()
-    {
-        var urls = _configuration["urls"] ?? "http://localhost:5234";
-        return urls.Split(';').First().Trim();
     }
 }
