@@ -27,6 +27,7 @@ def fake_agent(state):
             pass
 
         def handle_request(self, post=False):
+            state.setdefault("seen", []).append(self.command + " " + self.path)
             if self.headers.get("Authorization") != "Bearer tgk_fixture":
                 self.send_response(401); self.end_headers(); return
             status, content_type, stream = 200, "application/json", False
@@ -309,6 +310,34 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(1, exited.exception.code)
             self.assertEqual({"passed": False, "error": "IncompleteRead"}, json.loads(path.read_text(encoding="utf-8")))
             self.assertEqual({"passed": False, "error": "IncompleteRead"}, json.loads(output.getvalue()))
+
+    def test_cli_refuses_an_unusable_report_path_before_any_request(self):
+        state = {"tool": True, "requests": []}
+        with tempfile.TemporaryDirectory() as folder, fake_agent(state) as base:
+            existing = Path(folder) / "report.json"
+            existing.write_text("kept", encoding="utf-8")
+            for path in [existing, Path(folder) / "missing" / "report.json"]:
+                with self.subTest(path=path.parent.name + "/" + path.name):
+                    argv = ["verify_remote_agent.py", "--base-url", base, "--token-env", "TG_FIXTURE_TOKEN", "--timeout", "10",
+                            "--generate", "--report", str(path)]
+                    with (mock.patch("sys.argv", argv), mock.patch.dict(os.environ, {"TG_FIXTURE_TOKEN": "tgk_fixture"}),
+                          contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as exited):
+                        main()
+                    self.assertIn("nothing was verified", exited.exception.code)
+                    self.assertEqual("", output.getvalue())
+            self.assertEqual("kept", existing.read_text(encoding="utf-8"))
+        self.assertNotIn("seen", state)
+
+    def test_cli_prints_the_result_when_writing_the_report_fails(self):
+        with tempfile.TemporaryDirectory() as folder, fake_agent({"tool": True, "requests": []}) as base:
+            argv = ["verify_remote_agent.py", "--base-url", base, "--token-env", "TG_FIXTURE_TOKEN", "--timeout", "10",
+                    "--generate", "--report", str(Path(folder) / "report.json")]
+            with (mock.patch("sys.argv", argv), mock.patch.dict(os.environ, {"TG_FIXTURE_TOKEN": "tgk_fixture"}),
+                  mock.patch("json.dump", side_effect=OSError), contextlib.redirect_stdout(io.StringIO()) as output,
+                  self.assertRaises(SystemExit) as exited):
+                main()
+        self.assertIn("Writing the report failed", exited.exception.code)
+        self.assertTrue(json.loads(output.getvalue())["passed"])
 
 
 if __name__ == "__main__":

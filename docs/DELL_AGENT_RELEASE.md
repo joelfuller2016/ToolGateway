@@ -72,7 +72,9 @@ keep-alive comments are allowed. Every chunk must carry the same completion `id`
 only choice index 0, so an answer is never assembled from different completions or
 choices. Redirects are disabled.
 Optional `--report <new-file>` writes token-free status, timing and tool names; it does
-not log prompts, outputs or tool arguments. A connection or HTTP protocol failure, such
+not log prompts, outputs or tool arguments. The verifier creates that file before its
+first request, so an existing file or a missing folder stops it at once instead of
+after the generations, and it prints the result before writing the report. A connection or HTTP protocol failure, such
 as a chunked response cut off mid-chunk or a body shorter than its `Content-Length`,
 still prints and writes a failure report that names only the error type. Default socket timeout is 960 seconds;
 the agent has a 900-second total deadline and 600 seconds per completion.

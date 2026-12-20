@@ -160,6 +160,11 @@ def main():
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     try:
+        # Reserve the report before any request, so an unusable path cannot cost a finished generation run.
+        output = args.report.open("x", encoding="utf-8") if args.report else None
+    except OSError as error:
+        raise SystemExit("Cannot create the report file (" + type(error).__name__ + "); nothing was verified.")
+    try:
         token = os.environ[args.token_env] if args.token_env else args.token_file.read_text(encoding="utf-8-sig").strip()
         if not token or not 1 <= args.timeout <= 1800:
             raise ValueError("Empty credential or invalid timeout")
@@ -167,10 +172,13 @@ def main():
     except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException) as error:
         # HTTPException covers IncompleteRead, which a chunked response cut off mid-chunk raises.
         report = {"passed": False, "error": type(error).__name__}
-    if args.report:
-        with args.report.open("x", encoding="utf-8") as output:
-            json.dump(report, output, indent=2)
     print(json.dumps(report))
+    if output:
+        try:
+            with output:
+                json.dump(report, output, indent=2)
+        except OSError as error:
+            raise SystemExit("Writing the report failed (" + type(error).__name__ + "); the result is printed above.")
     raise SystemExit(0 if report["passed"] else 1)
 
 
