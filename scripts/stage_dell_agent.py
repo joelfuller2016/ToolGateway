@@ -9,6 +9,8 @@ import re
 import secrets
 import subprocess
 import sys
+import tarfile
+import tempfile
 
 PROJECT = "src/ToolGateway.Host/ToolGateway.Host.csproj"
 # Written after staging: the manifest, the launcher's log and the host's own SQLite database.
@@ -54,14 +56,23 @@ def private_directory(path):
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def publish_release(repo, target):
-    # A fresh checkout has no obj/project.assets.json, which --no-restore requires. Restoring before the
+def snapshot(repo, revision, folder):
+    """Extract the tracked files of one commit into folder."""
+    with subprocess.Popen(["git", "archive", "--format=tar", revision], cwd=repo, stdout=subprocess.PIPE) as archive:
+        with tarfile.open(fileobj=archive.stdout, mode="r|") as tar:
+            tar.extractall(folder, filter="data")
+    if archive.returncode:
+        raise subprocess.CalledProcessError(archive.returncode, archive.args)
+
+
+def publish_release(source, target):
+    # A fresh snapshot has no obj/project.assets.json, which --no-restore requires. Restoring before the
     # directory exists means a failed restore leaves nothing behind to block a retry with the same path.
-    subprocess.run(["dotnet", "restore", PROJECT], cwd=repo, check=True, stdout=sys.stderr)
+    subprocess.run(["dotnet", "restore", PROJECT], cwd=source, check=True, stdout=sys.stderr)
     private_directory(target)
     with (target / "publish.log").open("w", encoding="utf-8") as output:
         subprocess.run(["dotnet", "publish", PROJECT, "-c", "Release", "--no-restore", "--nologo", "-o", str(target)],
-                       cwd=repo, check=True, stdout=output, stderr=subprocess.STDOUT)
+                       cwd=source, check=True, stdout=output, stderr=subprocess.STDOUT)
 
 
 def file_hashes(root):
@@ -128,9 +139,14 @@ def main():
     mcp_token = json.loads(args.gateway_secrets_file.read_text(encoding="utf-8-sig"))["gateway_token"]
     if not router_token or not isinstance(mcp_token, str) or not mcp_token.strip():
         parser.error("Required outbound credentials are empty")
-    publish_release(repo, target)
+    # The checks above pin this script to the revision; the snapshot pins what is built. Ignored files, such as a
+    # source file under a nested bin/ that the SDK still compiles, and edits made during the build stay out.
+    with tempfile.TemporaryDirectory(prefix="tg-stage-", ignore_cleanup_errors=True) as folder:
+        source = Path(folder)
+        snapshot(repo, args.revision, source)
+        publish_release(source, target)
+        template = json.loads((source / "src/ToolGateway.Host/appsettings.json").read_text(encoding="utf-8-sig"))
     client_key = "tgk_" + secrets.token_hex(32)
-    template = json.loads((repo / "src/ToolGateway.Host/appsettings.json").read_text(encoding="utf-8-sig"))
     config = candidate_config(template, target, router_token, mcp_token, client_key, args.port)
     (target / "appsettings.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     (target / "client-key.txt").write_text(client_key, encoding="utf-8")
@@ -142,5 +158,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError) as error:
         raise SystemExit("Staging failed (" + type(error).__name__ + "); no service was activated.") from None

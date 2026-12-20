@@ -20,10 +20,13 @@ adapter and dependency. Optional plugins and independent startup flags stay disa
 
 From a clean checkout, use a full 40-character commit SHA and a **new** output
 directory outside Git. Untracked files count as changes whatever
-`status.showUntrackedFiles` says, because the SDK would compile them. The helper
-restores the revision's NuGet packages before it creates that directory, so a fresh
-checkout works and a failed restore leaves nothing behind. It then restricts directory
-access before writing secrets, publishes the Release binaries, generates a chat-only
+`status.showUntrackedFiles` says, because the SDK would compile them. The helper builds
+from a `git archive` snapshot of that commit in a temporary folder and reads the
+configuration template from it, so ignored files (a source file under a nested `bin/`
+is still compiled by the SDK) and edits made while it runs cannot enter the build; the
+snapshot is deleted afterwards. It restores the snapshot's NuGet packages before it
+creates the output directory, so a failed restore leaves nothing behind. It then
+restricts directory access before writing secrets, publishes the Release binaries, generates a chat-only
 client key, and records the revision plus the SHA-256 of every file it published or
 wrote. It never starts a server or changes Funnel/boot tasks. If publishing fails, read
 `publish.log` in the directory, then delete it or choose another new directory before

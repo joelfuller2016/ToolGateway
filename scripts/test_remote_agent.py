@@ -7,13 +7,14 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import threading
 import unittest
 from unittest import mock
 import run_dell_agent
 import stage_dell_agent
-from stage_dell_agent import candidate_config, publish_release, release_manifest, runtime_environment
+from stage_dell_agent import candidate_config, publish_release, release_manifest, runtime_environment, snapshot
 from verify_remote_agent import extract_stream, main, uses_https, validate_base, verify
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "src/ToolGateway.Host/appsettings.json"
@@ -102,6 +103,33 @@ def staged_release():
         yield root, config
 
 
+def stage(base):
+    """Run staging with git, the snapshot, dotnet and icacls replaced; return the output, dotnet calls and snapshots."""
+    (base / "router.txt").write_text("router-fixture-token", encoding="utf-8")
+    write_json(base / "gateway.json", {"gateway_token": "gateway-fixture-token"})
+    output, calls, snapshots = base / "candidate", [], []
+
+    def fake_snapshot(repo, revision, folder):
+        snapshots.append(folder)
+        (folder / "src/ToolGateway.Host").mkdir(parents=True)
+        write_json(folder / "src/ToolGateway.Host/appsettings.json",
+                   {**json.loads(TEMPLATE.read_text(encoding="utf-8-sig")), "SnapshotMarker": revision})
+
+    def run(command, **kwargs):
+        if command[0] == "dotnet":
+            calls.append((command[1], kwargs["cwd"]))
+            if command[1] == "publish":
+                (Path(command[command.index("-o") + 1]) / "ToolGateway.Host.dll").write_bytes(b"host")
+
+    argv = ["stage_dell_agent.py", "--revision", "0" * 40, "--output", str(output),
+            "--router-token-file", str(base / "router.txt"), "--gateway-secrets-file", str(base / "gateway.json")]
+    with (mock.patch("sys.argv", argv), mock.patch("subprocess.check_output", lambda command, **_: "0" * 40 if "rev-parse" in command else ""),
+          mock.patch("stage_dell_agent.snapshot", fake_snapshot), mock.patch("subprocess.run", run),
+          contextlib.redirect_stdout(io.StringIO())):
+        stage_dell_agent.main()
+    return output, calls, snapshots
+
+
 def launch(root, *options):
     """Run the launcher with the process start replaced; return its exit value and the commands it started."""
     started = []
@@ -157,6 +185,44 @@ class CandidateTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 publish_release(Path(folder), Path(folder) / "candidate")
             self.assertFalse((Path(folder) / "candidate").exists())
+
+    def test_snapshot_extracts_the_archived_revision(self):
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w") as tar:
+            entry = tarfile.TarInfo("src/ToolGateway.Host/appsettings.json")
+            entry.size = 2
+            tar.addfile(entry, io.BytesIO(b"{}"))
+        commands = []
+
+        def git_archive(returncode):
+            class Archive:
+                def __init__(self, command, **kwargs):
+                    commands.append((command, kwargs["cwd"]))
+                    self.args, self.returncode, self.stdout = command, returncode, io.BytesIO(archive.getvalue())
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_):
+                    pass
+            return Archive
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch("subprocess.Popen", git_archive(0)):
+            snapshot(Path("repo"), "0" * 40, Path(folder))
+            self.assertEqual(["src/ToolGateway.Host/appsettings.json"],
+                             [path.relative_to(folder).as_posix() for path in Path(folder).rglob("*") if path.is_file()])
+        self.assertEqual([(["git", "archive", "--format=tar", "0" * 40], Path("repo"))], commands)
+        with (tempfile.TemporaryDirectory() as folder, mock.patch("subprocess.Popen", git_archive(128)),
+              self.assertRaises(subprocess.CalledProcessError)):
+            snapshot(Path("repo"), "0" * 40, Path(folder))
+
+    def test_staging_builds_and_reads_its_template_from_the_snapshot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output, calls, snapshots = stage(Path(folder))
+            config = json.loads((output / "appsettings.json").read_text(encoding="utf-8"))
+        self.assertEqual("0" * 40, config["SnapshotMarker"])
+        self.assertEqual([("restore", snapshots[0]), ("publish", snapshots[0])], calls)
+        self.assertFalse(snapshots[0].exists())
 
     def test_staging_counts_untracked_files_as_changes(self):
         commands = []
