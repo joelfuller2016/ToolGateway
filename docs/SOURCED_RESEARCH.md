@@ -3,7 +3,10 @@
 `POST /api/self-improver/research` defaults to `mode: "model_summary"` for existing
 clients. The response says `retrievalStatus: "not_requested"`, including when it
 comes from the old generated-summary cache. The UI labels these records as
-model-generated and does not call them fresh sources.
+model-generated and does not call them fresh sources. The cache serves only an
+unexpired generated summary of the same query (ASCII letters compared without
+case); the database applies that filter before its result limit, so newer
+entries for longer queries cannot hide it.
 
 For source-backed work, send `mode: "sourced"` and explicit HTTP(S) source URLs:
 

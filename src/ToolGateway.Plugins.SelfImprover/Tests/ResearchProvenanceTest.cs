@@ -67,7 +67,7 @@ public class ResearchDataFake : DispatchProxy
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
         if (method!.Name == "GetSettingsAsync") return Task.FromResult(new Dictionary<string, string>(Settings));
-        if (method.Name == "SearchResearchAsync")
+        if (method.Name is "SearchResearchAsync" or "GetCachedResearchAsync")
         {
             CacheReads++;
             return Task.FromResult(new List<ResearchResultDto> { new(1, "topic", "zerorouter", "Old generated summary", 1, DateTime.UtcNow) });

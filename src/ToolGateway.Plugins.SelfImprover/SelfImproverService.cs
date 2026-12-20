@@ -27,6 +27,9 @@ public sealed partial class SelfImproverService : IDisposable
     private DateTime _settingsLastLoaded = DateTime.MinValue;
     private static readonly TimeSpan SettingsCacheTtl = TimeSpan.FromSeconds(30);
 
+    // Cache sources of model-generated research summaries: "zerorouter" is the label older entries carry.
+    private static readonly string[] GeneratedResearchSources = ["zerorouter", "model_summary"];
+
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -476,10 +479,10 @@ public sealed partial class SelfImproverService : IDisposable
 
         try
         {
-            // Check cache first
-            var cached = (await _data.SearchResearchAsync(request.Query, 5, ct))
+            // Check cache first: generated summaries for this exact query, filtered by the data layer before its limit.
+            var cached = (await _data.GetCachedResearchAsync(request.Query, GeneratedResearchSources, 5, ct))
                 .Where(r => r.Query.Equals(request.Query, StringComparison.OrdinalIgnoreCase) &&
-                            r.Source is "zerorouter" or "model_summary").ToList();
+                            GeneratedResearchSources.Contains(r.Source)).ToList();
             if (cached.Count > 0)
             {
                 var cachedSummary = string.Join("\n\n", cached.Select(r => r.ResultSummary ?? r.Query));
