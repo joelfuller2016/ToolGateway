@@ -52,7 +52,9 @@ Check active Ollama requests and context before scheduling generation. Add `--ge
 to execute two real tool loops, one JSON and one SSE; add `--model dell-qwen` to select
 Qwen. The verifier requires a successful tool trace, at least two inference calls and
 a nonempty final answer. It rejects missing/wrong tokens, malformed/truncated SSE,
-and results that only describe a tool without executing it. Redirects are disabled.
+and results that only describe a tool without executing it. SSE must arrive as
+complete `data:` events separated by blank lines and end with exactly one `[DONE]`;
+keep-alive comments are allowed. Redirects are disabled.
 Optional `--report <new-file>` writes token-free status, timing and tool names; it does
 not log prompts, outputs or tool arguments. Default socket timeout is 960 seconds;
 the agent has a 900-second total deadline and 600 seconds per completion.

@@ -25,18 +25,32 @@ def validate_base(value):
     return value.rstrip("/")
 
 
+def sse_events(body):
+    """Return the data of each complete SSE event; comments are skipped and a cut-off event is rejected."""
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    events, data = [], None
+    for line in lines[:-1]:
+        if not line:
+            if data is not None:
+                events.append("\n".join(data))
+            data = None
+        elif not line.startswith(":"):
+            field, _, value = line.partition(":")
+            if field != "data":
+                raise ValueError("Unexpected SSE field")
+            data = (data or []) + [value.removeprefix(" ")]
+    if data is not None or lines[-1]:
+        raise ValueError("Stream ended inside an event")
+    return events
+
+
 def extract_stream(body):
-    chunks, done = [], False
-    for line in body.splitlines():
-        if not line.startswith("data:"):
-            continue
-        payload = line[5:].strip()
-        if payload == "[DONE]":
-            done = True
-        elif payload:
-            chunks.append(json.loads(payload))
-    if not done or not chunks or any(not isinstance(chunk, dict) or "error" in chunk for chunk in chunks):
-        raise ValueError("Stream ended without a successful completion and DONE")
+    events = sse_events(body)
+    if events.count("[DONE]") != 1 or events[-1] != "[DONE]":
+        raise ValueError("Stream must end with exactly one DONE event")
+    chunks = [json.loads(event) for event in events[:-1]]
+    if not chunks or any(not isinstance(chunk, dict) or "error" in chunk for chunk in chunks):
+        raise ValueError("Stream ended without a successful completion")
     content = "".join(choice.get("delta", {}).get("content") or "" for chunk in chunks for choice in chunk.get("choices", []))
     trace = next((chunk["tool_trace"] for chunk in reversed(chunks) if "tool_trace" in chunk), {})
     return content, trace

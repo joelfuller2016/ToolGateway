@@ -66,6 +66,16 @@ class CandidateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 extract_stream(body)
 
+    def test_stream_requires_complete_events_and_one_terminal_done(self):
+        chunk = 'data: {"choices":[{"delta":{"content":"Ready"}}]}\n\n'
+        for body in ["data: [DONE]\n\n" + chunk, chunk.rstrip("\n") + "\ndata: [DONE]\n\n", chunk + "data: [DONE]\n",
+                     chunk + "data: [DONE]", chunk + "data: [DONE]\n\n" + chunk, chunk + "data: [DONE]\n\n" * 2,
+                     "event: error\n" + chunk + "data: [DONE]\n\n"]:
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                extract_stream(body)
+        body = ": keep-alive\n\n" + chunk.replace("\n", "\r\n") + ": keep-alive\n\ndata: [DONE]\n\n: keep-alive\n\n"
+        self.assertEqual("Ready", extract_stream(body)[0])
+
     def test_http_verifier_requires_executed_tool_and_final_answer(self):
         state = {"tool": True, "requests": []}
 
