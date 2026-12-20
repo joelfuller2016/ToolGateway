@@ -108,9 +108,11 @@ def convert_source(name, source):
         if source.get("cwd") is not None:
             if not isinstance(source["cwd"], str):
                 raise CatalogError("Stdio cwd must be a string")
-            # mcpo resolved a relative cwd against the folder it started in; ToolGateway would use its own instead.
-            if not Path(source["cwd"]).is_absolute():
-                raise CatalogError("Stdio cwd must be an absolute path, as a relative one would move to ToolGateway's folder")
+            # mcpo resolved a relative cwd against the folder it started in; ToolGateway would use its own instead. cmd.exe,
+            # which the SDK starts commands through, refuses a UNC or device folder and starts in C:\Windows.
+            if not re.fullmatch(r"[A-Za-z]:[\\/].*", source["cwd"]):
+                raise CatalogError("Stdio cwd must be a drive path such as C:\\work: a relative one would move to ToolGateway's "
+                                   "folder, and cmd.exe does not start in a UNC folder")
             item["WorkingDirectory"] = source["cwd"]
         item["Environment"] = string_map(source.get("env", {}))
     elif "url" in source:

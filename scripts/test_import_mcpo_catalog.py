@@ -245,12 +245,14 @@ class CatalogImportTests(unittest.TestCase):
         entry = convert({"mcpServers": {"files": {"command": "npx", "args": args}}})["Plugins"]["ToolAgent"]["McpServers"][0]
         self.assertEqual(entry["Arguments"], args)
 
-    def test_stdio_cwd_must_be_absolute(self):
+    def test_stdio_cwd_must_be_a_drive_path(self):
         # mcpo resolved a relative cwd against the folder it started in; ToolGateway would resolve it against its own.
-        absolute = str(Path(Path.cwd().anchor, "work", "files"))
-        entry = convert({"mcpServers": {"files": {"command": "server", "cwd": absolute}}})["Plugins"]["ToolAgent"]["McpServers"][0]
-        self.assertEqual(entry["WorkingDirectory"], absolute)
-        for cwd in ["workspace", "./workspace", "..\\workspace", "~/workspace", "C:workspace", "\\workspace", ""]:
+        # cmd.exe, which the SDK starts commands through, refuses a UNC folder and starts in C:\Windows instead.
+        for absolute in ["C:\\work\\files", "d:/work", "C:\\"]:
+            entry = convert({"mcpServers": {"files": {"command": "server", "cwd": absolute}}})["Plugins"]["ToolAgent"]["McpServers"][0]
+            self.assertEqual(entry["WorkingDirectory"], absolute)
+        for cwd in ["workspace", "./workspace", "..\\workspace", "~/workspace", "C:workspace", "\\workspace", "/work", "",
+                    "\\\\fileserver\\workspace\\project", "//fileserver/workspace", "\\\\?\\C:\\work", "\\\\.\\C:\\work"]:
             with self.subTest(cwd=cwd), self.assertRaises(CatalogError):
                 convert({"mcpServers": {"files": {"command": "server", "cwd": cwd}}})
 
@@ -269,9 +271,7 @@ class CatalogImportTests(unittest.TestCase):
 
     def test_stdio_duplicates_compare_windows_paths(self):
         # Windows resolves each pair to one folder or program, so both entries would start the same server.
-        folder = str(Path(Path.cwd().anchor, "Tools"))
-        alias = folder.replace("\\", "/").upper() + "/"
-        program = str(Path(folder, "server.exe"))
+        folder, alias, program = "C:\\Tools", "C:/TOOLS/", "C:\\Tools\\server.exe"
         for first, second in [({"command": "server", "cwd": folder}, {"command": "server", "cwd": alias}),
                               ({"command": program}, {"command": program.replace("\\", "/").upper()}),
                               ({"command": "server"}, {"command": "SERVER"})]:
