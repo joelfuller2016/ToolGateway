@@ -115,6 +115,26 @@ class CatalogImportTests(unittest.TestCase):
             with self.subTest(source=source), self.assertRaises(CatalogError):
                 convert({"mcpServers": {"files": {"command": "server", **source}}})
 
+    def test_http_duplicates_are_found_however_they_are_spelled(self):
+        # .NET's Uri resolves each pair to one endpoint, so both names would offer the same tools.
+        for first, second in [("https://EXAMPLE.org:443/mcp", "https://example.org/mcp"), ("https://example.org", "https://example.org/"),
+                              ("http://localhost:80/mcp", "http://LOCALHOST/mcp"),
+                              ("http://[0:0:0:0:0:0:0:1]:8000/mcp", "http://[::1]:8000/mcp")]:
+            with self.subTest(first=first, second=second), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"one": {"url": first}, "two": {"url": second}}})
+        with self.assertRaises(CatalogError):
+            convert({"mcpServers": {"one": {"url": "https://example.org/mcp", "headers": {"Authorization": "Bearer a"}},
+                                    "two": {"url": "https://example.org/mcp", "headers": {"authorization": "Bearer a"}}}})
+        # Paths, ports, credential values and filters still describe distinct connections.
+        for first, second in [({"url": "https://example.org/mcp"}, {"url": "https://example.org/MCP"}),
+                              ({"url": "https://example.org/mcp"}, {"url": "https://example.org:8443/mcp"}),
+                              ({"url": "https://example.org/mcp", "headers": {"Authorization": "Bearer a"}},
+                               {"url": "https://example.org/mcp", "headers": {"Authorization": "Bearer b"}}),
+                              ({"url": "https://example.org/mcp"}, {"url": "https://example.org/mcp", "disabledTools": ["write"]})]:
+            with self.subTest(first=first, second=second):
+                catalog = convert({"mcpServers": {"one": first, "two": second}})["Plugins"]["ToolAgent"]["McpServers"]
+                self.assertEqual(len(catalog), 2)
+
     def test_disabled_entries_do_not_start(self):
         self.assertEqual(convert({"mcpServers": {"inactive": {"disabled": True}}})["Plugins"]["ToolAgent"]["McpServers"], [])
 

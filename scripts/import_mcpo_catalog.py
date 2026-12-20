@@ -38,9 +38,7 @@ def convert(document):
             if name.lower() in names:
                 raise CatalogError("Duplicate server name (case-insensitive)")
             names.add(name.lower())
-            # Do not register the same source under two aliases. Credentials and tool
-            # filters are part of identity because they can describe distinct permissions.
-            identity = json.dumps({k: v for k, v in item.items() if k != "Name"}, sort_keys=True)
+            identity = connection_identity(item)
             if identity in connections:
                 raise CatalogError("Duplicate enabled MCP connection; keep one canonical server name")
             connections.add(identity)
@@ -103,6 +101,18 @@ def convert_source(name, source):
         raise CatalogError("Use include_tools or an exclusion list (disabledTools, disabled_tools, exclude_tools), not both")
     item.update(IncludeTools=include, ExcludeTools=exclude)
     return item
+
+
+def connection_identity(item):
+    # Do not register the same source under two aliases. Credentials and tool
+    # filters are part of identity because they can describe distinct permissions.
+    identity = {k: v for k, v in item.items() if k != "Name"}
+    if item["Transport"] == "Http":
+        # Compare endpoints as .NET's Uri resolves them (scheme and host ignore case, default ports are implied,
+        # an empty path is "/") and header names ignoring case. Paths and header values stay distinct.
+        identity["Url"] = http_endpoint(item["Url"])
+        identity["Headers"] = {key.casefold(): value for key, value in item["Headers"].items()}
+    return json.dumps(identity, sort_keys=True)
 
 
 def tool_names(source, keys):
