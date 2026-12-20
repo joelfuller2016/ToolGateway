@@ -114,6 +114,9 @@ public sealed class ToolEndpointsHttpTest : IPluginTest<ToolAgentPlugin>
             var (unknownStatus, unknownBody) = await SendAsync(HttpMethod.Post, "/v1/tools/weather__nope/invoke", "tools.invoke", """{"arguments":{}}""");
             Check(unknownStatus == 404 && ErrorType(unknownBody) == "not_found_error", $"Unknown tool returned {unknownStatus}: {unknownBody}");
 
+            var (blankStatus, blankBody) = await SendAsync(HttpMethod.Post, "/v1/tools/%20/invoke", "tools.invoke", """{"arguments":{}}""");
+            Check(blankStatus == 404 && ErrorType(blankBody) == "not_found_error", $"Whitespace-only tool name returned {blankStatus}: {blankBody}");
+
             var (missingStatus, missingBody) = await SendAsync(HttpMethod.Post, "/v1/tools/weather__get_weather/invoke", "tools.invoke", """{"arguments":{}}""");
             Check(missingStatus == 400 && ErrorType(missingBody) == "invalid_request_error", $"Missing argument returned {missingStatus}: {missingBody}");
 

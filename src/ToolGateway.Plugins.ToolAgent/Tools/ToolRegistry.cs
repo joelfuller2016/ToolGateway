@@ -105,14 +105,21 @@ public sealed class ToolRegistry : IAsyncDisposable
     /// A timeout is reported only when the tool-call deadline expired; a cancellation the source raised on
     /// its own is a failed call.
     /// </summary>
-    /// <exception cref="UnknownToolException">The tool is not in the catalog.</exception>
+    /// <exception cref="UnknownToolException">
+    /// The tool is not in the catalog, or <paramref name="name"/> cannot be a gateway tool name (for example blank).
+    /// </exception>
     /// <exception cref="ToolArgumentException">The arguments are not an object or miss required properties.</exception>
     /// <exception cref="ObjectDisposedException">The registry has been disposed.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled.</exception>
     public async Task<ToolInvocationResult> InvokeAsync(string name, JsonElement arguments, CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(name);
         ThrowIfDisposed();
+
+        // Every catalog name is a valid function name, so any other name (blank, spaces, dots) is unknown without a
+        // lookup and never causes a refresh. Route values reach here as typed, for example /v1/tools/%20/invoke.
+        if (!ToolNaming.IsValid(name))
+            throw new UnknownToolException(name);
 
         // One budget covers the whole invocation: resolving the name, which can wait for a catalog refresh, and the call.
         var sw = Stopwatch.StartNew();

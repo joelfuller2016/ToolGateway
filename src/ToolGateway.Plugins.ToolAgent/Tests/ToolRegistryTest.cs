@@ -184,6 +184,16 @@ public sealed class ToolRegistryTest : IPluginTest<ToolAgentPlugin>
         Check(!added.IsError, "Newly added tool was not resolved by refreshing the catalog");
         Check(weather.ListCount == listsBeforeUnknown + 1, $"Resolving the new tool re-listed {weather.ListCount - listsBeforeUnknown} time(s), expected 1");
 
+        // Names no catalog entry can have (blank, spaces, dots) are unknown at once, even when the catalog is old enough
+        // to refresh for an unknown name.
+        clock.Advance(ToolRegistry.UnknownToolRefreshInterval + TimeSpan.FromSeconds(1));
+        var listsBeforeInvalid = weather.ListCount;
+        await ExpectThrows<UnknownToolException>(() => registry.InvokeAsync(" ", Json("{}"), ct), "Whitespace-only tool name", errors);
+        await ExpectThrows<UnknownToolException>(() => registry.InvokeAsync("", Json("{}"), ct), "Empty tool name", errors);
+        await ExpectThrows<UnknownToolException>(() => registry.InvokeAsync("weather__get.weather", Json("{}"), ct),
+            "Tool name with a character no gateway name has", errors);
+        Check(weather.ListCount == listsBeforeInvalid, "A name that cannot be a gateway name re-listed the sources");
+
         // --- Helpers and disposal --------------------------------------------
         var (small, smallTruncated) = ToolRegistry.Truncate("abc", 500);
         Check(small == "abc" && !smallTruncated, "Short text was altered by Truncate");
