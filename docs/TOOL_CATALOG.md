@@ -26,10 +26,23 @@ than write a catalog that means something else or that ToolAgent would reject:
 
 - A URL must be `https`, or plain `http` to `localhost`, `127.x.x.x` or `[::1]`,
   with a port of 1-65535 and a plain ASCII host name (at most 63 characters per
-  label and 253 in all; use the `xn--` form of an international name) or IP
+  label and 253 in all; use the `xn--` form of an international name), a plain
+  dotted-quad IPv4 address such as `127.0.0.1` (not `127.1` or hex) or an IPv6
   address, and no credentials, spaces, control characters or `%` outside an
   escape. ToolAgent rejects other URLs, and one invalid server stops the whole
   plugin.
+- A URL path must not contain backslashes or `.` or `..` segments, escaped or
+  not: mcpo's HTTPX and ToolAgent's .NET client would request different paths.
+- Header names must be HTTP tokens. Content headers such as `Content-Type`, and
+  `Accept` and the `Mcp-*` and `Last-Event-ID` headers the MCP transport sets
+  itself, cannot be configured; values must be visible ASCII, spaces or tabs.
+  The transport could not send other headers and would fail to connect.
+- On Windows the MCP SDK starts every command through `cmd.exe /c`, and mcpo
+  starts `.cmd` shims such as `npx.cmd` through it as well. A `command` must
+  therefore not contain spaces or any of `" % ! & | < > ^ , ; = ( )`, and an
+  argument must not contain control characters or any of `" % ! & | < > ^`.
+  Put a program under `Program Files` on `PATH` and use its bare name, and pass
+  such values through `env` instead of arguments.
 - A `cwd` must be an absolute path: mcpo resolved a relative one against the
   folder it started in, ToolGateway would use its own. A source without `cwd`
   starts in ToolGateway's working folder, so give it an absolute `cwd` if its
@@ -46,9 +59,10 @@ than write a catalog that means something else or that ToolAgent would reject:
 - No JSON object may repeat a key, and no two enabled servers may share a name
   (ignoring case) or a connection. HTTP connections are compared by the request
   .NET sends: scheme, host and header names ignoring case, default ports filled
-  in, dot segments and escaped unreserved characters resolved and no fragment.
-  Stdio connections are compared with environment names ignoring case, as
-  Windows reads them. Paths, queries, values and tool filters keep connections
+  in, escaped unreserved characters decoded and no fragment. Stdio connections
+  are compared as Windows reads them: environment names ignoring case, and the
+  command and `cwd` ignoring case, separator style and trailing separators.
+  URL paths, queries, arguments, values and tool filters keep connections
   distinct.
 
 ```powershell
