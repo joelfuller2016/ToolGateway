@@ -215,6 +215,14 @@ internal static class AgentEndpoints
         var includeUsage = preparation.IncludeUsage;
 
         var answer = new JsonObject { ["role"] = "assistant", ["content"] = result.Content };
+        // A refusal comes with null content; streamed as content alone it would read as an empty answer.
+        if (AgentLoop.GetString(AgentLoop.FirstMessage(response)?["refusal"]) is { } refusal)
+        {
+            answer["refusal"] = refusal;
+            if (result.Content.Length == 0)
+                answer["content"] = null;
+        }
+
         await WriteDataAsync(http, Chunk(response, Choice(answer, null), includeUsage), ct).ConfigureAwait(false);
 
         var last = Chunk(response, Choice(new JsonObject(), finishReason), includeUsage);

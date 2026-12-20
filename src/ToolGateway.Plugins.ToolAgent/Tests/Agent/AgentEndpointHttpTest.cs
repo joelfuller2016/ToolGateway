@@ -130,6 +130,33 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
                     $"2b: the usage chunk was {usageLines[2]}");
             }
 
+            // 2c. A refusal (null content) stays a refusal when streamed, as it does in a JSON response
+            static JsonObject Refusal()
+            {
+                var refusal = FakeChatInference.Text("unused");
+                refusal["choices"]![0]!["message"] = new JsonObject
+                {
+                    ["role"] = "assistant",
+                    ["content"] = null,
+                    ["refusal"] = "I can't help with that."
+                };
+                return refusal;
+            }
+
+            inference.Then(Refusal()).Then(Refusal());
+            var (status2c, body2c, _) = await PostAsync(client,
+                """{"model":"agent-small","stream":true,"messages":[{"role":"user","content":"Help me with something unsafe"}]}""", ct);
+            var refusalDelta = body2c.Split('\n')
+                .Where(l => l.StartsWith("data: {", StringComparison.Ordinal))
+                .Select(l => JsonNode.Parse(l[6..])?["choices"]?[0]?["delta"])
+                .FirstOrDefault();
+            Check(status2c == 200 && S(refusalDelta?["refusal"]) == "I can't help with that." && refusalDelta?["content"] is null,
+                $"2c: the streamed answer delta was {refusalDelta?.ToJsonString() ?? "missing"}, expected the refusal with null content");
+            var (status2d, body2d, _) = await PostAsync(client,
+                """{"model":"agent-small","messages":[{"role":"user","content":"Help me with something unsafe"}]}""", ct);
+            Check(status2d == 200 && S(JsonNode.Parse(body2d)?["choices"]?[0]?["message"]?["refusal"]) == "I can't help with that.",
+                $"2c: the JSON refusal response was {body2d}");
+
             // 3. Passthrough stream when the client brings its own tools
             const string upstreamSse = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
             var upstreamRequestContent = new TrackingContent("{}");
