@@ -1,52 +1,55 @@
 """Run a staged candidate in the foreground, without changing public routing or boot tasks."""
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
-from stage_dell_agent import runtime_environment
-
-STARTUP_FLAGS = ("Enabled", "AutoStart", "DaemonAutoStart", "ContainerAutoStart")
+from stage_dell_agent import file_hashes, runtime_environment
 
 
-def check_isolation(root, manifest):
-    """Refuse a release whose staged settings would not keep the host on loopback with only ToolAgent on."""
-    # The host treats appsettings.json as optional and falls back to code defaults, which enable OpenCli with a
-    # checkout in the user's profile, so the staged file must exist and state every isolation setting.
-    path = root / "appsettings.json"
-    if not path.is_file():
-        raise SystemExit("Staged configuration is missing")
-    config = json.loads(path.read_text(encoding="utf-8"))
-    listener = manifest["listener"]
-    if (not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", listener) or config.get("Urls") != listener
-            or "kestrel" in {key.lower() for key in config}):
-        raise SystemExit("Candidate listener is not the staged loopback address")
-    plugins, staged = config.get("Plugins"), manifest.get("plugins")
-    if not isinstance(plugins, dict) or not isinstance(staged, list) or not set(staged) <= plugins.keys():
-        raise SystemExit("Staged plugin settings are missing")
-    for name, plugin in plugins.items():
-        if name != "ToolAgent" and not (isinstance(plugin, dict) and all(plugin.get(flag) is False for flag in STARTUP_FLAGS)):
-            raise SystemExit("Plugin " + name + " must set Enabled and every AutoStart flag to false")
+def configuration_keys(value, prefix=""):
+    """Yield the lowercase keys .NET reads from a JSON value; a ':' inside a property name also nests."""
+    if isinstance(value, dict):
+        for name, item in value.items():
+            yield from configuration_keys(item, prefix + name.lower() + ":")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from configuration_keys(item, f"{prefix}{index}:")
+    else:
+        yield prefix[:-1]
+
+
+def check_release(root, manifest):
+    """Return the staged configuration of a release whose files are exactly the ones staging recorded."""
+    expected, actual = manifest["files_sha256"], file_hashes(root)
+    if not {"ToolGateway.Host.dll", "appsettings.json"} <= expected.keys():
+        raise SystemExit("The manifest does not cover the host assembly and its configuration")
+    if actual != expected:
+        missing, extra = sorted(expected.keys() - actual.keys()), sorted(actual.keys() - expected.keys())
+        changed = sorted(name for name in expected.keys() & actual.keys() if expected[name] != actual[name])
+        raise SystemExit(f"Release files differ from the manifest (missing {missing}, extra {extra}, changed {changed})")
+    # Staging writes only appsettings.json; the host would layer an environment file over it.
+    if any(re.fullmatch(r"appsettings\..+\.json", name, re.IGNORECASE) for name in actual):
+        raise SystemExit("The release contains an environment configuration file")
+    if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", manifest["listener"]):
+        raise SystemExit("Candidate listener is not a loopback address")
+    config = json.loads((root / "appsettings.json").read_text(encoding="utf-8"))
+    # Kestrel endpoints replace --urls, and later configuration cannot remove them, so none may be staged.
+    if any(key == "kestrel" or key.startswith("kestrel:") for key in configuration_keys(config)):
+        raise SystemExit("The staged configuration defines Kestrel settings")
+    return config
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("release", type=Path)
-    parser.add_argument("--check", action="store_true", help="Check published DLL hashes and exit")
+    parser.add_argument("--check", action="store_true", help="Check every release file against the manifest and exit")
     args = parser.parse_args()
     root = args.release.resolve()
     manifest = json.loads((root / "release.json").read_text(encoding="utf-8"))
-    # The assembly that runs must itself be hashed; dependency entries alone prove nothing about it.
-    if "ToolGateway.Host.dll" not in manifest["dll_sha256"]:
-        raise SystemExit("The host assembly has no manifest entry")
-    for relative, digest in manifest["dll_sha256"].items():
-        path = (root / relative).resolve()
-        if not path.is_relative_to(root) or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            raise SystemExit("Published assembly verification failed")
-    check_isolation(root, manifest)
+    check_release(root, manifest)
     if args.check:
-        print(json.dumps({"revision": manifest["revision"], "assemblies_verified": len(manifest["dll_sha256"])}))
+        print(json.dumps({"revision": manifest["revision"], "files_verified": len(manifest["files_sha256"])}))
         return
     with (root / "candidate.log").open("a", encoding="utf-8") as log:
         process = subprocess.Popen(["dotnet", str(root / "ToolGateway.Host.dll"), "--contentRoot", str(root),

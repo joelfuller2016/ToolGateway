@@ -11,6 +11,9 @@ import subprocess
 import sys
 
 PROJECT = "src/ToolGateway.Host/ToolGateway.Host.csproj"
+# Written after staging: the manifest, the launcher's log and the host's own SQLite database.
+RUNTIME_FILES = {"release.json", "candidate.log", "toolgateway.db", "toolgateway.db-shm", "toolgateway.db-wal",
+                 "toolgateway.db-journal"}
 
 
 def candidate_config(template, root, router_token, mcp_token, client_key, port=5235):
@@ -61,12 +64,20 @@ def publish_release(repo, target):
                        cwd=repo, check=True, stdout=output, stderr=subprocess.STDOUT)
 
 
+def file_hashes(root):
+    """SHA-256 of every release file except the manifest itself and the files a candidate run creates."""
+    hashes = {}
+    for path in root.rglob("*"):
+        name = path.relative_to(root).as_posix()
+        if path.is_file() and name not in RUNTIME_FILES:
+            hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashes
+
+
 def release_manifest(target, revision, config):
-    # The launcher checks that every plugin section recorded here is still present and disabled.
-    hashes = {p.relative_to(target).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in target.rglob("*.dll")}
+    # The launcher refuses any release whose files are not exactly these.
     return {"revision": revision, "state": "staged-not-deployed", "listener": config["Urls"],
-            "models": config["Plugins"]["ToolAgent"]["Agent"]["Models"], "plugins": sorted(config["Plugins"]),
-            "dll_sha256": hashes}
+            "models": config["Plugins"]["ToolAgent"]["Agent"]["Models"], "files_sha256": file_hashes(target)}
 
 
 def configuration_key(name):

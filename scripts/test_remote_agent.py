@@ -164,48 +164,55 @@ class CandidateTests(unittest.TestCase):
         self.assertTrue({name.upper() for name in kept} <= names)
         self.assertEqual("Production", env["ASPNETCORE_ENVIRONMENT"])
 
-    def test_launcher_starts_a_staged_release_on_its_loopback_listener(self):
+    def assert_refused(self, root):
+        for options in [("--check",), ()]:
+            code, started = launch(root, *options)
+            self.assertIsInstance(code, str)
+            self.assertEqual([], started)
+
+    def test_launcher_starts_a_verified_release_on_its_loopback_listener(self):
         with staged_release() as (root, config):
             self.assertEqual((None, []), launch(root, "--check"))
+            # A relaunch finds the files the previous run created next to the staged ones.
+            (root / "candidate.log").write_text("earlier run", encoding="utf-8")
+            (root / "toolgateway.db").write_bytes(b"candidate database")
             code, started = launch(root)
         self.assertEqual(0, code)
-        self.assertEqual([["--urls", config["Urls"]]], [command[-2:] for command in started])
+        self.assertEqual(config["Urls"], started[0][started[0].index("--urls") + 1])
 
-    def test_launcher_refuses_a_release_without_its_isolating_configuration(self):
-        public = "http://0.0.0.0:5235"
-        changes = {"plugin enabled": lambda config, manifest: config["Plugins"]["OpenCli"].update(Enabled=True),
-                   "AutoStart on": lambda config, manifest: config["Plugins"]["FlareSolverr"].update(AutoStart=True),
-                   "flag left to its default": lambda config, manifest: config["Plugins"]["OpenCli"].pop("DaemonAutoStart"),
-                   "plugin section removed": lambda config, manifest: config["Plugins"].pop("OpenCli"),
-                   "Kestrel endpoint": lambda config, manifest: config.update(Kestrel={"Endpoints": {"Public": {"Url": public}}}),
-                   "listener changed": lambda config, manifest: config.update(Urls=public),
-                   "public listener": lambda config, manifest: (config.update(Urls=public), manifest.update(listener=public)),
-                   "missing file": None}
+    def test_launcher_refuses_a_release_whose_files_differ_from_the_manifest(self):
+        def rewrite(change):
+            def apply(root, config):
+                change(config)
+                write_json(root / "appsettings.json", config)
+            return apply
+
+        changes = {"plugin re-enabled": rewrite(lambda config: config["Plugins"]["OpenCli"].update(Enabled=True, DaemonAutoStart=True)),
+                   "model mapping changed": rewrite(lambda config: config["Plugins"]["ToolAgent"]["Agent"]["Models"][1].update(InferenceModel="gpt-oss:20b")),
+                   "auth profile widened": rewrite(lambda config: config["Auth"]["ApiKeys"][0]["Scopes"].append("admin")),
+                   "configuration removed": lambda root, config: (root / "appsettings.json").unlink(),
+                   "environment file added": lambda root, config: write_json(root / "appsettings.Production.json", {}),
+                   "unlisted assembly": lambda root, config: (root / "ToolGateway.Plugins.Unlisted.dll").write_bytes(b"unlisted"),
+                   "host assembly changed": lambda root, config: (root / "ToolGateway.Host.dll").write_bytes(b"changed host")}
         for label, change in changes.items():
             with self.subTest(label), staged_release() as (root, config):
-                if change:
-                    manifest = json.loads((root / "release.json").read_text(encoding="utf-8"))
-                    change(config, manifest)
-                    write_json(root / "appsettings.json", config)
-                    write_json(root / "release.json", manifest)
-                else:
-                    (root / "appsettings.json").unlink()
-                for options in [("--check",), ()]:
-                    code, started = launch(root, *options)
-                    self.assertIsInstance(code, str)
-                    self.assertEqual([], started)
+                change(root, config)
+                self.assert_refused(root)
 
-    def test_launcher_requires_a_verified_host_assembly_entry(self):
-        with staged_release() as (root, config):
-            manifest = json.loads((root / "release.json").read_text(encoding="utf-8"))
-            host = manifest["dll_sha256"].pop("ToolGateway.Host.dll")
-            write_json(root / "release.json", manifest)
-            for options in [("--check",), ()]:
-                self.assertEqual(("The host assembly has no manifest entry", []), launch(root, *options))
-            manifest["dll_sha256"]["ToolGateway.Host.dll"] = host
-            write_json(root / "release.json", manifest)
-            (root / "ToolGateway.Host.dll").write_bytes(b"changed host")
-            self.assertEqual(("Published assembly verification failed", []), launch(root))
+    def test_launcher_refuses_a_staged_release_that_could_leave_loopback(self):
+        public = "http://0.0.0.0:5235"
+        changes = {"public listener": lambda root, config: config.update(Urls=public),
+                   "colon-form Kestrel key": lambda root, config: config.update({"Kestrel:Endpoints:Public:Url": public}),
+                   "Kestrel section": lambda root, config: config.update(Kestrel={"Endpoints": {"Public": {"Url": public}}}),
+                   "listed environment file": lambda root, config: write_json(root / "appsettings.Production.json", {}),
+                   "host assembly not staged": lambda root, config: (root / "ToolGateway.Host.dll").unlink()}
+        for label, change in changes.items():
+            with self.subTest(label), staged_release() as (root, config):
+                # The manifest is rewritten too, so only the remaining semantic checks can catch these.
+                change(root, config)
+                write_json(root / "appsettings.json", config)
+                write_json(root / "release.json", release_manifest(root, "0" * 40, config))
+                self.assert_refused(root)
 
     def test_client_rejects_insecure_remote_or_credential_urls(self):
         for value in ["http://192.0.2.1/v1", "https://user:secret@example.com/v1", "https://example.com/v1?token=secret", "https://example.com/"]:
