@@ -248,7 +248,12 @@ def main() -> None:
             restarted = Worker(alice.directory, assembly)
             workers.append(restarted)
             assert next(row["value"] for row in restarted.request("/api/settings") if row["key"] == "private-note") == "ALICE"
-            print("PASS: real account workers, authentication, independent databases and caches, inherited configuration rejection, host route denial, routable saved names, MCP, and persistence")
+            # The imported connection was stored enabled; account mode reports and keeps it disabled.
+            assert restarted.request("/api/proxy/apis/qa-50-percent")["enabled"] is False
+            assert all(api["enabled"] is False for api in restarted.request("/api/proxy/apis"))
+            with closing(sqlite3.connect(database)) as db:
+                assert db.execute("SELECT COUNT(*) FROM ProxyApiSettings WHERE Enabled <> 0").fetchone()[0] == 0
+            print("PASS: real account workers, authentication, independent databases and caches, inherited configuration rejection, host route denial, routable saved names, imported database checks, MCP, and persistence")
         finally:
             for worker in workers:
                 worker.close()

@@ -307,6 +307,10 @@ if (!string.IsNullOrWhiteSpace(mcpApiKey))
             await db.AppSettings.Select(s => s.Key).ToListAsync(),
             await db.ProxyApiSettings.Select(p => p.Name).ToListAsync()) is { } storedNamesError)
         throw new InvalidOperationException(storedNamesError);
+    // Account mode never forwards proxy traffic, so connections stored earlier, as in an imported database,
+    // are disabled as well and every account response reports them that way.
+    if (accountMode is not null)
+        await db.ProxyApiSettings.Where(p => p.Enabled).ExecuteUpdateAsync(s => s.SetProperty(p => p.Enabled, false));
 
     // Seed proxy API settings from appsettings.json if DB is empty (first run)
     if (accountMode is null && !await db.ProxyApiSettings.AnyAsync())
