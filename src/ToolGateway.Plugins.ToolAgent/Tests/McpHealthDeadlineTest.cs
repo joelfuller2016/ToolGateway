@@ -77,14 +77,30 @@ public sealed class McpHealthDeadlineTest : IPluginTest<ToolAgentPlugin>
                 muteGate.SetResult();
                 await registry.GetCatalogAsync(false, ct);
             }
+
+            // One server failed at once and the other is silent: none is available, so Unhealthy, naming both. A
+            // failure is an answer, but not an available server.
+            var hushGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var hush = new FakeToolSource("hush", []) { ListGate = hushGate.Task };
+            var broken = new FakeToolSource("broken", [], listFailure: new InvalidOperationException("connection refused"));
+            await using (var registry = new ToolRegistry([hush, broken], config, NullLogger<ToolRegistry>.Instance, TimeProvider.System))
+            {
+                var unavailable = await new McpServersHealthCheck(registry, plugin, Options.Create(config)).CheckHealthAsync(new HealthCheckContext(), ct);
+                Check(unavailable.Status == HealthStatus.Unhealthy &&
+                      unavailable.Description?.Contains("not answering: hush", StringComparison.Ordinal) == true &&
+                      unavailable.Description.Contains("failed: broken", StringComparison.Ordinal),
+                    $"With one server failed and one silent, expected Unhealthy naming both, got {unavailable.Status}: {unavailable.Description}");
+                hushGate.SetResult();
+                await registry.GetCatalogAsync(false, ct);
+            }
         }
         finally
         {
             silentGate.TrySetResult();
         }
 
-        Check(McpServersHealthCheck.NotAnswered([], 2, TimeSpan.FromSeconds(1)).Status == HealthStatus.Degraded,
-            "A catalog that was late with no server still listing was not Degraded");
+        Check(McpServersHealthCheck.NotReady(new ToolRegistry.ListingProgress([], [], []), TimeSpan.FromSeconds(1)).Status == HealthStatus.Degraded,
+            "A catalog that was late with no server still listing or failed was not Degraded");
 
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,

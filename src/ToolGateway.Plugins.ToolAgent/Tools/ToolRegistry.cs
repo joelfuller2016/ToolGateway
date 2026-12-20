@@ -43,7 +43,7 @@ public sealed class ToolRegistry : IAsyncDisposable
     private Task<CatalogSnapshot>? _refresh; // guarded by _refreshGate: the refresh in flight, if any
 
     private CatalogSnapshot? _snapshot;
-    private ConcurrentDictionary<string, byte>? _stillListing; // sources whose listing has not finished in the latest refresh
+    private ConcurrentDictionary<string, ListingState>? _listing; // how far each source got in the latest refresh
     private int _disposed;
 
     /// <summary>Creates a registry with one <see cref="McpToolSource"/> per enabled server in configuration.</summary>
@@ -89,15 +89,17 @@ public sealed class ToolRegistry : IAsyncDisposable
     public async Task<ToolCatalog> GetCatalogAsync(bool forceRefresh, CancellationToken ct) =>
         (await GetSnapshotAsync(forceRefresh, ct).ConfigureAwait(false)).Catalog;
 
-    /// <summary>Number of configured sources.</summary>
-    internal int SourceCount => _sources.Count;
-
     /// <summary>
-    /// Names of the sources, in order, whose listing has not finished in the refresh in flight; empty when none runs.
-    /// The MCP health check reports them when it stops waiting for the catalog.
+    /// Which sources have listed their tools, failed, or not answered yet in the refresh in flight (or the latest one),
+    /// by name in order. The MCP health check reports them when it stops waiting for the catalog.
     /// </summary>
-    internal IReadOnlyList<string> SourcesStillListing() =>
-        Volatile.Read(ref _stillListing) is { } listing ? [.. listing.Keys.Order(StringComparer.Ordinal)] : [];
+    internal ListingProgress GetListingProgress()
+    {
+        var states = Volatile.Read(ref _listing)?.ToArray() ?? [];
+        IReadOnlyList<string> Named(ListingState state) =>
+            [.. states.Where(s => s.Value == state).Select(s => s.Key).Order(StringComparer.Ordinal)];
+        return new ListingProgress(Named(ListingState.Listed), Named(ListingState.Failed), Named(ListingState.Pending));
+    }
 
     /// <summary>
     /// Invokes a gateway tool. Tool-level failures (errors, timeouts, exceptions from the source) are
@@ -334,10 +336,10 @@ public sealed class ToolRegistry : IAsyncDisposable
 
     private async Task<CatalogSnapshot> BuildSnapshotAsync()
     {
-        var stillListing = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+        var progress = new ConcurrentDictionary<string, ListingState>(StringComparer.Ordinal);
         foreach (var source in _sources)
-            stillListing.TryAdd(source.Name, 0);
-        Volatile.Write(ref _stillListing, stillListing);
+            progress.TryAdd(source.Name, ListingState.Pending);
+        Volatile.Write(ref _listing, progress);
 
         var listings = await Task.WhenAll(_sources.Select(async source =>
         {
@@ -349,11 +351,13 @@ public sealed class ToolRegistry : IAsyncDisposable
                 // after it, is recorded as failed at its timeout and the refresh still publishes the other sources.
                 listing = source.ListToolsAsync(timeout.Token);
                 var tools = await listing.WaitAsync(timeout.Token).ConfigureAwait(false);
+                progress[source.Name] = ListingState.Listed;
                 return (Source: source, Tools: tools, Error: (string?)null);
             }
             catch (Exception ex)
             {
                 ObserveIfRunning(listing);
+                progress[source.Name] = ListingState.Failed;
 
                 // Details (paths, endpoints) stay in the log; the catalog exposes a stable message.
                 if (timeout.IsCancellationRequested)
@@ -361,10 +365,6 @@ public sealed class ToolRegistry : IAsyncDisposable
                 else
                     _logger.LogWarning(ex, "Tool source {Source} failed to list tools", source.Name);
                 return (Source: source, Tools: (IReadOnlyList<SourceTool>)[], Error: ToolListingFailedMessage);
-            }
-            finally
-            {
-                stillListing.TryRemove(source.Name, out _);
             }
         })).ConfigureAwait(false);
 
@@ -441,6 +441,16 @@ public sealed class ToolRegistry : IAsyncDisposable
     }
 
     private sealed record CatalogEntry(ToolDescriptor Descriptor, IToolSource Source);
+
+    /// <summary>Source names, in order, by how far their listing got.</summary>
+    internal sealed record ListingProgress(IReadOnlyList<string> Listed, IReadOnlyList<string> Failed, IReadOnlyList<string> Pending);
+
+    private enum ListingState
+    {
+        Pending,
+        Listed,
+        Failed
+    }
 
     private sealed record CatalogSnapshot(
         ToolCatalog Catalog,
