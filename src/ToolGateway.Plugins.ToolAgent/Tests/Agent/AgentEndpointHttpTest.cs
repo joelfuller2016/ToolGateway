@@ -198,6 +198,17 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
             var (status4, body4, _) = await PostAsync(client, "{not json", ct);
             Check(status4 == 400 && ErrorType(body4) == "invalid_request_error", $"4: status {status4}, body {body4}");
 
+            // 4b. Duplicate properties, at the top level or nested, are invalid JSON too
+            foreach (var duplicate in new[]
+                     {
+                         """{"model":"agent-small","messages":[{"role":"user","content":"hi"}],"messages":[{"role":"user","content":"again"}]}""",
+                         """{"model":"agent-small","messages":[{"role":"user","role":"system","content":"hi"}]}"""
+                     })
+            {
+                var (status4b, body4b, _) = await PostAsync(client, duplicate, ct);
+                Check(status4b == 400 && ErrorType(body4b) == "invalid_request_error", $"4b: {duplicate} returned status {status4b}, body '{body4b}'");
+            }
+
             // 5. Unknown model
             var (status5, body5, _) = await PostAsync(client, """{"model":"nope","messages":[{"role":"user","content":"hi"}]}""", ct);
             Check(status5 == 404 && ErrorType(body5) == "model_not_found", $"5: status {status5}, body {body5}");

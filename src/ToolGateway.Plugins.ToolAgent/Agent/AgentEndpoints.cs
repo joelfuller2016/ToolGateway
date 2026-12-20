@@ -19,6 +19,10 @@ internal static class AgentEndpoints
 {
     private const string UnavailableMessage = "The tool agent is not available.";
 
+    // Duplicate properties fail the parse, so they get the invalid-JSON 400. Otherwise JsonObject accepts them and
+    // throws ArgumentException when the object is first read, which turned such a request into a 500.
+    private static readonly JsonDocumentOptions RequestJsonOptions = new() { AllowDuplicateProperties = false };
+
     public static void Map(IEndpointRouteBuilder routes, Func<PluginStatus> pluginStatus)
     {
         ArgumentNullException.ThrowIfNull(routes);
@@ -75,7 +79,7 @@ internal static class AgentEndpoints
         JsonObject? request;
         try
         {
-            request = await JsonNode.ParseAsync(http.Request.Body, cancellationToken: ct).ConfigureAwait(false) as JsonObject;
+            request = await JsonNode.ParseAsync(http.Request.Body, documentOptions: RequestJsonOptions, cancellationToken: ct).ConfigureAwait(false) as JsonObject;
         }
         catch (JsonException ex)
         {
