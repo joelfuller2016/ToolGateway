@@ -28,11 +28,15 @@ public interface IChatInference
     Task<JsonObject> CompleteAsync(JsonObject request, CancellationToken ct);
 
     /// <summary>
-    /// Sends a request as-is and returns the raw upstream response with headers read, for passthrough
-    /// (including SSE streaming). The caller owns and must dispose the response and its
+    /// Sends a request as-is and returns the raw upstream response, for passthrough. When the request sets
+    /// <c>stream: true</c> it returns once the headers are read, so the caller can relay the SSE body as it arrives;
+    /// otherwise it returns with the whole body read. The caller owns and must dispose the response and its
     /// <see cref="HttpResponseMessage.RequestMessage"/>, which HttpClient does not dispose.
     /// </summary>
-    /// <exception cref="InferenceException">The endpoint could not be reached or timed out before responding.</exception>
+    /// <exception cref="InferenceException">
+    /// The endpoint could not be reached, or timed out before responding (before sending the whole body, for a
+    /// request that does not stream).
+    /// </exception>
     Task<HttpResponseMessage> SendAsync(JsonObject request, CancellationToken ct);
 }
 
@@ -110,12 +114,16 @@ public sealed class OpenAiChatInference : IChatInference
 
         var message = CreateRequest(request);
         var client = _httpClientFactory.CreateClient(HttpClientName);
-        // Applies until response headers arrive; the streamed body is bounded by the caller's token.
+        // The timeout covers what SendAsync reads. A streamed response returns at its headers and its body is bounded
+        // by the caller's token; any other response is read whole first, so a body that stalls after the headers
+        // cannot hold the request past the inference timeout.
         client.Timeout = TimeSpan.FromSeconds(_options.InferenceTimeoutSeconds);
+        var streaming = request["stream"] is JsonValue stream && stream.TryGetValue<bool>(out var flag) && flag;
+        var completion = streaming ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead;
 
         try
         {
-            return await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            return await client.SendAsync(message, completion, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
