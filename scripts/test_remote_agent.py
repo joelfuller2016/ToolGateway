@@ -51,8 +51,10 @@ def fake_agent(state):
                                "choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "tool_trace": trace}]
                     body = "".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n"
                 else:
+                    content_type = state.get("json_type", "application/json")
                     body = json.dumps({"model": model, "choices": [{"message": {"content": "Ready"}, "finish_reason": finish}], "tool_trace": trace})
             else:
+                content_type = state.get("models_type", "application/json")
                 body = json.dumps({"data": [{"id": "dell-gpt-oss"}, {"id": "dell-qwen"}]})
             data = body.encode()
             self.send_response(status); self.send_header("Content-Type", content_type)
@@ -332,6 +334,17 @@ class CandidateTests(unittest.TestCase):
             state["sse_type"] = "Text/Event-Stream; charset=utf-8"
             self.assertTrue(verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)["passed"])
         self.assertEqual(["application/json", "text/event-stream"] * 2, state["accept"])
+
+    def test_http_verifier_requires_json_media_types_for_models_and_json_completions(self):
+        state = {"tool": True, "requests": [], "json_type": "text/html"}
+        with fake_agent(state) as base:
+            self.assertEqual({"agent_json": False, "agent_sse": True}, agent_checks(verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)))
+            state["json_type"] = "Application/JSON; charset=utf-8"
+            self.assertTrue(verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)["passed"])
+            state["models_type"] = "text/html"
+            report = verify(base, "tgk_fixture", "dell-gpt-oss", 10, True)
+        self.assertEqual([False], [check["passed"] for check in report["checks"] if check["check"] == "authenticated_model"])
+        self.assertEqual({}, agent_checks(report))
 
     def test_http_verifier_rejects_a_body_shorter_than_its_content_length(self):
         with fake_agent({"tool": True, "requests": [], "short": True}) as base, self.assertRaises(http.client.IncompleteRead):

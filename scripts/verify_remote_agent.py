@@ -124,10 +124,10 @@ def verify(base, token, model, timeout, generate=False, expected_tool="gateway__
     for name, credential in [("missing_token", None), ("wrong_token", "tgk_invalid")]:
         status, _, elapsed, _ = request("/models", credential)
         checks.append({"check": name, "passed": status == 401, "status": status, "seconds": elapsed})
-    status, body, elapsed, _ = request("/models", token)
+    status, body, elapsed, media_type = request("/models", token)
     models = json.loads(body).get("data", []) if status == 200 else []
-    checks.append({"check": "authenticated_model", "passed": status == 200 and any(m.get("id") == model for m in models),
-                   "status": status, "seconds": elapsed})
+    checks.append({"check": "authenticated_model", "status": status, "seconds": elapsed,
+                   "passed": status == 200 and media_type == "application/json" and any(m.get("id") == model for m in models)})
     if generate and all(check["passed"] for check in checks):
         for stream in [False, True]:
             status, body, elapsed, media_type = request("/chat/completions", token, {
@@ -141,7 +141,7 @@ def verify(base, token, model, timeout, generate=False, expected_tool="gateway__
                     choice = result["choices"][0]
                     content = choice["message"].get("content")
                     inference_calls, executed = trace_summary(result.get("tool_trace"))
-                    passed = ((media_type == "text/event-stream" or not stream)
+                    passed = (media_type == ("text/event-stream" if stream else "application/json")
                               and result.get("model") == model and choice.get("finish_reason") == "stop"
                               and isinstance(content, str) and bool(content.strip())
                               and expected_tool in executed and inference_calls >= 2)

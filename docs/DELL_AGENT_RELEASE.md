@@ -73,8 +73,9 @@ a content filter fails. Trace fields must have the agent's types (an integer inf
 count, string tool names and boolean error flags), and executed tools must have valid
 gateway tool names before they are counted or reported. It rejects missing/wrong
 tokens, malformed/truncated SSE, and results that only describe a tool without
-executing it. The streaming call asks for `text/event-stream`, and the response must
-use that media type (parameters such as `charset` are allowed). SSE must arrive as
+executing it. Each response must use the media type that was asked for:
+`application/json` for `/models` and the JSON completion, `text/event-stream` for the
+streaming call (parameters such as `charset` are allowed). SSE must arrive as
 complete `data:` events separated by blank lines and end with exactly one `[DONE]`;
 keep-alive comments are allowed. Every chunk must carry the same completion `id` and
 exactly one choice, index 0, and only the final chunk may carry the finish reason, so
