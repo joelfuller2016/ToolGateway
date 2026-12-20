@@ -187,6 +187,32 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
         Check(Has(ToolAgentConfigValidator.ValidateBinding(raw, lostFilter), "McpServers['a']: IncludeTools has 2 entries configured but 1 could be read"),
             "An include filter entry missing after binding was not reported");
 
+        var rawAgent = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [$"{Section}:Agent:Models:0:Id"] = "small",
+            [$"{Section}:Agent:Models:0:InferenceModel"] = "a",
+            [$"{Section}:Agent:Models:1:Id"] = "large",
+            [$"{Section}:Agent:Models:1:InferenceModel"] = "b",
+            [$"{Section}:Agent:AlwaysIncludeTools:0"] = "time__get_current_time"
+        }).Build().GetSection(Section);
+        var lostModel = new ToolAgentConfig
+        {
+            Agent = new() { Models = [new() { Id = "small", InferenceModel = "a" }], AlwaysIncludeTools = ["time__get_current_time"] }
+        };
+        Check(Has(ToolAgentConfigValidator.ValidateBinding(rawAgent, lostModel), "Agent.Models: 2 entries are configured but 1 could be read"),
+            "A model entry missing after binding was not reported");
+        var lostTool = new ToolAgentConfig { Agent = new() { Models = [new() { Id = "small", InferenceModel = "a" }, new() { Id = "large", InferenceModel = "b" }] } };
+        Check(Has(ToolAgentConfigValidator.ValidateBinding(rawAgent, lostTool), "Agent.AlwaysIncludeTools: 1 entries are configured but 0 could be read"),
+            "An always-included tool missing after binding was not reported");
+        var switchedOff = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [$"{Section}:Agent:Enabled"] = "false",
+            [$"{Section}:Agent:Models:0:Id"] = "small",
+            [$"{Section}:Agent:Models:1:Id"] = "large"
+        }).Build().GetSection(Section);
+        Check(ToolAgentConfigValidator.ValidateBinding(switchedOff, new ToolAgentConfig { Agent = new() { Enabled = false } }).Count == 0,
+            "A switched-off agent, which is not bound, was compared with its configured models");
+
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
             errors.Count == 0 ? "Every malformed shape is a configuration error, and valid settings bind as configured" : $"{errors.Count} check(s) failed",
@@ -244,6 +270,11 @@ public sealed class ToolAgentConfigBindingTest : IPluginTest<ToolAgentPlugin>
         yield return ("agent Models as a single value", Plugin(("Agent:Models", "local-agent")), "Agent.Models: must be a list, not a single value");
         yield return ("unknown model setting", Plugin(("Agent:Models:0:Id", "m"), ("Agent:Models:0:InferenceModel", "x"), ("Agent:Models:0:Rounds", "2")),
             "Agent.Models['m'].Rounds: unknown setting");
+        // The binder would drop this model entry without an error.
+        yield return ("model MaxToolRounds not a number",
+            Plugin(("Agent:Models:0:Id", "m"), ("Agent:Models:0:InferenceModel", "x"), ("Agent:Models:0:MaxToolRounds", "two")),
+            "Agent.Models['m'].MaxToolRounds: 'two' must be a whole number");
+        yield return ("model entry as a single value", Plugin(("Agent:Models:0", "local-agent")), "Agent.Models[0]: must be an object, not a single value");
     }
 
     // The same misreadings as JSON produces them, as in appsettings.json.

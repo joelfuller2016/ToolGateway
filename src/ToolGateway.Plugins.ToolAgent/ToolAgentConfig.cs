@@ -311,8 +311,8 @@ public static partial class ToolAgentConfigValidator
 
     /// <summary>
     /// Returns problems that binding <paramref name="section"/> into <paramref name="bound"/> caused without an error,
-    /// once <see cref="ValidateShape"/> has passed: every enabled server entry, and every entry of its lists, must have
-    /// been bound.
+    /// once <see cref="ValidateShape"/> has passed: every enabled server entry, every entry of its lists, and every
+    /// entry of an enabled agent's lists (its models and always-included tools) must have been bound.
     /// </summary>
     public static IReadOnlyList<string> ValidateBinding(IConfiguration section, ToolAgentConfig bound)
     {
@@ -353,6 +353,24 @@ public static partial class ToolAgentConfigValidator
                 var configured = entry.GetSection(list).GetChildren().Count();
                 if (configured != boundEntries)
                     errors.Add($"{label}: {list} has {configured} entries configured but {boundEntries} could be read");
+            }
+        }
+
+        // The binder drops a list entry it cannot read, for example a model whose MaxToolRounds is "two". A missing
+        // model leaves its id unserved, or with AllowUnlistedModels forwards the id upstream as if it were a model name.
+        // A switched-off agent is not bound, so there is nothing to compare.
+        var agent = section.GetSection(nameof(ToolAgentConfig.Agent));
+        if (!IsSwitchedOff(agent) && bound.Agent is { } agentOptions)
+        {
+            foreach (var (list, boundEntries) in new[]
+                     {
+                         (nameof(AgentOptions.Models), agentOptions.Models?.Count ?? 0),
+                         (nameof(AgentOptions.AlwaysIncludeTools), agentOptions.AlwaysIncludeTools?.Count ?? 0)
+                     })
+            {
+                var configured = agent.GetSection(list).GetChildren().Count();
+                if (configured != boundEntries)
+                    errors.Add($"Agent.{list}: {configured} entries are configured but {boundEntries} could be read; check each entry's values");
             }
         }
 
