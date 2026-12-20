@@ -656,6 +656,9 @@ public sealed partial class SelfImproverService : IDisposable
     // 8. EVOLVE PROMPT — OPRO-style prompt optimization
     // ────────────────────────────────────────────────────────────────────
 
+    /// <summary>Most variants one prompt evolution asks the model for.</summary>
+    private const int MaxPromptVariants = 3;
+
     /// <summary>
     /// Evolves a prompt using OPRO-style optimization: generates variant prompts,
     /// evaluates each against test cases, scores and ranks them, and saves the
@@ -665,9 +668,21 @@ public sealed partial class SelfImproverService : IDisposable
     {
         using var workflow = BeginBudget(ct);
         ct = workflow.Token;
+        if (request.TestCases is not { Count: > 0 })
+            throw new InvalidOperationException("Prompt evolution requires at least one test case.");
+
+        // One completion writes the variants; then every candidate, the current prompt included, takes two completions
+        // per test case (an output and its score). Only as many variants are requested as the budget can score, so a run
+        // that starts can save its result, and a run that cannot score one variant is refused before any inference.
+        var callsPerCandidate = 2 * request.TestCases.Count;
+        var candidateCount = Math.Min(MaxPromptVariants, (workflow.RemainingCalls - 1) / callsPerCandidate - 1);
+        if (candidateCount < 1)
+            throw new InvalidOperationException(
+                $"Prompt evolution exceeds the model-call budget: comparing one variant with the current prompt on " +
+                $"{request.TestCases.Count} test case(s) takes {1 + 2 * callsPerCandidate} calls; {workflow.RemainingCalls} are allowed.");
+
         var sw = Stopwatch.StartNew();
         var model = await GetSettingAsync("DefaultModel", _config.DefaultModel, ct);
-        const int candidateCount = 3;
 
         try
         {
@@ -699,6 +714,7 @@ public sealed partial class SelfImproverService : IDisposable
             {
                 foreach (var v in variantsArr.EnumerateArray())
                 {
+                    if (variants.Count == candidateCount) break; // extra variants would not fit the budget
                     var prompt = GetStringProp(v, "prompt", null);
                     if (prompt == null) continue;
                     var rationale = GetStringProp(v, "rationale", null);

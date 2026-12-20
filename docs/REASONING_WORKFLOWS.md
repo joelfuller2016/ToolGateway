@@ -27,7 +27,11 @@ SelfImprover uses `MaxModelCalls` (default 8, maximum 32), `RequestTimeoutSecond
 (default 600) and per-completion `TimeoutSeconds`. Each top-level non-streaming workflow
 gets an independent budget; nested reflection/refinement shares that budget. An explicit
 refinement iteration count exceeding the remaining budget is rejected before inference.
-Default refinement counts are capped to fit. Budget exhaustion returns 422; deadline
+Default refinement counts are capped to fit. Prompt evolution likewise asks only for the
+variants (at most 3) the budget can score: one call writes them, then every candidate, the
+current prompt included, takes two calls per test case. The default 8 calls allow two
+variants for one test case; a run that cannot score one variant is rejected before
+inference. Budget exhaustion returns 422; deadline
 expiration returns 504. The raw `/chat` SSE passthrough is one inference request and is
 not a multi-step reasoning workflow.
 
