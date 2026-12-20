@@ -27,6 +27,16 @@ public static class GatewayAuthExtensions
         ArgumentNullException.ThrowIfNull(configuration);
 
         var section = configuration.GetSection(GatewayAuthOptions.SectionName);
+
+        // The raw shape comes first: the binder silently turns some malformed settings into other values (an explicit
+        // null Enabled into false), and for others it throws a message that repeats the value.
+        var shapeErrors = GatewayAuthConfigurationShape.Check(section);
+        if (shapeErrors.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"Invalid '{GatewayAuthOptions.SectionName}' configuration: {string.Join("; ", shapeErrors)}");
+        }
+
         var authOptions = section.Get<GatewayAuthOptions>() ?? new GatewayAuthOptions();
 
         var errors = Validate(authOptions, section);
@@ -167,8 +177,9 @@ public static class GatewayAuthExtensions
     /// <summary>Returns human-readable validation errors; an empty list means the options are valid.</summary>
     /// <param name="options">The bound options.</param>
     /// <param name="section">
-    /// The <c>Auth</c> configuration section <paramref name="options"/> was bound from. When given, API key entries
-    /// the configuration binder could not read, and therefore left out of <paramref name="options"/>, are reported.
+    /// The <c>Auth</c> configuration section <paramref name="options"/> was bound from. When given, its raw shape is
+    /// checked too (<see cref="GatewayAuthConfigurationShape"/>), so settings the binder changed or dropped are
+    /// reported.
     /// </param>
     public static IReadOnlyList<string> Validate(GatewayAuthOptions options, IConfiguration? section = null)
     {
@@ -178,7 +189,15 @@ public static class GatewayAuthExtensions
         var hashes = new HashSet<string>(StringComparer.Ordinal);
 
         if (section is not null)
-            errors.AddRange(FindUnreadableApiKeys(section, options.ApiKeys.Count));
+        {
+            var shapeErrors = GatewayAuthConfigurationShape.Check(section);
+            errors.AddRange(shapeErrors);
+
+            // A safety net for any entry the binder dropped for a reason the shape check does not know.
+            var configured = section.GetSection(nameof(GatewayAuthOptions.ApiKeys)).GetChildren().Count();
+            if (shapeErrors.Count == 0 && configured != options.ApiKeys.Count)
+                errors.Add($"ApiKeys: {configured} entries are configured but only {options.ApiKeys.Count} could be read");
+        }
 
         for (var i = 0; i < options.ApiKeys.Count; i++)
         {
@@ -218,75 +237,5 @@ public static class GatewayAuthExtensions
         }
 
         return errors;
-    }
-
-    /// <summary>
-    /// Reports <c>Auth:ApiKeys</c> configuration that the binder leaves out of the bound list without an error: the
-    /// list itself given as one value (for example a JSON array in a single <c>Auth__ApiKeys</c> environment
-    /// variable), a list element whose properties cannot be converted (for example an <c>Enabled</c> that is not true
-    /// or false, or an <c>ExpiresAt</c> that is not a date), and an element that is a single value. Otherwise those
-    /// keys would disappear silently. Values are not repeated in the messages, because a misplaced value can be a
-    /// plaintext key.
-    /// </summary>
-    private static List<string> FindUnreadableApiKeys(IConfiguration section, int boundCount)
-    {
-        var apiKeys = section.GetSection(nameof(GatewayAuthOptions.ApiKeys));
-        var errors = new List<string>();
-
-        if (!string.IsNullOrWhiteSpace(apiKeys.Value))
-        {
-            errors.Add("ApiKeys is a single value rather than a list of entries (for example a JSON array in one " +
-                       "Auth__ApiKeys environment variable); set each entry's properties separately, such as " +
-                       "Auth__ApiKeys__0__Name and Auth__ApiKeys__0__KeyHash");
-        }
-
-        var entries = apiKeys.GetChildren().ToList();
-        if (entries.Count == boundCount)
-            return errors;
-
-        var unreadable = 0;
-        foreach (var entry in entries)
-        {
-            var problem = DescribeUnreadableEntry(entry);
-            if (problem is null)
-                continue;
-
-            var name = entry[nameof(ApiKeyEntry.Name)];
-            var label = string.IsNullOrWhiteSpace(name) ? $"ApiKeys[{entry.Key}]" : $"ApiKeys[{entry.Key}] ('{name}')";
-            errors.Add($"{label}: could not be read because {problem}");
-            unreadable++;
-        }
-
-        if (unreadable == 0)
-            errors.Add($"ApiKeys: {entries.Count} entries are configured but only {boundCount} could be read");
-
-        return errors;
-    }
-
-    /// <summary>Explains why the binder cannot read <paramref name="entry"/>, or returns null when it can.</summary>
-    private static string? DescribeUnreadableEntry(IConfigurationSection entry)
-    {
-        if (!entry.GetChildren().Any())
-            return entry.Value is null ? null : "it is a single value rather than an object with Name, KeyHash, and Scopes";
-
-        var invalid = new List<string>();
-        foreach (var property in typeof(ApiKeyEntry).GetProperties())
-        {
-            try
-            {
-                entry.GetSection(property.Name).Get(property.PropertyType);
-            }
-            catch (InvalidOperationException)
-            {
-                invalid.Add(property.Name);
-            }
-        }
-
-        return invalid.Count switch
-        {
-            0 => null,
-            1 => $"{invalid[0]} has an invalid value",
-            _ => $"{string.Join(" and ", invalid)} have invalid values"
-        };
     }
 }

@@ -529,11 +529,19 @@ graph LR
 ## 10. Authentication
 
 ToolGateway authenticates every endpoint. Configuration lives in the `Auth` section of
-`appsettings.json` and is validated at startup — an invalid section (malformed hash, unknown
-scope, duplicate key name, two entries with the same key hash, a key entry that cannot be read such as a non-boolean `Enabled` or an
-invalid `ExpiresAt`, an `Auth:ApiKeys` list given as one value such as a JSON array in a single
-`Auth__ApiKeys` environment variable, JWT authority without audience) stops the host instead of
-running open.
+`appsettings.json` and is validated at startup; an invalid section stops the host instead of
+running open. That covers malformed hashes, unknown scopes, duplicate key names or key hashes, a
+JWT authority without an audience, and any setting with the wrong shape:
+
+- an explicit null where true or false belongs (`"Enabled": null` would otherwise turn
+  authentication off);
+- a list or an object where a single value belongs (`"Enabled": [false]`);
+- a value that cannot be converted (an invalid `ExpiresAt`);
+- an object or a list given as one string, such as a JSON value in a single `Auth__Jwt` or
+  `Auth__ApiKeys` environment variable (set each property separately instead, for example
+  `Auth__Jwt__Authority`).
+
+A null for an optional setting (`Jwt:Authority`, `ExpiresAt`) or an empty key list means "not set".
 
 ### Credentials
 
@@ -649,7 +657,7 @@ works. Grant the scopes above to client applications in the identity provider.
 `Auth:Enabled` and `Auth:Jwt` are applied once at startup, because the authorization policies and
 JWT bearer validation cannot be rebuilt at runtime. `appsettings.json` reloads are validated: a
 reload that changes either setting, or that is otherwise invalid (for example a malformed key hash,
-a key entry that cannot be read, or a value that cannot be converted, such as a non-boolean
+a setting with the wrong shape, or a value that cannot be converted, such as a non-boolean
 `Auth:Enabled`), is rejected. While a rejected configuration is in place, every protected request is denied with
 401/403 (including JWT-authenticated requests and hosts that started with auth disabled) until the
 gateway is restarted or the previous values are restored; `/health/live` stays available. Valid API
