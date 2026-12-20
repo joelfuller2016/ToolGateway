@@ -39,11 +39,7 @@ public sealed partial class SelfImproverService
                 "Cite supporting source IDs such as [S1]. Use no source IDs or URLs absent from the supplied evidence. " +
                 "State uncertainty; retrieval does not establish that every source claim is true.",
                 $"Question: {request.Query}\n\nRetrieved evidence:\n{evidence}", model, ct);
-            var ids = sources.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
-            var citations = Regex.Matches(summary, @"\[S[0-9]+\]");
-            var citedUrls = Regex.Matches(summary, "https?://[^\\s<>\\]\"')]+");
-            if (citations.Count == 0 || citations.Any(m => !ids.Contains(m.Value[1..^1])) ||
-                citedUrls.Any(m => !sources.Any(s => s.Url == m.Value.TrimEnd('.', ',', ';', ':'))))
+            if (!CitesOnlyRetrievedSources(summary, sources))
             {
                 summary = evidence;
                 summaryKind = "retrieved_excerpts";
@@ -62,4 +58,74 @@ public sealed partial class SelfImproverService
             SummaryKind = summaryKind, Sources = sources, Warnings = warnings
         };
     }
+
+    /// <summary>
+    /// True when the summary cites at least one retrieved source ID and every source reference in it resolves to a
+    /// retrieved source: IDs in square brackets, including grouped IDs and ranges such as [S1, S2] or [S1-S3];
+    /// parenthesized ID lists such as (S2); numeric citations such as [1], which never name a gateway source; and
+    /// URLs of any scheme in any case. An ID outside brackets is prose (for example "Amazon S3"), not a reference.
+    /// </summary>
+    private static bool CitesOnlyRetrievedSources(string summary, IReadOnlyList<ResearchCitation> sources)
+    {
+        var cited = 0;
+        bool AllRetrieved(string references)
+        {
+            foreach (Match id in SourceIdPattern().Matches(references))
+            {
+                foreach (var number in new[] { id.Groups[1], id.Groups[2] }.Where(g => g.Success))
+                {
+                    // Gateway IDs are S1..Sn in retrieval order.
+                    if (!int.TryParse(number.Value, out var n) || n < 1 || n > sources.Count)
+                        return false;
+                }
+                cited++;
+            }
+            return true;
+        }
+
+        foreach (Match group in BracketGroupPattern().Matches(summary))
+        {
+            var references = group.Groups[1].Value;
+            if (NumericCitationPattern().IsMatch(references) || !AllRetrieved(references))
+                return false;
+        }
+        foreach (Match group in ParenthesizedIdsPattern().Matches(summary))
+        {
+            if (!AllRetrieved(group.Value))
+                return false;
+        }
+        return UrlPattern().Matches(summary).All(url => IsRetrievedUrl(url.Value, sources)) && cited > 0;
+    }
+
+    /// <summary>True when a cited URL is a retrieved source; scheme and host compare case-insensitively.</summary>
+    private static bool IsRetrievedUrl(string token, IReadOnlyList<ResearchCitation> sources)
+    {
+        var url = token.TrimEnd('.', ',', ';', ':', '!', '?', '*', '_', '~', '`');
+        var schemeless = url.StartsWith("www.", StringComparison.OrdinalIgnoreCase);
+        if (!Uri.TryCreate(schemeless ? "http://" + url : url, UriKind.Absolute, out var cited))
+            return false;
+        var compared = schemeless ? UriComponents.Host | UriComponents.PathAndQuery : UriComponents.HttpRequestUrl;
+        return sources.Any(s => Uri.TryCreate(s.Url, UriKind.Absolute, out var source) &&
+                                Uri.Compare(cited, source, compared, UriFormat.SafeUnescaped, StringComparison.Ordinal) == 0);
+    }
+
+    // Square-bracket groups such as [S1], [S1, S9], [s2; S3], [S1-S3], [1] or [^2], and full-width 【S1】.
+    [GeneratedRegex(@"[\[【]([^\[\]【】]*)[\]】]")]
+    private static partial Regex BracketGroupPattern();
+
+    // Parenthesized lists made only of source IDs, such as (S9), (S1, S9) or (S1-S3).
+    [GeneratedRegex(@"\(\s*S(?:ources?)?\s?#?\d+(?:\s*(?:,|;|&|and|[-–—])\s*(?:S(?:ources?)?\s?#?)?\d+)*\s*\)", RegexOptions.IgnoreCase)]
+    private static partial Regex ParenthesizedIdsPattern();
+
+    // A source ID or ID range inside a reference group: S1, s 2, Source 3, Sources 1-3, S1–S3.
+    [GeneratedRegex(@"(?<![\p{L}\p{N}])S(?:ources?)?\s?#?(\d+)(?:\s*[-–—]\s*(?:S(?:ources?)?\s?#?)?(\d+))?(?![\p{L}\p{N}])", RegexOptions.IgnoreCase)]
+    private static partial Regex SourceIdPattern();
+
+    // Group content made only of numbers, such as 1, 2, 3 or ^4: a citation without a gateway source ID.
+    [GeneratedRegex(@"^\s*[\^#]?\d+(?:\s*[,;\-–—]\s*[\^#]?\d+)*\s*$")]
+    private static partial Regex NumericCitationPattern();
+
+    // URLs with any scheme in any case, and www. addresses without one; balanced parentheses stay in the URL.
+    [GeneratedRegex(@"\b[a-z][a-z0-9+.\-]*://(?:[^\s<>\[\]""'()]|\([^\s<>\[\]""'()]*\))+|\bwww\.(?:[^\s<>\[\]""'()]|\([^\s<>\[\]""'()]*\))+", RegexOptions.IgnoreCase)]
+    private static partial Regex UrlPattern();
 }

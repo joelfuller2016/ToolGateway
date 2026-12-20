@@ -29,6 +29,11 @@ generated-summary cache entries. `retrievalStatus` is `retrieved`, `partial` or
 `failed`. Total retrieval failure does not call the model. If inference fails or
 returns unsupported source IDs/URLs, `summaryKind: "retrieved_excerpts"` returns
 the actual evidence with a warning instead of retaining invented citations.
+Every reference in a kept summary names a retrieved source: bracketed IDs,
+including grouped IDs and ranges such as `[S1, S2]` or `[S1-S3]`, parenthesized
+IDs such as `(S2)`, and URLs of any scheme in any case, or `www.` addresses. A
+numeric citation such as `[1]`, or a summary that cites no source ID, also falls
+back to the excerpts.
 
 Source text is supplied as untrusted data. Source references show provenance;
 they do not certify every factual claim or entailment in a generated summary.
