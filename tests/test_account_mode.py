@@ -19,6 +19,31 @@ from typing import Any
 import uuid
 
 
+# Every plugin the host registers; account mode forces the same startup flags off.
+PLUGINS = ["OpenCli", "FlareSolverr", "JobSpy", "ResumeMatcherAI", "AiCounsel", "LinkedInMcp", "LinkedInEasyApply",
+           "JobFunnel", "JobSync", "LinkedInJobsScraper", "SelfImprover", "JobOps", "RxResume"]
+
+
+def isolated_environment(home: Path, values: dict[str, str]) -> dict[str, str]:
+    """Return a child environment that inherits no host configuration in any letter case.
+
+    On Windows os.environ upper-cases inherited names, so a copied MCP__APIKEY would sit beside a
+    test's Mcp__ApiKey and .NET could read either one. Plugin startup is off, so a host that starts
+    by mistake cannot update, install into, or run anything from the real plugin checkouts.
+    """
+    env = {name: value for name, value in os.environ.items()
+           if name.upper() in {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "DOTNET_ROOT"}}
+    env.update({"ASPNETCORE_ENVIRONMENT": "Production", "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+                "HOME": str(home), "USERPROFILE": str(home), "APPDATA": str(home), "LOCALAPPDATA": str(home)})
+    env.update({f"Plugins__{plugin}__{flag}": "false" for plugin in PLUGINS
+                for flag in ["Enabled", "DaemonAutoStart", "ContainerAutoStart", "AutoStart"]})
+    for name, value in values.items():
+        for existing in [key for key in env if key.upper() == name.upper()]:
+            del env[existing]
+        env[name] = value
+    return env
+
+
 class Worker:
     """A published host with one private account directory and access key."""
 
@@ -27,20 +52,16 @@ class Worker:
         self.key = secrets.token_urlsafe(32)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.log = (directory / "test-host.log").open("a", encoding="utf-8")
-        env = {name: value for name, value in os.environ.items()
-               if name.upper() in {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "DOTNET_ROOT"}}
-        env.update({
+        env = isolated_environment(directory, {
             "TOOLGATEWAY_ACCOUNT_ID": directory.name,
             "TOOLGATEWAY_ACCOUNT_DIRECTORY": str(directory),
             "TOOLGATEWAY_ACCOUNT_KEY": self.key,
-            "ASPNETCORE_ENVIRONMENT": "Production",
-            "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
-            "HOME": str(directory), "USERPROFILE": str(directory),
-            "APPDATA": str(directory), "LOCALAPPDATA": str(directory),
-            # Curated account configuration must override inherited host settings.
+            # Curated account configuration must override inherited host settings. The inherited
+            # plugin path stays inside the account directory, so it never names a real checkout.
             "Mcp__ApiKey": "inherited-key-must-not-work",
             "Plugins__OpenCli__Enabled": "true",
             "Plugins__OpenCli__DaemonAutoStart": "true",
+            "Plugins__OpenCli__LocalPath": str(directory / "inherited-opencli"),
             "Proxy__Apis__0__Name": "inherited-private-api",
             "Proxy__Apis__0__BaseUrl": "http://127.0.0.1:1",
         })
@@ -110,17 +131,17 @@ def main() -> None:
         root = Path(temporary).resolve()
         workers = []
         try:
+            # Both startups must fail validation; their environments cannot reach real plugin checkouts.
             invalid = subprocess.run([os.environ.get('DOTNET_EXECUTABLE', 'dotnet'), str(assembly)],
-                cwd=root, env={**os.environ, 'TOOLGATEWAY_ACCOUNT_ID': 'invalid'},
+                cwd=root, env=isolated_environment(root, {'TOOLGATEWAY_ACCOUNT_ID': 'invalid'}),
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 timeout=20, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
                 check=False)
-            assert invalid.returncode != 0, 'Partial account configuration must fail startup'
-            weak_env = {name: value for name, value in os.environ.items()
-                        if not name.startswith('TOOLGATEWAY_ACCOUNT_')}
-            weak_env['Mcp__ApiKey'] = '1'
+            assert invalid.returncode != 0 and b'Invalid account worker configuration' in invalid.stdout, \
+                'Partial account configuration must fail startup'
             weak = subprocess.run([os.environ.get('DOTNET_EXECUTABLE', 'dotnet'), str(assembly)],
-                cwd=root, env=weak_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                cwd=root, env=isolated_environment(root, {'Mcp__ApiKey': '1'}),
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 timeout=20, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0, check=False)
             assert weak.returncode != 0 and b'Mcp:ApiKey' in weak.stdout, 'Weak legacy MCP credentials must fail startup'
             for label in ["ALICE", "BOB"]:
