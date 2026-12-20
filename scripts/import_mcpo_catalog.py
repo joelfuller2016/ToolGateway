@@ -9,6 +9,9 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
+# mcpo hides the tools named in disabledTools (older spelling disabled_tools); exclude_tools is this script's own.
+EXCLUSION_KEYS = ("disabledTools", "disabled_tools", "exclude_tools")
+
 
 class CatalogError(ValueError):
     """An input the catalog cannot represent. Messages name the rule, never input values."""
@@ -75,14 +78,25 @@ def convert_source(name, source):
         item.update(Transport="Http", Url=url, Headers=string_map(source.get("headers", {})))
     else:
         raise CatalogError("Enabled server needs a command or URL")
-    for incoming, outgoing in [("include_tools", "IncludeTools"), ("exclude_tools", "ExcludeTools")]:
-        values = source.get(incoming, [])
-        if not isinstance(values, list) or any(not isinstance(v, str) or not v for v in values):
-            raise CatalogError("Tool filters must be arrays of nonempty tool names")
-        item[outgoing] = sorted(set(values))
-    if item["IncludeTools"] and item["ExcludeTools"]:
-        raise CatalogError("Use include_tools or exclude_tools, not both")
+    include, exclude = tool_names(source, ("include_tools",)), tool_names(source, EXCLUSION_KEYS)
+    if include and exclude:
+        raise CatalogError("Use include_tools or an exclusion list (disabledTools, disabled_tools, exclude_tools), not both")
+    item.update(IncludeTools=include, ExcludeTools=exclude)
     return item
+
+
+def tool_names(source, keys):
+    lists = []
+    for key in keys:
+        if key in source:
+            values = source[key]
+            if not isinstance(values, list) or any(not isinstance(v, str) or not v for v in values):
+                raise CatalogError("Tool filters must be arrays of nonempty tool names")
+            lists.append(sorted(set(values)))
+    # mcpo reads disabledTools and ignores disabled_tools when both are set; never guess between lists that differ.
+    if any(values != lists[0] for values in lists[1:]):
+        raise CatalogError("disabledTools, disabled_tools and exclude_tools disagree; keep one list")
+    return lists[0] if lists else []
 
 
 def string_map(value):

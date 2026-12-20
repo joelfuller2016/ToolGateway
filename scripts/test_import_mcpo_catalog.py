@@ -40,6 +40,24 @@ class CatalogImportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             convert({"mcpServers": {"one": {"command": "server", "include_tools": ["x"], "exclude_tools": ["y"]}}})
 
+    def test_mcpo_disabled_tools_become_exclusions(self):
+        for key in ["disabledTools", "disabled_tools", "exclude_tools"]:
+            with self.subTest(key=key):
+                entry = convert({"mcpServers": {"files": {"command": "server", key: ["write_file", "delete_file"]}}})[
+                    "Plugins"]["ToolAgent"]["McpServers"][0]
+                self.assertEqual(entry["ExcludeTools"], ["delete_file", "write_file"])
+                self.assertEqual(entry["IncludeTools"], [])
+        both = {"command": "server", "disabledTools": ["write_file"], "disabled_tools": ["write_file"]}
+        self.assertEqual(convert({"mcpServers": {"files": both}})["Plugins"]["ToolAgent"]["McpServers"][0]["ExcludeTools"],
+                         ["write_file"])
+        # mcpo would use disabledTools and ignore the rest, so disagreeing lists must not be guessed.
+        for source in [{"disabledTools": ["write_file"], "disabled_tools": []},
+                       {"disabledTools": ["write_file"], "exclude_tools": ["delete_file"]},
+                       {"disabled_tools": ["write_file"], "include_tools": ["read_file"]},
+                       {"disabledTools": "write_file"}, {"disabled_tools": [None]}, {"disabledTools": None}]:
+            with self.subTest(source=source), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"files": {"command": "server", **source}}})
+
     def test_disabled_entries_do_not_start(self):
         self.assertEqual(convert({"mcpServers": {"inactive": {"disabled": True}}})["Plugins"]["ToolAgent"]["McpServers"], [])
 
