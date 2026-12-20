@@ -23,7 +23,8 @@ send that value in an `Authorization: Bearer ...` header; whitespace around the
 configured value is ignored. No MCP endpoint is mapped when the setting is
 absent. An empty value (a JSON `null` included), or one shorter than 32
 characters, with fewer than 8 different characters or with whitespace inside,
-stops the host at startup with an error. Use HTTPS for remote connections, bind
+stops the host at startup with an error. The host reads the key only at startup,
+so rotating it requires a restart. Use HTTPS for remote connections, bind
 the host to loopback, and publish only `/mcp` through an authenticated reverse
 proxy such as ZeroRouter.
 

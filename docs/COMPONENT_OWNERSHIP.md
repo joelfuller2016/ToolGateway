@@ -76,6 +76,12 @@ authentication and MCP/REST checks, a recorded prior revision, protected data
 backups and a rollback procedure before a scheduled cutover. Never restart
 Ollama or interrupt an active generation just to verify a PR.
 
+For a ToolGateway release, record the full SHA and `dotnet --info`, publish into
+a new release directory, and keep the current `LocalAI/routing/toolgateway`
+release and its protected configuration in place. Drain active requests before
+a scheduled cutover. Roll back by restoring the supervisor's previous release
+path and the matching configuration and data backup.
+
 Remote acceptance must record the public URL, full deployed SHA, selected model,
 actual tool name and successful final response. Unauthorized requests must fail.
 Allow model-load delays (up to ten minutes for the known Dell configuration);
