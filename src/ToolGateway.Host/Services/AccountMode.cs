@@ -115,22 +115,33 @@ public sealed class AccountMode(string id, string directory, string accessKey)
     /// </summary>
     public const int MaxEncodedIdentifierLength = 4096;
 
+    // The account portal forwards decoded paths: its filter refuses '\', '%' and 0x00-0x20, and '?' or '#'
+    // would end the path early, so a name holding one would reach a different route or name.
+    private static readonly char[] UnroutableCharacters = ['/', '\\', '%', '?', '#', ' '];
+
     /// <summary>
-    /// Why a setting key or connection name saved under <paramref name="collection"/> could not be read and
-    /// deleted again through this worker, or null when it can.
+    /// The naming rule a setting key or connection name saved under <paramref name="collection"/> breaks, or
+    /// null when the account portal and this worker can both read and delete it again.
     /// </summary>
-    public static string? IdentifierError(string field, string collection, string identifier)
+    public static string? IdentifierRuleBroken(string collection, string identifier)
     {
         // Encoding never shortens a name, so a long one is refused before it is encoded.
         if (identifier.Length > MaxEncodedIdentifierLength ||
             Uri.EscapeDataString(identifier).Length > MaxEncodedIdentifierLength)
-            return $"{field} must be at most {MaxEncodedIdentifierLength} bytes once URL-encoded: account workers could not read or delete a longer one.";
+            return $"must be at most {MaxEncodedIdentifierLength} bytes once URL-encoded";
         // ASP.NET matches the literal GET /api/settings/categories before {key}, ignoring case.
         if (collection == "/api/settings" && identifier.Equals("categories", StringComparison.OrdinalIgnoreCase))
-            return $"{field} 'categories' is reserved in any letter case: GET /api/settings/categories returns the category list.";
+            return "must not be 'categories' in any letter case, which names the category list";
         // RouteAllowed sees the unescaped path, so a name it refuses would be stranded.
-        return RouteAllowed("GET", $"{collection}/{identifier}") && RouteAllowed("DELETE", $"{collection}/{identifier}")
-            ? null
-            : $"{field} cannot contain '/', '\\', '%' or control characters, or be '.' or '..': account workers could not read or delete it.";
+        if (identifier.IndexOfAny(UnroutableCharacters) >= 0 || identifier.Any(char.IsControl) ||
+            !RouteAllowed("GET", $"{collection}/{identifier}") || !RouteAllowed("DELETE", $"{collection}/{identifier}"))
+            return "cannot contain '/', '\\', '%', '?', '#', a space or a control character, or be '.' or '..'";
+        return null;
     }
+
+    /// <summary>The 400 message for a name that <see cref="IdentifierRuleBroken"/> refuses, or null.</summary>
+    public static string? IdentifierError(string field, string collection, string identifier) =>
+        IdentifierRuleBroken(collection, identifier) is { } rule
+            ? $"{field} {rule}: the account portal and worker could not read or delete it."
+            : null;
 }

@@ -177,8 +177,9 @@ def main() -> None:
 
             alice, bob = workers
             # A saved name must stay readable and deletable, so names the worker could not route back are refused.
-            # The literal GET /api/settings/categories wins over {key} in any ASCII letter case, and Kestrel
-            # answers 414 to long request lines before the worker sees them.
+            # The literal GET /api/settings/categories wins over {key} in any ASCII letter case, Kestrel answers
+            # 414 to long request lines before the worker sees them, and the account portal forwards decoded
+            # paths: its filter refuses spaces, and '?' or '#' would end the path early (office?A -> office).
             limit = 4096  # AccountMode.MaxEncodedIdentifierLength, in URL-encoded bytes
             longest = "\u00e9" * (limit // 6) + "k" * (limit % 6)  # each \u00e9 encodes to %C3%A9
             assert len(urllib.parse.quote(longest, safe="")) == limit
@@ -186,13 +187,15 @@ def main() -> None:
                     ("/api/settings", "key", {"value": "50", "category": "Personal"},
                      ["categories", "Categories", "CATEGORIES"], ["categor\u0131es"]),
                     ("/api/proxy/apis", "name", {"baseUrl": "https://example.test"}, [], ["categories"])]:
-                for name in ["Tax%", "QA (50%)", "a/b", "a\\b", ".", "..", "tab\tname",
+                for name in ["Tax%", "QA (50%)", "a/b", "a\\b", ".", "..", "tab\tname", "office?A", "a#b", "a b",
                              "k" * (limit + 1), "\u00e9" * (limit // 6 + 1), *refused]:
                     error = alice.request(route, {field: name, **body}, "POST", expected=400)["error"]
                     assert all(row[field] != name for row in alice.request(route)), f"{route} stored {name[:40]!r}"
                     if len(urllib.parse.quote(name, safe="")) > limit:
                         assert f"at most {limit} bytes" in error, error
-                for name in ["QA (50 percent) & tax", longest, *accepted]:
+                    if name == "office?A":
+                        assert all(part in error for part in ["'?'", "'#'", "a space", "a control character"]), error
+                for name in ["Q&A-(50_percent)+tax", longest, *accepted]:
                     path = route + "/" + urllib.parse.quote(name, safe="")
                     alice.request(route, {field: name, **body}, "POST")
                     row = alice.request(path)
