@@ -220,11 +220,11 @@ class CatalogImportTests(unittest.TestCase):
                 self.assertEqual(len(catalog), 2)
 
     def test_http_duplicates_compare_the_request_target_dotnet_sends(self):
-        # .NET's Uri decodes escaped unreserved characters and escapes other characters as UTF-8; HttpClient sends no
-        # fragment. (Dot segments and backslashes, which it also rewrites, are refused outright.)
-        aliases = [("https://example.org/mcp", alias) for alias in ["https://example.org/%6dcp", "https://example.org/mcp#alpha"]]
-        for first, second in aliases + [("https://example.org/mcp?x=m", "https://example.org/mcp?x=%6D"),
-                                        ("https://example.org/caf\u00e9", "https://example.org/caf%c3%a9")]:
+        # Both HTTP clients escape these characters as UTF-8 and send no fragment. (Spellings they send differently are
+        # refused outright.)
+        for first, second in [("https://example.org/mcp", "https://example.org/mcp#alpha"),
+                              ("https://example.org/caf\u00e9", "https://example.org/caf%C3%A9"),
+                              ("https://example.org/a<b>", "https://example.org/a%3Cb%3E")]:
             with self.subTest(first=first, second=second), self.assertRaises(CatalogError):
                 convert({"mcpServers": {"one": streamable(first), "two": streamable(second)}})
         for first, second in [("https://example.org/mcp", "https://example.org/mcp/"), ("https://example.org/a%2Fb", "https://example.org/a/b"),
@@ -244,12 +244,26 @@ class CatalogImportTests(unittest.TestCase):
         for path in ["/a/%2E%2E/mcp", "/a/%2e/mcp", "/a/.%2E/mcp", "/a/../mcp", "/./mcp", "/a/b/..", "/a/.", "/x\\mcp"]:
             with self.subTest(path=path), self.assertRaises(CatalogError):
                 convert({"mcpServers": {"remote": streamable("https://example.org" + path)}})
-        # Other escapes, dots inside a segment and anything in the query mean the same to both.
-        for path in ["/a%2Eb/mcp", "/.../mcp", "/..a/mcp", "/.well-known/mcp", "/%6dcp", "/mcp?next=../x", "/mcp?q=a\\b"]:
+        # Dots inside a segment, and dot segments in the query, mean the same to both.
+        for path in ["/.../mcp", "/..a/mcp", "/.well-known/mcp", "/mcp?next=../x"]:
             with self.subTest(path=path):
                 entry = convert({"mcpServers": {"remote": streamable("https://example.org" + path)}})["Plugins"]["ToolAgent"][
                     "McpServers"][0]
                 self.assertEqual(entry["Url"], "https://example.org" + path)
+
+    def test_http_urls_are_sent_alike_by_httpx_and_dotnet(self):
+        # HTTPX 0.28.1 sends these as written, while .NET escapes \ ^ | (and ` { } in a query), decodes escaped letters,
+        # digits and - . _ ~, and upper-cases escaped UTF-8; a server that signs or routes on the raw target would notice.
+        for target in ["/a|b", "/a^b", "/a`b", "/a{b}", "/mcp?scope=alpha|beta", "/mcp?q=a^b", "/mcp?q=a\\b", "/mcp?q=a`b",
+                       "/mcp?q={a}", "/%6dcp", "/a%7Eb", "/a%2Eb/mcp", "/mcp?x=%6D", "/caf%c3%a9", "/a%2fb"]:
+            with self.subTest(target=target), self.assertRaises(CatalogError):
+                convert({"mcpServers": {"remote": streamable("https://example.org" + target)}})
+        # Both send these the same way.
+        for target in ["/caf\u00e9", "/caf%C3%A9", "/a%2Fb", "/a[b]", "/a<b>", "/a'b(c)*", "/mcp?a=1&b=[2]", "/mcp?"]:
+            with self.subTest(target=target):
+                entry = convert({"mcpServers": {"remote": streamable("https://example.org" + target)}})["Plugins"]["ToolAgent"][
+                    "McpServers"][0]
+                self.assertEqual(entry["Url"], "https://example.org" + target)
 
     def test_stdio_duplicates_ignore_environment_name_case(self):
         # Windows, where ToolGateway runs, reads environment names without regard to case.

@@ -23,9 +23,10 @@ DEFAULT_PORTS = {"http": 80, "https": 443}
 LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?"
 NETLOC = re.compile(rf"(?:\[(?P<ipv6>[0-9A-Fa-f:.]+)\]|(?P<host>{LABEL}(?:\.{LABEL})*))(?::(?P<port>[0-9]*))?")
 NUMERIC_LABEL = re.compile(r"0[xX][0-9A-Fa-f]*|[0-9]+")
-# .NET's Uri decodes escaped unreserved characters, sends the VERBATIM ones as written and escapes the rest as UTF-8.
+# Both HTTP clients send VERBATIM characters (and upper-case escapes of other than unreserved characters) as written
+# and escape the rest as UTF-8; spellings one of them would rewrite are refused in http_endpoint.
 UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")
-VERBATIM = UNRESERVED | frozenset("!$&'()*+,;=:@/?[]")
+VERBATIM = UNRESERVED | frozenset("!$&'()*+,;=:@/?[]%")
 ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
 DOT_SEGMENT = re.compile(r"(?:\.|%2[Ee]){1,2}")
 # .NET's request headers accept only RFC 9110 token names and refuse content headers. The SDK sets Accept and the
@@ -197,10 +198,19 @@ def http_endpoint(url):
         parsed = urlsplit(url)
     except ValueError:
         raise CatalogError("HTTP URL is malformed") from None
-    # mcpo's HTTPX sends %2E escapes and backslashes as written and drops the trailing slash when it removes a final
-    # "..", while .NET's Uri decodes %2E, removes dot segments and reads "\" as "/": the request would change endpoint.
-    if "\\" in parsed.path or any(DOT_SEGMENT.fullmatch(segment) for segment in parsed.path.split("/")):
-        raise CatalogError("HTTP URL paths must not contain backslashes or . or .. segments, escaped or not")
+    # mcpo's HTTPX sends %2E escapes as written and drops the trailing slash when it removes a final "..", while .NET's
+    # Uri decodes %2E and removes dot segments: the request would reach another endpoint.
+    if any(DOT_SEGMENT.fullmatch(segment) for segment in parsed.path.split("/")):
+        raise CatalogError("HTTP URL paths must not contain . or .. segments, escaped or not")
+    # HTTPX 0.28.1 sends these as written, while .NET escapes them, decodes escaped unreserved characters and upper-cases
+    # escaped UTF-8; a server that signs or routes on the raw request target would see a different one.
+    target = parsed.path + parsed.query
+    if any(character in "\\^|`{}" for character in target):
+        raise CatalogError("HTTP URL paths and queries must not contain \\ ^ | ` { }, which mcpo and ToolAgent send "
+                           "differently")
+    if any(escape[1] != escape[1].upper() or chr(int(escape[1], 16)) in UNRESERVED for escape in ESCAPE.finditer(target)):
+        raise CatalogError("Write URL escapes in upper case and leave letters, digits and - . _ ~ unescaped, as .NET "
+                           "rewrites them")
     endpoint = NETLOC.fullmatch(parsed.netloc)
     if parsed.scheme not in DEFAULT_PORTS or not endpoint:
         raise CatalogError("Use an HTTP(S) URL with a plain ASCII host name or IP address and no embedded credentials")
@@ -229,19 +239,9 @@ def http_endpoint(url):
 
 
 def as_sent(text):
-    """Spells a path or query as .NET's Uri sends it, except that every escape is in upper case."""
-    parts, position = [], 0
-    while position < len(text):
-        escape = ESCAPE.match(text, position)
-        if escape:
-            character = chr(int(escape[1], 16))
-            parts.append(character if character in UNRESERVED else f"%{escape[1].upper()}")
-            position = escape.end()
-        else:
-            character = text[position]
-            parts.append(character if character in VERBATIM else "".join(f"%{byte:02X}" for byte in character.encode("utf-8")))
-            position += 1
-    return "".join(parts)
+    """Spells an accepted path or query as both HTTP clients send it: other than VERBATIM characters escaped as UTF-8."""
+    return "".join(character if character in VERBATIM else "".join(f"%{byte:02X}" for byte in character.encode("utf-8"))
+                   for character in text)
 
 
 def is_loopback(host):
