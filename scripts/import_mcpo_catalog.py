@@ -174,6 +174,19 @@ def string_map(value):
     return dict(value)
 
 
+def load_source(path):
+    with Path(path).open(encoding="utf-8-sig") as source:
+        return json.load(source, object_pairs_hook=unique_keys)
+
+
+def unique_keys(pairs):
+    # json.load keeps only the last of repeated keys, so a repeated server or setting would vanish unseen.
+    document = dict(pairs)
+    if len(document) != len(pairs):
+        raise CatalogError("A JSON object repeats a key; remove the repeated server or setting")
+    return document
+
+
 def write_private_output(path, document):
     path = Path(path).resolve()
     if any((parent / ".git").exists() for parent in path.parents):
@@ -191,8 +204,7 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     try:
-        with args.source.open(encoding="utf-8-sig") as source:
-            document = json.load(source)
+        document = load_source(args.source)
         result = convert(document)
         write_private_output(args.output, result)
     except CatalogError as error:

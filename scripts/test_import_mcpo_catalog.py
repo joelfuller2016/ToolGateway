@@ -191,6 +191,16 @@ class CatalogImportTests(unittest.TestCase):
         self.assertNotIn("fixture-secret", process.stdout + process.stderr)
         self.assertNotIn("secret-name", process.stdout + process.stderr)
 
+    def test_cli_rejects_repeated_json_keys(self):
+        # json.load keeps only the last occurrence, which would drop a server or a restriction unseen.
+        for text in ['{"mcpServers": {"files": {"command": "a"}, "files": {"command": "b"}}}',
+                     '{"mcpServers": {"files": {"command": "server", "disabledTools": ["write_file"], "disabledTools": []}}}']:
+            with self.subTest(text=text):
+                process, output = run_cli(text)
+                self.assertEqual(process.returncode, 2)
+                self.assertIsNone(output)
+                self.assertIn("A JSON object repeats a key", process.stderr)
+
     def test_document_must_be_an_object_with_servers(self):
         for document in [[], {"mcpServers": []}, {}]:
             with self.subTest(document=document), self.assertRaises(CatalogError):
