@@ -3,6 +3,7 @@ using CliWrap.Buffered;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using ToolGateway.Contracts;
 using ToolGateway.Plugins.RxResume.Models;
 
 namespace ToolGateway.Plugins.RxResume;
@@ -38,9 +39,9 @@ public sealed class RxResumeComposeDaemon : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!_config.ContainerAutoStart)
+        if (!PluginAutoStart.ShouldStart(_config.Enabled, _config.ContainerAutoStart))
         {
-            _logger.LogInformation("RxResume auto-start is disabled");
+            _logger.LogInformation("RxResume auto-start is disabled (plugin disabled or ContainerAutoStart off)");
             return;
         }
 

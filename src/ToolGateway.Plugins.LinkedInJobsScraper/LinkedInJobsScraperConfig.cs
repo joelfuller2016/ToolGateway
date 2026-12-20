@@ -8,7 +8,7 @@ namespace ToolGateway.Plugins.LinkedInJobsScraper;
 public sealed class LinkedInJobsScraperConfig : IPluginConfig
 {
     /// <inheritdoc />
-    public bool Enabled { get; set; } = true;
+    public bool Enabled { get; set; } = false;
 
     /// <inheritdoc />
     public string? RepositoryUrl { get; set; } = "https://github.com/spinlud/py-linkedin-jobs-scraper.git";

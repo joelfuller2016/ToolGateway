@@ -241,22 +241,46 @@ builder.Services.AddSingleton<ToolGateway.Plugins.ToolAgent.Agent.AgentLoop>();
 // ---------------------------------------------------------------------------
 var healthChecks = builder.Services.AddHealthChecks();
 // Host dependency probes execute commands and contact host daemons. Register
-// them only for trusted local administration, never for account workers.
+// them only for trusted local administration, never for account workers, and
+// only for enabled plugins: a disabled plugin's daemon, container or runtime is
+// not expected to run, and checking it would hold /health and /health/ready at
+// 503 on an intentionally idle gateway.
+bool PluginEnabled<TConfig>(string section) where TConfig : IPluginConfig, new() =>
+    builder.Configuration.GetValue($"{section}:Enabled", new TConfig().Enabled);
+
 if (accountMode is null)
 {
-    healthChecks
-        .AddCheck<NodeHealthCheck>("opencli-node", tags: ["plugin", "opencli"])
-        .AddCheck<DaemonHealthCheck>("opencli-daemon", tags: ["plugin", "opencli"])
-        .AddCheck<ExtensionHealthCheck>("opencli-extension", tags: ["plugin", "opencli"])
-        .AddCheck<FlareSolverrHealthCheck>("flaresolverr-service", tags: ["plugin", "flaresolverr"])
-        .AddCheck<JobSpyDaemonHealthCheck>("jobspy-daemon", tags: ["plugin", "jobspy"])
-        .AddCheck<JobSpyPythonHealthCheck>("jobspy-python", tags: ["plugin", "jobspy"])
-        .AddCheck<ZeroRouterConnectivityCheck>("resume-matcher-zerorouter", tags: ["plugin", "resume-matcher-ai"])
-        .AddCheck<JobOpsContainerHealthCheck>("jobops-container", tags: ["plugin", "jobops"])
-        .AddCheck<JobOpsDockerHealthCheck>("jobops-docker", tags: ["plugin", "jobops"])
-        .AddCheck<RxResumeAppHealthCheck>("rxresume-app", tags: ["plugin", "rxresume"])
-        .AddCheck<RxResumeDockerHealthCheck>("rxresume-docker", tags: ["plugin", "rxresume"])
-        .AddCheck<McpServersHealthCheck>("tool-agent-mcp-servers", tags: ["plugin", ToolAgentPlugin.PluginName]);
+    if (PluginEnabled<OpenCliConfig>("Plugins:OpenCli"))
+    {
+        healthChecks
+            .AddCheck<NodeHealthCheck>("opencli-node", tags: ["plugin", "opencli"])
+            .AddCheck<DaemonHealthCheck>("opencli-daemon", tags: ["plugin", "opencli"])
+            .AddCheck<ExtensionHealthCheck>("opencli-extension", tags: ["plugin", "opencli"]);
+    }
+    if (PluginEnabled<FlareSolverrConfig>("Plugins:FlareSolverr"))
+        healthChecks.AddCheck<FlareSolverrHealthCheck>("flaresolverr-service", tags: ["plugin", "flaresolverr"]);
+    if (PluginEnabled<JobSpyConfig>("Plugins:JobSpy"))
+    {
+        healthChecks
+            .AddCheck<JobSpyDaemonHealthCheck>("jobspy-daemon", tags: ["plugin", "jobspy"])
+            .AddCheck<JobSpyPythonHealthCheck>("jobspy-python", tags: ["plugin", "jobspy"]);
+    }
+    if (PluginEnabled<ResumeMatcherConfig>("Plugins:ResumeMatcherAI"))
+        healthChecks.AddCheck<ZeroRouterConnectivityCheck>("resume-matcher-zerorouter", tags: ["plugin", "resume-matcher-ai"]);
+    if (PluginEnabled<JobOpsConfig>("Plugins:JobOps"))
+    {
+        healthChecks
+            .AddCheck<JobOpsContainerHealthCheck>("jobops-container", tags: ["plugin", "jobops"])
+            .AddCheck<JobOpsDockerHealthCheck>("jobops-docker", tags: ["plugin", "jobops"]);
+    }
+    if (PluginEnabled<RxResumeConfig>("Plugins:RxResume"))
+    {
+        healthChecks
+            .AddCheck<RxResumeAppHealthCheck>("rxresume-app", tags: ["plugin", "rxresume"])
+            .AddCheck<RxResumeDockerHealthCheck>("rxresume-docker", tags: ["plugin", "rxresume"]);
+    }
+    if (PluginEnabled<ToolAgentConfig>("Plugins:ToolAgent"))
+        healthChecks.AddCheck<McpServersHealthCheck>("tool-agent-mcp-servers", tags: ["plugin", ToolAgentPlugin.PluginName]);
 }
 
 // ---------------------------------------------------------------------------
@@ -487,19 +511,27 @@ await pluginManager.RegisterPlugin(toolAgentPlugin, toolAgentConfig);
 
 await pluginManager.InitializeAllAsync(CancellationToken.None);
 
-// Register plugin routes with the application
-openCliPlugin.RegisterRoutes(app);
-flareSolverrPlugin.RegisterRoutes(app);
-jobSpyPlugin.RegisterRoutes(app);
-resumeMatcherPlugin.RegisterRoutes(app);
-aiCounselPlugin.RegisterRoutes(app);
-linkedInMcpPlugin.RegisterRoutes(app);
-linkedInEasyApplyPlugin.RegisterRoutes(app);
-jobFunnelPlugin.RegisterRoutes(app);
-jobSyncPlugin.RegisterRoutes(app);
-linkedInJobsScraperPlugin.RegisterRoutes(app);
-selfImproverPlugin.RegisterRoutes(app);
-toolAgentPlugin.RegisterRoutes(app);
+// Register plugin routes with the application. A disabled plugin is neither initialized nor routed
+// (IPluginConfig.Enabled), so its install, update, restart and backend operations stay unreachable.
+foreach (var (plugin, config) in new (IPlugin, IPluginConfig)[]
+{
+    (openCliPlugin, openCliConfig),
+    (flareSolverrPlugin, flareSolverrConfig),
+    (jobSpyPlugin, jobSpyConfig),
+    (resumeMatcherPlugin, resumeMatcherConfig),
+    (aiCounselPlugin, aiCounselConfig),
+    (linkedInMcpPlugin, linkedInMcpConfig),
+    (linkedInEasyApplyPlugin, linkedInEasyApplyConfig),
+    (jobFunnelPlugin, jobFunnelConfig),
+    (jobSyncPlugin, jobSyncConfig),
+    (linkedInJobsScraperPlugin, linkedInJobsScraperConfig),
+    (selfImproverPlugin, selfImproverConfig),
+    (toolAgentPlugin, toolAgentConfig)
+})
+{
+    if (config.Enabled)
+        plugin.RegisterRoutes(app);
+}
 
 // ---------------------------------------------------------------------------
 // Middleware pipeline (order matters)

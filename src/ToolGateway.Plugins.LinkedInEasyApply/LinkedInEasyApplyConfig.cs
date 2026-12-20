@@ -8,7 +8,7 @@ namespace ToolGateway.Plugins.LinkedInEasyApply;
 public sealed class LinkedInEasyApplyConfig : IPluginConfig
 {
     /// <inheritdoc />
-    public bool Enabled { get; set; } = true;
+    public bool Enabled { get; set; } = false;
 
     /// <inheritdoc />
     public string? RepositoryUrl { get; set; } = "https://github.com/nicolomantini/LinkedIn-Easy-Apply-Bot.git";

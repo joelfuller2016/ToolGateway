@@ -27,6 +27,14 @@ public sealed class JobResult
     [JsonPropertyName("job_url")]
     public string? JobUrl { get; set; }
 
+    /// <summary>Employer posting URL, when supplied by the upstream scraper.</summary>
+    [JsonPropertyName("job_url_direct")]
+    public string? JobUrlDirect { get; set; }
+
+    /// <summary>All observed board and direct URLs for this deduplicated posting.</summary>
+    [JsonPropertyName("sources")]
+    public List<JobSource> Sources { get; set; } = [];
+
     /// <summary>Source site name (e.g. "indeed", "linkedin").</summary>
     [JsonPropertyName("site_name")]
     public string? SiteName { get; set; }
@@ -51,3 +59,6 @@ public sealed class JobResult
     [JsonPropertyName("company_url")]
     public string? CompanyUrl { get; set; }
 }
+
+/// <summary>Source identity retained when duplicate job listings are merged.</summary>
+public sealed record JobSource(string? SiteName, string? JobUrl, string? JobUrlDirect);

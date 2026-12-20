@@ -23,7 +23,7 @@ public sealed class PortAvailableTest : IPluginTest<JobOpsPlugin>
 
     public string TestName => "port-available";
     public string Description => "Checks the configured host port is available or already owned by job-ops";
-    public TestCategory Category => TestCategory.Unit;
+    public TestCategory Category => TestCategory.Smoke;
     public string PluginName => "jobops";
 
     public Task<TestResult> RunAsync(CancellationToken ct)

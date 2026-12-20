@@ -49,9 +49,10 @@ bearer. That key is not a gateway credential and opens no other route. Account m
 requires its worker key on every route, `/mcp` included (a worker's MCP key is its worker key),
 which gateway authentication accepts there as its only credential, and does not expose Blazor or
 host administration.
-Plugin `Enabled=false` skips initialization, but plugins with independent
-hosted daemons or containers also require their `DaemonAutoStart`,
-`ContainerAutoStart`, or `AutoStart` flags to be disabled when staging an idle host.
+Plugin `Enabled=false` skips initialization, routes and health checks, and a disabled
+plugin's hosted daemon or container never starts, whatever its `DaemonAutoStart`,
+`ContainerAutoStart`, or `AutoStart` flag says. The test runner reports a disabled
+plugin's tests other than Unit tests as skipped.
 
 For the Dell deployment, the host runs on `http://127.0.0.1:5234`; ZeroRouter
 forwards authenticated `/mcp` requests and keeps the remaining host routes local.
@@ -63,3 +64,5 @@ for the remote agent request path and responsibilities shared with ZeroRouter,
 Ollama, Open WebUI and KanbanFlow.
 
 Reasoning workflow triggers, call budgets and evaluation gates: [Reasoning workflows](docs/REASONING_WORKFLOWS.md).
+
+Job discovery defaults, intentional alternatives and result deduplication: [Job adapters](docs/JOB_ADAPTERS.md).

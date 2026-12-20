@@ -8,7 +8,7 @@ namespace ToolGateway.Plugins.RxResume;
 public sealed class RxResumeConfig : IPluginConfig
 {
     /// <inheritdoc />
-    public bool Enabled { get; set; } = true;
+    public bool Enabled { get; set; } = false;
 
     /// <inheritdoc />
     public string? RepositoryUrl { get; set; } = "https://github.com/amruthpillai/reactive-resume.git";
@@ -48,7 +48,7 @@ public sealed class RxResumeConfig : IPluginConfig
     /// <summary>
     /// Whether to automatically start the Docker Compose stack when the plugin initializes.
     /// </summary>
-    public bool ContainerAutoStart { get; set; } = true;
+    public bool ContainerAutoStart { get; set; } = false;
 
     /// <summary>
     /// Whether to pull the latest images on startup.

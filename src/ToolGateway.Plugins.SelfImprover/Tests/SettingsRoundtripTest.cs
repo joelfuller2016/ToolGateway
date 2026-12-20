@@ -17,7 +17,7 @@ public sealed class SettingsRoundtripTest : IPluginTest<SelfImproverPlugin>
 
     public string TestName => "settings-roundtrip";
     public string Description => "Verifies PUT/GET /api/self-improver/settings round-trips a test setting";
-    public TestCategory Category => TestCategory.Unit;
+    public TestCategory Category => TestCategory.Integration;
     public string PluginName => "self-improver";
 
     public async Task<TestResult> RunAsync(CancellationToken ct)

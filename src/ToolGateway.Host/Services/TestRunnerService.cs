@@ -10,10 +10,12 @@ namespace ToolGateway.Host.Services;
 /// Runs plugin tests and streams results via <see cref="IAsyncEnumerable{T}"/>.
 /// Each test executes in isolation -- one failure does not stop the rest.
 /// Tests that exceed <see cref="DefaultTestTimeout"/> are cancelled automatically.
+/// A disabled plugin's tests other than <see cref="TestCategory.Unit"/> are reported as skipped without running.
 /// </summary>
 public sealed class TestRunnerService : ITestRunnerService
 {
     private readonly TestDiscoveryService _discovery;
+    private readonly IPluginManager _plugins;
     private readonly ILogger<TestRunnerService> _logger;
 
     /// <summary>
@@ -25,9 +27,10 @@ public sealed class TestRunnerService : ITestRunnerService
     private static readonly TimeSpan IntegrationTestTimeout = TimeSpan.FromSeconds(120);
     private static readonly TimeSpan EndToEndTestTimeout = TimeSpan.FromSeconds(180);
 
-    public TestRunnerService(TestDiscoveryService discovery, ILogger<TestRunnerService> logger)
+    public TestRunnerService(TestDiscoveryService discovery, IPluginManager plugins, ILogger<TestRunnerService> logger)
     {
         _discovery = discovery;
+        _plugins = plugins;
         _logger = logger;
     }
 
@@ -97,10 +100,32 @@ public sealed class TestRunnerService : ITestRunnerService
     /// Executes a single test instance with full error isolation and timing.
     /// Uses the <see cref="IPluginTestBase"/> interface directly -- no reflection needed.
     /// </summary>
-    private async Task<TestResult> ExecuteTestSafe(string pluginName, IPluginTestBase testInstance, CancellationToken ct)
+    /// <remarks>
+    /// A test of a registered plugin that is disabled runs only if it is a <see cref="TestCategory.Unit"/> test,
+    /// which has no external dependencies. Any other test needs the plugin's daemon, container, installation or
+    /// routes, which a disabled plugin does not provide, and running it could start or contact that backend; it is
+    /// reported as passed with a message starting "Skipped:", as the AI Counsel and SelfImprover live tests report
+    /// themselves when run directly while their plugin is disabled. Groups that are not plugins always run.
+    /// </remarks>
+    internal async Task<TestResult> ExecuteTestSafe(string pluginName, IPluginTestBase testInstance, CancellationToken ct)
     {
         var testName = testInstance.TestName;
         var category = testInstance.Category;
+
+        if (category != TestCategory.Unit && _plugins.GetPluginConfig(pluginName) is { Enabled: false })
+        {
+            _logger.LogDebug("Skipping test {PluginName}/{TestName}: the plugin is disabled", pluginName, testName);
+            var plugin = _plugins.GetPlugin(pluginName)?.Metadata.DisplayName ?? pluginName;
+            return new TestResult(
+                Passed: true,
+                TestName: testName,
+                PluginName: pluginName,
+                Category: category,
+                Message: $"Skipped: {plugin} is disabled; enable it to run its {category} tests",
+                Duration: TimeSpan.Zero,
+                ErrorDetail: null);
+        }
+
         var sw = Stopwatch.StartNew();
 
         // Pick timeout based on test category — integration/E2E tests get more time.

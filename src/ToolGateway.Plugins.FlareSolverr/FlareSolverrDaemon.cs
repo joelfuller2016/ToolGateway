@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using ToolGateway.Contracts;
 
 namespace ToolGateway.Plugins.FlareSolverr;
 
@@ -30,7 +31,7 @@ public sealed class FlareSolverrDaemon : BackgroundService
     {
         try
         {
-            if (!_config.AutoStart || !_config.Enabled)
+            if (!PluginAutoStart.ShouldStart(_config.Enabled, _config.AutoStart))
             {
                 _logger.LogInformation("FlareSolverr auto-start is disabled");
                 return;

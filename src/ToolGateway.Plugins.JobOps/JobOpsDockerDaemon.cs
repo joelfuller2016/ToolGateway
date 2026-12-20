@@ -4,6 +4,7 @@ using CliWrap.Buffered;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using ToolGateway.Contracts;
 using ToolGateway.Plugins.JobOps.Models;
 
 namespace ToolGateway.Plugins.JobOps;
@@ -46,9 +47,9 @@ public sealed class JobOpsDockerDaemon : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!_config.ContainerAutoStart)
+        if (!PluginAutoStart.ShouldStart(_config.Enabled, _config.ContainerAutoStart))
         {
-            _logger.LogInformation("JobOps container auto-start is disabled");
+            _logger.LogInformation("JobOps container auto-start is disabled (plugin disabled or ContainerAutoStart off)");
             return;
         }
 

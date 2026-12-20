@@ -8,7 +8,7 @@ namespace ToolGateway.Plugins.JobSpy;
 public sealed class JobSpyConfig : IPluginConfig
 {
     /// <inheritdoc />
-    public bool Enabled { get; set; } = true;
+    public bool Enabled { get; set; } = false;
 
     /// <inheritdoc />
     public string? RepositoryUrl { get; set; } = "https://github.com/speedyapply/JobSpy.git";
@@ -24,6 +24,9 @@ public sealed class JobSpyConfig : IPluginConfig
     /// <inheritdoc />
     public string? PostInstallCommand { get; set; } = "pip install -e .";
 
+    /// <summary>Default discovery site when a request does not select sites explicitly.</summary>
+    public string DefaultSites { get; set; } = "indeed";
+
     /// <summary>
     /// TCP port the JobSpy FastAPI daemon listens on.
     /// </summary>
@@ -32,7 +35,7 @@ public sealed class JobSpyConfig : IPluginConfig
     /// <summary>
     /// Whether to automatically start the daemon when the plugin initializes.
     /// </summary>
-    public bool DaemonAutoStart { get; set; } = true;
+    public bool DaemonAutoStart { get; set; } = false;
 
     /// <summary>
     /// Maximum time in seconds to wait for a scrape operation to complete.
