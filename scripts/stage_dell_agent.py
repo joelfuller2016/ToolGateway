@@ -116,7 +116,8 @@ def main():
     git = lambda *items: subprocess.check_output(["git", *items], cwd=repo, text=True).strip()
     if not re.fullmatch(r"[0-9a-f]{40}", args.revision) or git("rev-parse", "HEAD") != args.revision:
         parser.error("Check out the requested full revision before staging")
-    if git("status", "--porcelain"):
+    # status.showUntrackedFiles=no would hide untracked sources that the SDK's default globs still compile.
+    if git("status", "--porcelain", "--untracked-files=all"):
         parser.error("Commit or isolate changes before staging a revision")
     target = args.output.resolve()
     if any((parent / ".git").exists() for parent in [target, *target.parents]):

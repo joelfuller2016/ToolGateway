@@ -12,6 +12,7 @@ import threading
 import unittest
 from unittest import mock
 import run_dell_agent
+import stage_dell_agent
 from stage_dell_agent import candidate_config, publish_release, release_manifest, runtime_environment
 from verify_remote_agent import extract_stream, main, validate_base, verify
 
@@ -151,6 +152,20 @@ class CandidateTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 publish_release(Path(folder), Path(folder) / "candidate")
             self.assertFalse((Path(folder) / "candidate").exists())
+
+    def test_staging_counts_untracked_files_as_changes(self):
+        commands = []
+
+        def git(command, **_):
+            commands.append(command)
+            return "0" * 40 if "rev-parse" in command else "?? src/ToolGateway.Host/Untracked.cs\n"
+
+        argv = ["stage_dell_agent.py", "--revision", "0" * 40, "--output", "unused", "--router-token-file", "unused",
+                "--gateway-secrets-file", "unused"]
+        with (mock.patch("sys.argv", argv), mock.patch("subprocess.check_output", git),
+              contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+            stage_dell_agent.main()
+        self.assertIn(["git", "status", "--porcelain", "--untracked-files=all"], commands)
 
     def test_runtime_environment_drops_overrides_in_every_key_form(self):
         blocked = ["Plugins:OpenCli:DaemonAutoStart", "Auth:ApiKeys:1:Scopes:0", "Plugins__JobSpy__DaemonAutoStart",
