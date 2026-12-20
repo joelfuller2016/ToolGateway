@@ -182,11 +182,12 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
             """
             - `GET /v1/tools`: OpenAI function definitions (`?refresh=true` bypasses the cache). Scope `tools.invoke`.
             - `POST /v1/tools/{name}/invoke` with `{"arguments": {...}}`. Scope `tools.invoke`.
-            - `POST /v1/chat/completions`: OpenAI-compatible. Without `tools` in the request the gateway runs the tool loop;
-              with client `tools` (or `tool_choice: "none"`) the request is forwarded upstream with only `model` mapped to
-              the configured `InferenceModel` and the gateway-only `tool_trace` field removed. Supports `stream: true`.
-              The tool loop returns one choice, so `n` must be 1 or omitted unless the request is passed through.
-              Add `"tool_trace": true` to include executed calls in the response. Scope `chat`.
+            - `POST /v1/chat/completions`: OpenAI-compatible. A request with a non-empty `tools` or `functions` array,
+              `tool_choice: "none"` or `function_call: "none"` is passed through: it is forwarded upstream with only
+              `model` mapped to the configured `InferenceModel` and the gateway-only `tool_trace` field removed. Every
+              other request runs the gateway's tool loop. Supports `stream: true`. The tool loop returns one choice, so
+              `n` must be 1 or omitted unless the request is passed through. Add `"tool_trace": true` to include
+              executed calls in the response. Scope `chat`.
             - `GET /v1/models`: models served by the agent. Scope `chat`.
             """,
             InstructionCategory.Api, 1)

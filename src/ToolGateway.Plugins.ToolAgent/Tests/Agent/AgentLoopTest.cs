@@ -253,6 +253,8 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
                 $"F: passthrough body not rewritten correctly: {body.ToJsonString()}");
             Check(h.Loop.Prepare(Json("""{"model":"agent-small","messages":[{"role":"user","content":"hi"}],"tool_choice":"none"}""")).Mode == AgentMode.Passthrough,
                 "F: tool_choice 'none' did not select passthrough mode");
+            Check(h.Loop.Prepare(Json("""{"model":"agent-small","messages":[{"role":"user","content":"hi"}],"function_call":"none"}""")).Mode == AgentMode.Passthrough,
+                "F: the legacy function_call 'none' did not select passthrough mode");
             Check(h.Loop.Prepare(Json("""{"model":"agent-small","messages":[{"role":"user","content":"hi"}],"stream":true}""")).Stream,
                 "F: stream flag not detected");
 

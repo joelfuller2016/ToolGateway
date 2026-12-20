@@ -129,6 +129,25 @@ public sealed class AgentEndpointHttpTest : IPluginTest<ToolAgentPlugin>
                 "3: passthrough request was not rewritten to the inference model with client tools intact");
             Check(upstreamRequestContent.Disposed, "3: the upstream request message was not disposed with the passthrough response");
 
+            // 3b. The legacy function_call "none" opts out of function calling: passed through, no gateway tools offered
+            var passthroughCalls = 0;
+            inference.RawResponder = _ =>
+            {
+                passthroughCalls++;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(FakeChatInference.Text("No tools used.").ToJsonString(), Encoding.UTF8, "application/json")
+                };
+            };
+            var beforeLegacy = inference.Requests.Count;
+            var (status3b, body3b, _) = await PostAsync(client,
+                """{"model":"agent-small","function_call":"none","messages":[{"role":"user","content":"Weather in Oslo?"}]}""", ct);
+            var legacyUpstream = inference.Requests.Skip(beforeLegacy).ToList();
+            Check(status3b == 200 && passthroughCalls == 1 && legacyUpstream.Count == 1 &&
+                  !legacyUpstream[0].ContainsKey("tools") && S(legacyUpstream[0]["function_call"]) == "none",
+                $"3b: function_call 'none' was not passed through without gateway tools (status {status3b}, passthrough calls {passthroughCalls}, " +
+                $"upstream requests [{string.Join(" | ", legacyUpstream.Select(r => r.ToJsonString()))}], body {body3b})");
+
             // 4. Invalid JSON
             var (status4, body4, _) = await PostAsync(client, "{not json", ct);
             Check(status4 == 400 && ErrorType(body4) == "invalid_request_error", $"4: status {status4}, body {body4}");

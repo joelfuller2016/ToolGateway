@@ -14,8 +14,9 @@ public enum AgentMode
     Agent,
 
     /// <summary>
-    /// The client manages tools (or disabled them); the request is forwarded upstream with only <c>model</c> mapped
-    /// to the inference model and the gateway-only <c>tool_trace</c> field removed.
+    /// The client sent a non-empty <c>tools</c> or <c>functions</c> array, or <c>tool_choice: "none"</c> or
+    /// <c>function_call: "none"</c>; the request is forwarded upstream with only <c>model</c> mapped to the inference
+    /// model and the gateway-only <c>tool_trace</c> field removed.
     /// </summary>
     Passthrough
 }
@@ -131,7 +132,8 @@ public sealed class AgentLoop
         }
 
         var clientTools = request["tools"] is JsonArray { Count: > 0 } || request["functions"] is JsonArray { Count: > 0 };
-        var toolsDisabled = GetString(request["tool_choice"]) == "none";
+        // "none" in the current option or in the legacy one is the client's instruction not to call any function.
+        var toolsDisabled = GetString(request["tool_choice"]) == "none" || GetString(request["function_call"]) == "none";
         var mode = clientTools || toolsDisabled ? AgentMode.Passthrough : AgentMode.Agent;
 
         // The tool loop produces exactly one choice; reject other values instead of silently returning one completion.
