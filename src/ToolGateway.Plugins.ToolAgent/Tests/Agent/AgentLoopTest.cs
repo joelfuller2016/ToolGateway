@@ -81,6 +81,27 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
             Check(S(finalChoice?["finish_reason"]) == "stop", "A: finish_reason was not 'stop'");
         }
 
+        // --- A2. The tool-call turn is replayed with the model's own fields; only its tool calls are normalized ---
+        await using (var h = Harness.Create())
+        {
+            var withReasoning = FakeChatInference.ToolCalls((null, "weather__get_weather", """{"city":"Oslo"}"""));
+            var upstreamTurn = (JsonObject)withReasoning["choices"]![0]!["message"]!;
+            upstreamTurn["reasoning_content"] = "The user wants the weather in Oslo, so I call the weather tool.";
+            upstreamTurn["provider_state"] = new JsonObject { ["signature"] = "sig-123" };
+            h.Inference.Then(withReasoning).Then(FakeChatInference.Text("Sunny in Oslo."));
+            var request = Json("""{"model":"agent-small","messages":[{"role":"user","content":"What is the weather in Oslo?"}]}""");
+            await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+
+            var replayed = h.Inference.Requests.Count == 2
+                ? ((JsonArray)h.Inference.Requests[1]["messages"]!).OfType<JsonObject>().FirstOrDefault(m => S(m["role"]) == "assistant")
+                : null;
+            Check(S(replayed?["reasoning_content"]) == "The user wants the weather in Oslo, so I call the weather tool." &&
+                  S(replayed?["provider_state"]?["signature"]) == "sig-123",
+                $"A2: the replayed tool-call turn lost the model's own fields: {replayed?.ToJsonString() ?? "no follow-up request"}");
+            Check(S((replayed?["tool_calls"] as JsonArray)?[0]?["id"]) is { Length: > 0 },
+                $"A2: the replayed tool call was not normalized (no id): {replayed?.ToJsonString() ?? "no follow-up request"}");
+        }
+
         // --- B. Invalid calls get corrective errors; tools withheld past the budget ---
         await using (var h = Harness.Create(o => o.MaxInvalidToolCalls = 1))
         {
@@ -155,6 +176,43 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
             Check(result.InferenceCalls == 3 && result.Content == "Oslo and Bergen are sunny.", $"C: result was '{result.Content}' after {result.InferenceCalls} calls");
         }
 
+        // --- C2. A forced final answer that only requests more tools is an inference error, not an empty answer ---
+        await using (var h = Harness.Create(o => o.MaxToolRounds = 1))
+        {
+            h.Inference
+                .Then(FakeChatInference.ToolCalls(("f1", "weather__get_weather", """{"city":"Oslo"}""")))
+                .Then(FakeChatInference.ToolCalls(("f2", "weather__get_weather", """{"city":"Bergen"}""")));
+            var request = Json("""{"model":"agent-small","messages":[{"role":"user","content":"Weather in Oslo and Bergen?"}]}""");
+            try
+            {
+                var result = await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+                errors.Add($"C2: a forced final answer with only tool calls was returned as content '{result.Content}' " +
+                           $"with finish_reason '{S(result.Response["choices"]?[0]?["finish_reason"])}'");
+            }
+            catch (InferenceException ex)
+            {
+                Check(ex.Message.Contains("tool budget was exhausted", StringComparison.Ordinal), $"C2: error was '{ex.Message}'");
+            }
+
+            Check(h.Source.Calls.Count == 1, $"C2: expected only the first round's call to run, got {h.Source.Calls.Count}");
+        }
+
+        // A forced final answer that has text alongside stray tool calls keeps the text and drops the calls.
+        await using (var h = Harness.Create(o => o.MaxToolRounds = 1))
+        {
+            var answerWithCalls = FakeChatInference.ToolCalls(("g2", "weather__get_weather", """{"city":"Bergen"}"""));
+            answerWithCalls["choices"]![0]!["message"]!["content"] = "Oslo is sunny.";
+            h.Inference
+                .Then(FakeChatInference.ToolCalls(("g1", "weather__get_weather", """{"city":"Oslo"}""")))
+                .Then(answerWithCalls);
+            var request = Json("""{"model":"agent-small","messages":[{"role":"user","content":"Weather in Oslo and Bergen?"}]}""");
+            var result = await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+            var choice = result.Response["choices"]?[0];
+            Check(result.Content == "Oslo is sunny." && (choice?["message"] as JsonObject)?.ContainsKey("tool_calls") == false &&
+                  S(choice?["finish_reason"]) == "stop",
+                $"C2: a forced final answer with text was not returned as that text: {result.Response.ToJsonString()}");
+        }
+
         // --- D. Missing ids are generated; calls beyond the per-step cap are skipped ---
         await using (var h = Harness.Create(o => o.MaxToolCallsPerRound = 1))
         {
@@ -208,6 +266,72 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
             }
         }
 
+        // --- D3. A completion cut off at the token limit or stopped by a content filter runs none of its calls ---
+        foreach (var reason in new[] { "length", "content_filter" })
+        {
+            await using var h = Harness.Create();
+            // get_forecast has no required arguments, so a cut-off call with empty arguments would otherwise run.
+            var incomplete = FakeChatInference.ToolCalls(("t1", "weather__get_forecast", ""));
+            incomplete["choices"]![0]!["finish_reason"] = reason;
+            h.Inference.Then(incomplete).Then(FakeChatInference.Text("Rain expected."));
+            var request = Json("""{"model":"agent-small","messages":[{"role":"user","content":"What is the weather forecast?"}]}""");
+            try
+            {
+                var result = await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+                errors.Add($"D3 ({reason}): the run returned '{result.Content}' instead of failing");
+            }
+            catch (InferenceException ex)
+            {
+                Check(ex.Message.Contains($"finish_reason '{reason}'", StringComparison.Ordinal), $"D3 ({reason}): error was '{ex.Message}'");
+            }
+
+            Check(h.Source.Calls.Count == 0, $"D3 ({reason}): {h.Source.Calls.Count} call(s) from an incomplete completion reached the tool source");
+        }
+
+        // --- D4. A completion that reports tool calls but has none that can run and no answer is an error ---
+        foreach (var (label, finishReason, toolCalls) in new (string, string, JsonNode?)[]
+                 {
+                     ("tool_calls missing", "tool_calls", null),
+                     ("tool_calls empty", "tool_calls", new JsonArray()),
+                     ("no call objects", "stop", new JsonArray(1, "x"))
+                 })
+        {
+            await using var h = Harness.Create();
+            var reported = FakeChatInference.Text("unused");
+            var choice = (JsonObject)reported["choices"]![0]!;
+            choice["finish_reason"] = finishReason;
+            var message = new JsonObject { ["role"] = "assistant", ["content"] = null };
+            if (toolCalls is not null)
+                message["tool_calls"] = toolCalls;
+            choice["message"] = message;
+            h.Inference.Then(reported).Then(FakeChatInference.Text("A later answer."));
+            var request = Json("""{"model":"agent-small","messages":[{"role":"user","content":"What is the weather in Oslo?"}]}""");
+            try
+            {
+                var result = await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+                errors.Add($"D4 ({label}): the run returned '{result.Content}' with finish_reason '{S(result.Response["choices"]?[0]?["finish_reason"])}' instead of failing");
+            }
+            catch (InferenceException ex)
+            {
+                Check(ex.Message.Contains("no call that can run", StringComparison.Ordinal), $"D4 ({label}): error was '{ex.Message}'");
+            }
+
+            Check(h.Source.Calls.Count == 0 && h.Inference.Requests.Count == 1,
+                $"D4 ({label}): {h.Source.Calls.Count} tool call(s) and {h.Inference.Requests.Count} inference request(s); expected none and 1");
+        }
+
+        // With an answer beside it, a finish_reason of "tool_calls" and no calls is the answer.
+        await using (var h = Harness.Create())
+        {
+            var mislabelled = FakeChatInference.Text("Sunny in Oslo.");
+            mislabelled["choices"]![0]!["finish_reason"] = "tool_calls";
+            h.Inference.Then(mislabelled);
+            var request = Json("""{"model":"agent-small","messages":[{"role":"user","content":"What is the weather in Oslo?"}]}""");
+            var result = await h.Loop.RunAsync(request, h.Loop.Prepare(request), ct);
+            Check(result.Content == "Sunny in Oslo." && S(result.Response["choices"]?[0]?["finish_reason"]) == "stop",
+                $"D4: an answer with finish_reason 'tool_calls' and no calls was not returned as the answer: {result.Response.ToJsonString()}");
+        }
+
         // --- E. Empty catalog: no tools, no system prompt; content arrays supported ---
         await using (var h = Harness.Create(tools: []))
         {
@@ -231,6 +355,19 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
                 $"F: passthrough body not rewritten correctly: {body.ToJsonString()}");
             Check(h.Loop.Prepare(Json("""{"model":"agent-small","messages":[{"role":"user","content":"hi"}],"tool_choice":"none"}""")).Mode == AgentMode.Passthrough,
                 "F: tool_choice 'none' did not select passthrough mode");
+            Check(h.Loop.Prepare(Json("""{"model":"agent-small","messages":[{"role":"user","content":"hi"}],"function_call":"none"}""")).Mode == AgentMode.Passthrough,
+                "F: the legacy function_call 'none' did not select passthrough mode");
+
+            // Client tools in the wrong shape are rejected instead of being read as "no client tools" (agent mode)
+            foreach (var (field, value) in new[] { ("tools", "{}"), ("tools", "\"weather__get_weather\""), ("functions", """{"name":"f"}""") })
+            {
+                var malformed = h.Loop.Prepare(Json($$"""{"model":"agent-small","messages":[{"role":"user","content":"hi"}],"{{field}}":{{value}}}"""));
+                Check(!malformed.IsValid && malformed.ErrorType == "invalid_request_error" && malformed.Error!.Contains($"'{field}'", StringComparison.Ordinal),
+                    $"F: '{field}': {value} was accepted (mode {malformed.Mode}, error '{malformed.Error}')");
+            }
+
+            var nullTools = h.Loop.Prepare(Json("""{"model":"agent-small","messages":[{"role":"user","content":"hi"}],"tools":null}"""));
+            Check(nullTools.IsValid && nullTools.Mode == AgentMode.Agent, $"F: 'tools': null was not treated as omitted ({nullTools.Error})");
             Check(h.Loop.Prepare(Json("""{"model":"agent-small","messages":[{"role":"user","content":"hi"}],"stream":true}""")).Stream,
                 "F: stream flag not detected");
 
@@ -239,6 +376,14 @@ public sealed class AgentLoopTest : IPluginTest<ToolAgentPlugin>
             Check(!h.Loop.Prepare(Json("""{"model":"agent-small","messages":[{"content":"hi"}]}""")).IsValid, "F: message without role accepted");
             var unknown = h.Loop.Prepare(Json("""{"model":"gpt-9","messages":[{"role":"user","content":"hi"}]}"""));
             Check(!unknown.IsValid && unknown.ErrorType == "model_not_found", "F: unknown model not reported as model_not_found");
+
+            // The default model applies only when 'model' is omitted, never in place of a supplied value that is not a name
+            foreach (var value in new[] { "42", "\"\"", "\"  \"", "null", """{"id":"agent-small"}""" })
+            {
+                var badModel = h.Loop.Prepare(Json($$"""{"model":{{value}},"messages":[{"role":"user","content":"hi"}]}"""));
+                Check(!badModel.IsValid && badModel.ErrorType == "invalid_request_error" && badModel.Error!.Contains("'model'", StringComparison.Ordinal),
+                    $"F: 'model': {value} was accepted as model '{badModel.RequestedModel}' (error '{badModel.Error}')");
+            }
 
             var multiple = h.Loop.Prepare(Json("""{"model":"agent-small","n":2,"messages":[{"role":"user","content":"hi"}]}"""));
             Check(!multiple.IsValid && multiple.ErrorType == "invalid_request_error" && multiple.Error!.Contains("'n'", StringComparison.Ordinal),

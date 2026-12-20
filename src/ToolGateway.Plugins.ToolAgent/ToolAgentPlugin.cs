@@ -46,6 +46,14 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
             return Task.CompletedTask;
         }
 
+        // A disabled agent's settings are never read, so their problems leave the tools API running.
+        if (config.DisabledAgentProblems.Count > 0)
+        {
+            Logger.LogWarning(
+                "Tool Agent: the disabled agent has invalid settings, which are ignored while it is off and will fail the plugin once it is on: {Problems}",
+                string.Join("; ", config.DisabledAgentProblems));
+        }
+
         return base.InitializeAsync(config, ct);
     }
 
@@ -151,7 +159,10 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
               "Headers": { "Authorization": "Bearer <token>" } }
             ```
 
-            Tools are exposed as `<server>__<tool>`.
+            Tools are exposed as `<server>__<tool>`. A tool name that has characters other than letters, digits,
+            `_` and `-`, that would pass 64 characters, or that already ends in `_` and 8 lowercase hex digits,
+            is sanitized and given a short hash of its original name (for example `weather__get_weather_1a2b3c4d`
+            for `get.weather`), so a gateway name always calls the same tool.
             """,
             InstructionCategory.Configuration, 1),
         new("Configure the chat agent",
@@ -179,11 +190,14 @@ public sealed class ToolAgentPlugin : PluginBase<ToolAgentConfig>
             """
             - `GET /v1/tools`: OpenAI function definitions (`?refresh=true` bypasses the cache). Scope `tools.invoke`.
             - `POST /v1/tools/{name}/invoke` with `{"arguments": {...}}`. Scope `tools.invoke`.
-            - `POST /v1/chat/completions`: OpenAI-compatible. Without `tools` in the request the gateway runs the tool loop;
-              with client `tools` (or `tool_choice: "none"`) the request is forwarded upstream with only `model` mapped to
-              the configured `InferenceModel` and the gateway-only `tool_trace` field removed. Supports `stream: true`.
-              The tool loop returns one choice, so `n` must be 1 or omitted unless the request is passed through.
-              Add `"tool_trace": true` to include executed calls in the response. Scope `chat`.
+            - `POST /v1/chat/completions`: OpenAI-compatible. A request with a non-empty `tools` or `functions` array,
+              `tool_choice: "none"` or `function_call: "none"` is passed through: it is forwarded upstream with only
+              `model` mapped to the configured `InferenceModel` and the gateway-only `tool_trace` field removed. Every
+              other request runs the gateway's tool loop. `tools` and `functions` must be arrays when present (any other
+              value is a 400). An omitted `model` uses `DefaultModelId`; a supplied `model` must be a non-empty string.
+              Supports `stream: true`. The tool loop returns one choice, so
+              `n` must be 1 or omitted unless the request is passed through. Add `"tool_trace": true` to include
+              executed calls in the response. Scope `chat`.
             - `GET /v1/models`: models served by the agent. Scope `chat`.
             """,
             InstructionCategory.Api, 1)

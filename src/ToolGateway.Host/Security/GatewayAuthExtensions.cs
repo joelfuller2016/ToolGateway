@@ -1,6 +1,9 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.Extensions.Options;
+using ToolGateway.Contracts;
+using ToolGateway.Host.Services;
 
 namespace ToolGateway.Host.Security;
 
@@ -18,16 +21,33 @@ public static class GatewayAuthExtensions
     /// Binds <see cref="GatewayAuthOptions"/>, validates it (failing startup on invalid configuration),
     /// and registers authentication schemes, handlers, and the gateway policies.
     /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="configuration">The configuration that holds the <c>Auth</c> section.</param>
+    /// <param name="accountMode">
+    /// The account worker this process runs as, or null outside account mode. Its worker key, which the account portal
+    /// sends on every request, is then accepted as a gateway credential (<see cref="ApiKeyAuthenticationHandler"/>).
+    /// </param>
     /// <exception cref="InvalidOperationException">The <c>Auth</c> configuration is invalid.</exception>
-    public static IServiceCollection AddGatewayAuth(this IServiceCollection services, IConfiguration configuration)
+    public static IServiceCollection AddGatewayAuth(this IServiceCollection services, IConfiguration configuration,
+        AccountMode? accountMode = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
 
         var section = configuration.GetSection(GatewayAuthOptions.SectionName);
+
+        // The raw shape comes first: the binder silently turns some malformed settings into other values (an explicit
+        // null Enabled into false), and for others it throws a message that repeats the value.
+        var shapeErrors = GatewayAuthConfigurationShape.Check(section);
+        if (shapeErrors.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"Invalid '{GatewayAuthOptions.SectionName}' configuration: {string.Join("; ", shapeErrors)}");
+        }
+
         var authOptions = section.Get<GatewayAuthOptions>() ?? new GatewayAuthOptions();
 
-        var errors = Validate(authOptions);
+        var errors = Validate(authOptions, section);
         if (errors.Count > 0)
         {
             throw new InvalidOperationException(
@@ -39,17 +59,50 @@ public static class GatewayAuthExtensions
         // requirement added to every policy then denies protected requests until restart.
         services.AddOptions<GatewayAuthOptions>().Bind(section).ValidateOnStart();
         services.AddSingleton<IValidateOptions<GatewayAuthOptions>>(
-            new GatewayAuthOptionsValidator(authOptions.Enabled, authOptions.Jwt));
+            new GatewayAuthOptionsValidator(authOptions.Enabled, authOptions.Jwt, section));
         services.AddHttpContextAccessor();
         services.AddHostedService<GatewayAuthStartupReporter>();
 
+        // The gateway's own server-side calls to its API (dashboard pages, self-tests) go through one named client,
+        // GatewayHttpClients.Self, which carries a per-process internal credential so they keep working with loopback
+        // trust off. Its GatewaySelfCallHandler adds the credential only to requests addressed to this gateway's own
+        // loopback address and port; the default client and every other named client never carry it.
+        services.AddSingleton<GatewayInternalCredential>();
+        services.AddTransient<GatewaySelfCallHandler>();
+        services.AddHttpClient(GatewayHttpClients.Self, (provider, client) =>
+            {
+                // A configured address wins; otherwise the best of the server's own loopback-reachable listeners.
+                var monitor = provider.GetRequiredService<IOptionsMonitor<GatewayAuthOptions>>();
+                if (AuthConfigurationGuardHandler.TryGetCurrent(monitor, out var current, out _) &&
+                    !string.IsNullOrWhiteSpace(current.SelfCallBaseAddress))
+                {
+                    client.BaseAddress = new Uri(current.SelfCallBaseAddress.Trim());
+                }
+                else if (provider.GetService<IServer>() is { } server &&
+                         GatewaySelfCallHandler.LoopbackBaseAddress(GatewaySelfCallHandler.ListeningAddresses(server)) is { } baseAddress)
+                {
+                    client.BaseAddress = baseAddress;
+                }
+            })
+            // No automatic redirects, so the internal credential never follows one to another host, whichever header
+            // carries it.
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .AddHttpMessageHandler<GatewaySelfCallHandler>();
+
         var jwtEnabled = !string.IsNullOrWhiteSpace(authOptions.Jwt?.Authority);
+
+        // The API key handler takes the account worker from here.
+        if (accountMode is not null)
+            services.AddSingleton(accountMode);
+
+        // The proxy strips whichever credential the scheme selection below authenticates with.
+        services.AddSingleton(new GatewayCredentialFilter(jwtEnabled, accountMode));
 
         var authentication = services
             .AddAuthentication(PolicySchemeName)
             .AddPolicyScheme(PolicySchemeName, "API key or OAuth bearer token", options =>
             {
-                options.ForwardDefaultSelector = context => SelectScheme(context.Request, jwtEnabled);
+                options.ForwardDefaultSelector = context => SelectScheme(context.Request, jwtEnabled, accountMode);
             })
             .AddScheme<ApiKeyAuthenticationSchemeOptions, ApiKeyAuthenticationHandler>(
                 ApiKeyAuthenticationHandler.SchemeName, _ => { });
@@ -126,16 +179,17 @@ public static class GatewayAuthExtensions
     }
 
     /// <summary>
-    /// Chooses the authentication scheme for a request: gateway keys go to the API key handler,
-    /// other bearer tokens go to JWT validation when it is configured.
+    /// Chooses the authentication scheme for a request: gateway keys and an account worker's key go to the API key
+    /// handler, other bearer tokens go to JWT validation when it is configured.
     /// </summary>
-    internal static string SelectScheme(HttpRequest request, bool jwtEnabled)
+    internal static string SelectScheme(HttpRequest request, bool jwtEnabled, AccountMode? accountMode = null)
     {
         if (request.Headers.ContainsKey(ApiKeyAuthenticationHandler.HeaderName))
             return ApiKeyAuthenticationHandler.SchemeName;
 
         var authorization = request.Headers.Authorization.ToString();
-        if (jwtEnabled && authorization.StartsWith(BearerPrefix, StringComparison.OrdinalIgnoreCase))
+        if (jwtEnabled && authorization.StartsWith(BearerPrefix, StringComparison.OrdinalIgnoreCase) &&
+            accountMode?.IsWorkerAuthorization(authorization) != true)
         {
             var token = authorization[BearerPrefix.Length..].Trim();
             if (!ApiKeyHasher.IsGatewayKey(token))
@@ -146,11 +200,29 @@ public static class GatewayAuthExtensions
     }
 
     /// <summary>Returns human-readable validation errors; an empty list means the options are valid.</summary>
-    public static IReadOnlyList<string> Validate(GatewayAuthOptions options)
+    /// <param name="options">The bound options.</param>
+    /// <param name="section">
+    /// The <c>Auth</c> configuration section <paramref name="options"/> was bound from. When given, its raw shape is
+    /// checked too (<see cref="GatewayAuthConfigurationShape"/>), so settings the binder changed or dropped are
+    /// reported.
+    /// </param>
+    public static IReadOnlyList<string> Validate(GatewayAuthOptions options, IConfiguration? section = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         var errors = new List<string>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var hashes = new HashSet<string>(StringComparer.Ordinal);
+
+        if (section is not null)
+        {
+            var shapeErrors = GatewayAuthConfigurationShape.Check(section);
+            errors.AddRange(shapeErrors);
+
+            // A safety net for any entry the binder dropped for a reason the shape check does not know.
+            var configured = section.GetSection(nameof(GatewayAuthOptions.ApiKeys)).GetChildren().Count();
+            if (shapeErrors.Count == 0 && configured != options.ApiKeys.Count)
+                errors.Add($"ApiKeys: {configured} entries are configured but only {options.ApiKeys.Count} could be read");
+        }
 
         for (var i = 0; i < options.ApiKeys.Count; i++)
         {
@@ -164,6 +236,8 @@ public static class GatewayAuthExtensions
 
             if (!ApiKeyHasher.IsValidHash(key.KeyHash))
                 errors.Add($"{label}: KeyHash must be a 64-character lowercase hex SHA-256 digest");
+            else if (!hashes.Add(key.KeyHash))
+                errors.Add($"{label}: KeyHash is the same as another entry's; give each key its own hash, because only the first matching entry is ever used");
 
             if (key.Scopes.Count == 0)
                 errors.Add($"{label}: at least one scope is required");
@@ -178,11 +252,24 @@ public static class GatewayAuthExtensions
             var authority = jwt.Authority.Trim();
             if (!Uri.TryCreate(authority, UriKind.Absolute, out var uri))
                 errors.Add("Jwt.Authority must be an absolute URL");
+            else if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+                errors.Add("Jwt.Authority must be an http or https URL (for example https://login.example.com/)");
             else if (jwt.RequireHttpsMetadata && uri.Scheme != Uri.UriSchemeHttps)
                 errors.Add("Jwt.Authority must use https unless RequireHttpsMetadata is false");
 
             if (string.IsNullOrWhiteSpace(jwt.Audience))
                 errors.Add("Jwt.Audience is required when Jwt.Authority is set");
+        }
+
+        // The internal credential is accepted only from direct loopback connections, so its address must be loopback.
+        if (!string.IsNullOrWhiteSpace(options.SelfCallBaseAddress) &&
+            (!Uri.TryCreate(options.SelfCallBaseAddress.Trim(), UriKind.Absolute, out var self) ||
+             (self.Scheme != Uri.UriSchemeHttp && self.Scheme != Uri.UriSchemeHttps) ||
+             !LoopbackTrust.IsLoopbackHost(self.Host) ||
+             self.AbsolutePath != "/" || self.Query.Length > 0))
+        {
+            errors.Add("SelfCallBaseAddress must be an absolute http or https URL with a loopback host and no path, " +
+                       "such as https://localhost:5001");
         }
 
         return errors;

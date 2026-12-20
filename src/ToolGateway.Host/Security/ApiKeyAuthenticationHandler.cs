@@ -2,6 +2,7 @@ using System.Security.Claims;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
+using ToolGateway.Host.Services;
 
 namespace ToolGateway.Host.Security;
 
@@ -11,6 +12,8 @@ public sealed class ApiKeyAuthenticationSchemeOptions : AuthenticationSchemeOpti
 /// <summary>
 /// Authenticates requests carrying a gateway API key in the <c>X-API-Key</c> header or as
 /// <c>Authorization: Bearer tgk_…</c>, verified against the hashed keys in <see cref="GatewayAuthOptions"/>.
+/// The gateway's own <see cref="GatewayInternalCredential"/> is accepted from direct loopback callers only. An account
+/// worker (<see cref="AccountMode"/>) also accepts its worker key, sent as <c>Authorization: Bearer</c>.
 /// </summary>
 public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAuthenticationSchemeOptions>
 {
@@ -20,31 +23,55 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
     /// <summary>Header that carries the API key.</summary>
     public const string HeaderName = "X-API-Key";
 
+    /// <summary>Principal name for requests that carry an account worker's key: the account portal's requests.</summary>
+    public const string AccountPortalPrincipalName = "account-portal";
+
     private const string BearerPrefix = "Bearer ";
 
     private readonly IOptionsMonitor<GatewayAuthOptions> _authOptions;
+    private readonly GatewayInternalCredential _internalCredential;
+    private readonly AccountMode? _accountMode;
 
     /// <summary>Creates the handler.</summary>
+    /// <param name="accountMode">The account worker this process runs as, or null outside account mode.</param>
     public ApiKeyAuthenticationHandler(
         IOptionsMonitor<ApiKeyAuthenticationSchemeOptions> options,
         ILoggerFactory logger,
         UrlEncoder encoder,
-        IOptionsMonitor<GatewayAuthOptions> authOptions)
+        IOptionsMonitor<GatewayAuthOptions> authOptions,
+        GatewayInternalCredential internalCredential,
+        AccountMode? accountMode = null)
         : base(options, logger, encoder)
     {
         _authOptions = authOptions;
+        _internalCredential = internalCredential;
+        _accountMode = accountMode;
     }
 
     /// <inheritdoc />
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
-        var presented = ExtractKey(Request);
-        if (presented is null)
+        // An account worker's key arrives as a bearer token that need not start with tgk_, checked exactly as the
+        // worker's own middleware checks it. As with every credential, X-API-Key takes precedence.
+        var workerKey = _accountMode is not null && !Request.Headers.ContainsKey(HeaderName) &&
+            _accountMode.IsWorkerAuthorization(Request.Headers.Authorization.ToString());
+        var presented = workerKey ? null : ExtractKey(Request);
+        if (presented is null && !workerKey)
             return Task.FromResult(AuthenticateResult.NoResult());
 
         // A reloaded configuration that fails validation authenticates nobody (fail closed, no 500).
         if (!AuthConfigurationGuardHandler.TryGetCurrent(_authOptions, out var authOptions, out _))
             return Task.FromResult(AuthenticateResult.Fail("Authentication configuration is invalid; restart the gateway or restore the previous settings."));
+
+        // The worker key is the account portal's credential for this worker. Admin here is bounded by the worker's
+        // route filter (AccountMode.RouteAllowed), which runs before authentication.
+        if (workerKey)
+            return Task.FromResult(AuthenticateResult.Success(AccountPortalTicket(_accountMode!.Id)));
+
+        // The gateway's own calls to its API carry the internal credential (GatewaySelfCallHandler). They come from
+        // this process over loopback, so the credential is accepted only on a direct loopback connection.
+        if (_internalCredential.Matches(presented) && LoopbackTrust.IsTrustedLoopback(Context))
+            return Task.FromResult(AuthenticateResult.Success(InternalTicket()));
 
         // Check every entry so the time taken does not reveal which (if any) entry matched.
         ApiKeyEntry? match = null;
@@ -128,9 +155,29 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
         return null;
     }
 
-    /// <summary>True when the request carries any credential (API key header or Authorization header).</summary>
-    internal static bool HasCredentials(HttpRequest request) =>
-        request.Headers.ContainsKey(HeaderName) || request.Headers.ContainsKey("Authorization");
+    // The internal admin principal for the gateway's own calls to its API.
+    private static AuthenticationTicket InternalTicket()
+    {
+        var identity = new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.Name, GatewayInternalCredential.PrincipalName),
+            new Claim(ClaimTypes.NameIdentifier, $"internal:{GatewayInternalCredential.PrincipalName}"),
+            new Claim(GatewayScopes.ScopeClaimType, GatewayScopes.Admin)
+        ], SchemeName);
+        return new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName);
+    }
+
+    // The account portal's principal on an account worker.
+    private static AuthenticationTicket AccountPortalTicket(string accountId)
+    {
+        var identity = new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.Name, AccountPortalPrincipalName),
+            new Claim(ClaimTypes.NameIdentifier, $"account:{accountId}"),
+            new Claim(GatewayScopes.ScopeClaimType, GatewayScopes.Admin)
+        ], SchemeName);
+        return new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName);
+    }
 
     // OpenAI-style error envelope so /v1 clients surface the message correctly.
     private static object ErrorBody(string message, string type) =>
