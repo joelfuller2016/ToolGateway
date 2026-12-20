@@ -21,7 +21,7 @@ public sealed class MemoryCrudTest : IPluginTest<SelfImproverPlugin>
         var sw = Stopwatch.StartNew();
         try
         {
-            using var client = _httpClientFactory.CreateClient("ToolGateway");
+            using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
 
             // CREATE
             var createPayload = new

@@ -25,7 +25,7 @@ public sealed class ZeroRouterReachableTest : IPluginTest<SelfImproverPlugin>
         var sw = Stopwatch.StartNew();
         try
         {
-            using var client = _httpClientFactory.CreateClient("ToolGateway");
+            using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
             var response = await client.GetAsync("/api/self-improver/status", ct);
             sw.Stop();
 

@@ -12,13 +12,13 @@ namespace ToolGateway.Host.Tests;
 /// </summary>
 public sealed class PluginDetailEndpointTest : IPluginTest<ProxyGatewayMarker>
 {
-    private readonly IConfiguration _configuration;
     private readonly IPluginManager _pluginManager;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public PluginDetailEndpointTest(IConfiguration configuration, IPluginManager pluginManager)
+    public PluginDetailEndpointTest(IPluginManager pluginManager, IHttpClientFactory httpClientFactory)
     {
-        _configuration = configuration;
         _pluginManager = pluginManager;
+        _httpClientFactory = httpClientFactory;
     }
 
     public string TestName => "plugin-detail-endpoint";
@@ -30,9 +30,9 @@ public sealed class PluginDetailEndpointTest : IPluginTest<ProxyGatewayMarker>
     {
         var sw = Stopwatch.StartNew();
         var errors = new List<string>();
-        var baseUrl = GetBaseUrl();
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
+        client.Timeout = TimeSpan.FromSeconds(5);
 
         // Test each registered plugin
         var plugins = _pluginManager.GetRegisteredPlugins().ToList();
@@ -40,7 +40,7 @@ public sealed class PluginDetailEndpointTest : IPluginTest<ProxyGatewayMarker>
         {
             try
             {
-                var response = await client.GetAsync($"{baseUrl}/api/plugins/{plugin.Name}", ct);
+                var response = await client.GetAsync($"/api/plugins/{plugin.Name}", ct);
                 if (!response.IsSuccessStatusCode)
                     errors.Add($"GET /api/plugins/{plugin.Name} returned {(int)response.StatusCode}");
             }
@@ -53,7 +53,7 @@ public sealed class PluginDetailEndpointTest : IPluginTest<ProxyGatewayMarker>
         // Test unknown plugin returns 404
         try
         {
-            var response = await client.GetAsync($"{baseUrl}/api/plugins/__nonexistent__", ct);
+            var response = await client.GetAsync("/api/plugins/__nonexistent__", ct);
             if (response.StatusCode != HttpStatusCode.NotFound)
                 errors.Add($"GET /api/plugins/__nonexistent__ returned {(int)response.StatusCode}, expected 404");
         }
@@ -74,11 +74,5 @@ public sealed class PluginDetailEndpointTest : IPluginTest<ProxyGatewayMarker>
         return new TestResult(true, TestName, PluginName, Category,
             $"Detail endpoint correct for {plugins.Count} plugin(s) + 404 for unknown",
             sw.Elapsed, null);
-    }
-
-    private string GetBaseUrl()
-    {
-        var urls = _configuration["urls"] ?? "http://localhost:5234";
-        return urls.Split(';').First().Trim();
     }
 }

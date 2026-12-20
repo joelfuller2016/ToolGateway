@@ -27,7 +27,7 @@ public sealed class SkillsCrudTest : IPluginTest<SelfImproverPlugin>
 
         try
         {
-            using var client = _httpClientFactory.CreateClient("ToolGateway");
+            using var client = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
 
             // CREATE — POST a new skill
             var createPayload = new
@@ -107,7 +107,7 @@ public sealed class SkillsCrudTest : IPluginTest<SelfImproverPlugin>
             {
                 try
                 {
-                    using var cleanupClient = _httpClientFactory.CreateClient("ToolGateway");
+                    using var cleanupClient = _httpClientFactory.CreateClient(GatewayHttpClients.Self);
                     await cleanupClient.DeleteAsync($"/api/self-improver/skills/{createdId}", CancellationToken.None);
                 }
                 catch { /* cleanup is best-effort */ }

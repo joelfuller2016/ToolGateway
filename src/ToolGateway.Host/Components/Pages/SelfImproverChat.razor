@@ -4,7 +4,6 @@
 @using ToolGateway.Host.Services
 @using Markdig
 @inject IHttpClientFactory HttpClientFactory
-@inject NavigationManager Nav
 @inject SettingsService SettingsService
 @inject IJSRuntime JS
 
@@ -220,10 +219,14 @@
             if (setting is not null && !string.IsNullOrWhiteSpace(setting.Value))
                 zeroRouterUrl = setting.Value.TrimEnd('/');
 
+            // ZeroRouter is an external service: an ordinary client and an absolute URL, never the gateway's self client.
+            if (!ExternalServiceUrl.TryCombine(zeroRouterUrl, "/v1/models", out var modelsUrl))
+                throw new InvalidOperationException("the ZeroRouter URL must be an absolute http or https URL");
+
             using var client = HttpClientFactory.CreateClient();
             client.Timeout = TimeSpan.FromSeconds(10);
 
-            var response = await client.GetAsync($"{zeroRouterUrl}/v1/models");
+            var response = await client.GetAsync(modelsUrl);
             if (response.IsSuccessStatusCode)
             {
                 var json = await response.Content.ReadFromJsonAsync<ModelsResponse>();
@@ -282,8 +285,7 @@
 
         try
         {
-            var baseUri = Nav.BaseUri.TrimEnd('/');
-            using var client = HttpClientFactory.CreateClient();
+            using var client = HttpClientFactory.CreateClient(GatewayHttpClients.Self);
             client.Timeout = TimeSpan.FromSeconds(120);
 
             var requestBody = new
@@ -297,7 +299,7 @@
             };
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var response = await client.PostAsJsonAsync($"{baseUri}/api/self-improver/chat", requestBody);
+            var response = await client.PostAsJsonAsync($"/api/self-improver/chat", requestBody);
             sw.Stop();
 
             if (response.IsSuccessStatusCode)
