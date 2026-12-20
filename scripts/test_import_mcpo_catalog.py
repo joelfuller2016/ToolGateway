@@ -174,6 +174,16 @@ class CatalogImportTests(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(CatalogError):
                 convert({"mcpServers": {"one": {"url": url}}})
 
+    def test_stdio_duplicates_ignore_environment_name_case(self):
+        # Windows, where ToolGateway runs, reads environment names without regard to case.
+        with self.assertRaises(CatalogError):
+            convert({"mcpServers": {"one": {"command": "server", "env": {"DATA_ROOT": "x"}},
+                                    "two": {"command": "server", "env": {"data_root": "x"}}}})
+        # Names and values are emitted as written, and different values stay distinct connections.
+        catalog = convert({"mcpServers": {"one": {"command": "server", "env": {"Data_Root": "x"}},
+                                          "two": {"command": "server", "env": {"DATA_ROOT": "y"}}}})["Plugins"]["ToolAgent"]["McpServers"]
+        self.assertEqual([entry["Environment"] for entry in catalog], [{"Data_Root": "x"}, {"DATA_ROOT": "y"}])
+
     def test_disabled_entries_do_not_start(self):
         self.assertEqual(convert({"mcpServers": {"inactive": {"disabled": True}}})["Plugins"]["ToolAgent"]["McpServers"], [])
 

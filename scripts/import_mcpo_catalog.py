@@ -118,6 +118,9 @@ def connection_identity(item):
         # an empty path is "/") and header names ignoring case. Paths and header values stay distinct.
         identity["Url"] = http_endpoint(item["Url"])
         identity["Headers"] = {key.casefold(): value for key, value in item["Headers"].items()}
+    else:
+        # Windows, where ToolGateway runs, reads environment names without regard to case. The emitted names are kept.
+        identity["Environment"] = {key.casefold(): value for key, value in item["Environment"].items()}
     return json.dumps(identity, sort_keys=True)
 
 
