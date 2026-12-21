@@ -29,8 +29,8 @@ internal static class TailnetIdentity
     /// The allowed tailnet login of the request, or null when the request is not a tailnet user's. All of these must
     /// hold: tailnet sign-in is on; the peer is loopback; <c>Host</c> is one of <see cref="TailnetOptions.Hosts"/>; no
     /// Cloudflare header is present; the request carries no gateway credential; a POST, PUT, PATCH or DELETE does not
-    /// come from another site; and it carries exactly one <c>Tailscale-User-Login</c>, one of
-    /// <see cref="TailnetOptions.AllowedLogins"/>.
+    /// come from another site, and a GET or HEAD from another site is a top-level navigation; and it carries exactly one
+    /// <c>Tailscale-User-Login</c>, one of <see cref="TailnetOptions.AllowedLogins"/>.
     /// </summary>
     public static string? TrustedLogin(HttpContext context, TailnetOptions? options, GatewayCredentialFilter credentials)
     {
@@ -62,8 +62,12 @@ internal static class TailnetIdentity
             return null;
 
         // Serve adds the identity to every request from the user's device, including those a page elsewhere makes in
-        // the same browser, so a request that would change something must come from the gateway's own pages.
+        // the same browser, so a request that would change something must come from the gateway's own pages, and a GET
+        // or HEAD from another site must be the user opening a page, not an image, script, frame or fetch.
         if (IsChange(request.Method) && FromElsewhere(request, options.Hosts))
+            return null;
+        if ((HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method)) && FromAnotherSite(request) &&
+            !IsTopLevelNavigation(request))
             return null;
 
         // Serve sets one value, and none for tagged devices or Funnel requests.
@@ -88,12 +92,19 @@ internal static class TailnetIdentity
     // Scripts and tools send neither header.
     private static bool FromElsewhere(HttpRequest request, List<string> hosts)
     {
-        if (request.Headers["Sec-Fetch-Site"].ToString() is "cross-site" or "same-site")
+        if (FromAnotherSite(request))
             return true;
 
         var origin = request.Headers.Origin;
         return origin.Count > 0 && !hosts.Any(h => Same($"https://{h?.Trim()}", origin.ToString()));
     }
+
+    private static bool FromAnotherSite(HttpRequest request) =>
+        request.Headers["Sec-Fetch-Site"].ToString() is "cross-site" or "same-site";
+
+    // The browser loading a page in its window or tab, such as after a link the user clicked; a frame is "iframe".
+    private static bool IsTopLevelNavigation(HttpRequest request) =>
+        request.Headers["Sec-Fetch-Mode"].ToString() == "navigate" && request.Headers["Sec-Fetch-Dest"].ToString() == "document";
 
     /// <summary>The <see cref="GatewayScopes.Admin"/> principal of a tailnet user, named by <paramref name="login"/>.</summary>
     public static AuthenticationTicket Ticket(string login, string scheme)

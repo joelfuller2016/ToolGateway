@@ -19,12 +19,13 @@ namespace ToolGateway.Host.Tests.Security;
 /// headers Serve adds) through the complete authentication and authorization pipeline. A listed login at the configured
 /// Host gets the dashboard and an admin API route as a gateway.admin principal named by the login; a request that differs
 /// in one respect (the login, the Host, a Cloudflare header, the peer, a gateway credential, the setting, or a browser's
-/// mark that a POST, PUT, PATCH or DELETE comes from another site) does not.
+/// mark that a request comes from another site: any POST, PUT, PATCH or DELETE, and a GET or HEAD that is not a
+/// top-level navigation) does not.
 /// </summary>
 public sealed class TailnetIdentityHttpTest : IPluginTest<ProxyGatewayMarker>
 {
     public string TestName => "auth-tailnet-identity-http";
-    public string Description => "Signs in listed tailnet users from Tailscale Serve's identity header over HTTP, only at the Serve Host from loopback, without Cloudflare headers, a gateway credential, or a cross-site mark on a request that changes something";
+    public string Description => "Signs in listed tailnet users from Tailscale Serve's identity header over HTTP, only at the Serve Host from loopback, without Cloudflare headers or a gateway credential, and not for a request another site makes in the background";
     public TestCategory Category => TestCategory.Integration;
     public string PluginName => "gateway";
 
@@ -161,15 +162,41 @@ public sealed class TailnetIdentityHttpTest : IPluginTest<ProxyGatewayMarker>
                 await Expect(on, "cross-site negotiate POST", $"{NegotiateRoute}?negotiateVersion=1", ServeHost,
                     Serve(Alice, ("Origin", "https://attacker.example"), ("Sec-Fetch-Site", "cross-site")), HttpStatusCode.Unauthorized, HttpMethod.Post);
 
-                // Every method that changes something is checked; GET, HEAD and OPTIONS from elsewhere are still signed in
-                // (another site cannot read the responses), so a link to the dashboard from another site works.
-                (string Name, string Value)[] elsewhere = [("Origin", "https://attacker.example"), ("Sec-Fetch-Site", "cross-site")];
+                // Every method that changes something is checked.
+                (string Name, string Value)[] elsewhere = [("Origin", "https://attacker.example"), ("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Dest", "empty")];
                 foreach (var method in new[] { HttpMethod.Put, HttpMethod.Patch, HttpMethod.Delete })
                     await Expect(on, "cross-site request that changes something", ActionRoute, ServeHost, Serve(Alice, elsewhere), HttpStatusCode.Unauthorized, method);
-                foreach (var method in new[] { HttpMethod.Get, HttpMethod.Head, HttpMethod.Options })
-                    await Expect(on, "cross-site safe request", ActionRoute, ServeHost, Serve(Alice, elsewhere), HttpStatusCode.OK, method);
+
+                // A GET or HEAD from another site is signed in only when the user opens a page: an image, script, frame or
+                // fetch that a page elsewhere makes is not.
+                foreach (var (label, marks) in new (string, (string Name, string Value)[])[]
+                         {
+                             ("cross-site no-cors fetch", [("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "no-cors"), ("Sec-Fetch-Dest", "empty")]),
+                             ("cross-site cors fetch", elsewhere),
+                             ("cross-site image", [("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "no-cors"), ("Sec-Fetch-Dest", "image")]),
+                             ("cross-site script", [("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "no-cors"), ("Sec-Fetch-Dest", "script")]),
+                             ("cross-site iframe", [("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "iframe")]),
+                             ("same-site image (another app on the tailnet)", [("Sec-Fetch-Site", "same-site"), ("Sec-Fetch-Mode", "no-cors"), ("Sec-Fetch-Dest", "image")])
+                         })
+                {
+                    foreach (var method in new[] { HttpMethod.Get, HttpMethod.Head })
+                        await Expect(on, label, ActionRoute, ServeHost, Serve(Alice, marks), HttpStatusCode.Unauthorized, method);
+                }
+
+                // Still signed in: the user opening the dashboard from a link on another site or a typed address, the
+                // dashboard's own requests, OPTIONS, and requests without Sec-Fetch headers (non-browser clients), as before.
                 await Expect(on, "dashboard opened from a link on another site", "/", ServeHost,
-                    Serve(Alice, ("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate")), HttpStatusCode.OK);
+                    Serve(Alice, ("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document"), ("Sec-Fetch-User", "?1")), HttpStatusCode.OK);
+                await Expect(on, "dashboard opened from a typed address", "/", ServeHost,
+                    Serve(Alice, ("Sec-Fetch-Site", "none"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document"), ("Sec-Fetch-User", "?1")), HttpStatusCode.OK);
+                await Expect(on, "same-origin fetch GET", "/api/plugins", ServeHost, Serve(Alice, sameOrigin), HttpStatusCode.OK);
+                await Expect(on, "the dashboard's own script", ActionRoute, ServeHost,
+                    Serve(Alice, ("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Mode", "no-cors"), ("Sec-Fetch-Dest", "script")), HttpStatusCode.OK);
+                await Expect(on, "the dashboard's Blazor WebSocket handshake", ActionRoute, ServeHost,
+                    Serve(Alice, ("Origin", $"https://{ServeHost}"), ("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Mode", "websocket"), ("Sec-Fetch-Dest", "empty")), HttpStatusCode.OK);
+                await Expect(on, "cross-site OPTIONS", ActionRoute, ServeHost, Serve(Alice, elsewhere), HttpStatusCode.OK, HttpMethod.Options);
+                foreach (var method in new[] { HttpMethod.Get, HttpMethod.Head })
+                    await Expect(on, "request without Sec-Fetch headers (a non-browser client)", ActionRoute, ServeHost, Serve(Alice), HttpStatusCode.OK, method);
 
                 // A gateway credential is still judged alone, wherever the request comes from.
                 await Expect(on, "cross-site POST with an admin key", ActionRoute, ServeHost, Serve(Alice, [.. elsewhere, ("X-API-Key", adminKey)]), HttpStatusCode.OK, HttpMethod.Post);
