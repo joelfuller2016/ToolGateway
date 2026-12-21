@@ -684,6 +684,14 @@ otherwise left as it was (unauthenticated, never refused for that reason alone):
 7. Exactly one `Tailscale-User-Login`, and it is on the list. Serve sends none for tagged devices
    and Funnel requests.
 
+An open dashboard page keeps a live connection (a Blazor circuit) with the sign-in it was opened
+with, and its pages call services directly. When `Auth:Tailnet` stops listing that login, tailnet
+sign-in is turned off, or the `Auth` configuration becomes invalid, the connection's auth state
+drops at the change, and its next activity from the browser (an event such as a click, a
+navigation, a JavaScript call, or the acknowledgement of an update the server pushed) is refused,
+which ends the connection. Listing the login again does not reopen it; reloading the page signs in
+again under the current settings.
+
 For the gateway the Heystack hub runs at `127.0.0.1:5203` and publishes with Tailscale Serve at
 `https://toriesdesktop-1.tail85d2f2.ts.net:8449/`, set these in the gateway's environment (add more
 logins as `Auth__Tailnet__AllowedLogins__1` and so on):

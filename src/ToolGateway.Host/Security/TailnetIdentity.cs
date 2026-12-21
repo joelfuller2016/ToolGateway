@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.Extensions.Options;
 
 namespace ToolGateway.Host.Security;
 
@@ -80,6 +81,18 @@ internal static class TailnetIdentity
 
         return options.AllowedLogins.Any(a => Same(a, login)) ? login : null;
     }
+
+    /// <summary>The login of a tailnet principal (<see cref="Ticket"/>), or null for any other principal.</summary>
+    public static string? LoginOf(ClaimsPrincipal? user) =>
+        user?.Identities.FirstOrDefault(i => i.IsAuthenticated && i.AuthenticationType == AuthenticationMethod)?.Name;
+
+    /// <summary>
+    /// True while the current settings list <paramref name="login"/> in <see cref="TailnetOptions.AllowedLogins"/>; false
+    /// when tailnet sign-in is off or the <c>Auth</c> configuration cannot be read.
+    /// </summary>
+    public static bool IsAllowed(string login, IOptionsMonitor<GatewayAuthOptions> monitor) =>
+        AuthConfigurationGuardHandler.TryGetCurrent(monitor, out var options, out _) &&
+        options.Tailnet?.AllowedLogins.Any(a => Same(a, login)) == true;
 
     /// <summary>
     /// True for a Tailscale Serve identity header (<c>Tailscale-User-Login</c>, <c>-Name</c>, <c>-Profile-Pic</c> or any

@@ -80,6 +80,21 @@ public sealed class AuthEnforcementEndpointTest : IPluginTest<ProxyGatewayMarker
             var forwardedProxy = await GetAsync("/proxy/zerorouter/health", ("X-Forwarded-For", "203.0.113.7"));
             if (forwardedProxy != HttpStatusCode.Unauthorized)
                 errors.Add($"Forwarded GET /proxy/zerorouter/health returned {(int)forwardedProxy} (expected 401)");
+
+            // The dashboard still renders and its Blazor connection still negotiates for a direct local caller: server
+            // rendering sets the request's user on the gateway's authentication state provider.
+            using (var dashboard = await client.GetAsync("/", ct))
+            {
+                var page = await dashboard.Content.ReadAsStringAsync(ct);
+                if (dashboard.StatusCode != expectedLocal || (expectedLocal == HttpStatusCode.OK && !page.Contains("_framework/blazor.web.js", StringComparison.Ordinal)))
+                    errors.Add($"Direct local GET / returned {(int)dashboard.StatusCode} (expected {(int)expectedLocal} with the rendered dashboard)");
+            }
+
+            using (var negotiate = await client.PostAsync("/_blazor/negotiate?negotiateVersion=1", null, ct))
+            {
+                if (negotiate.StatusCode != expectedLocal)
+                    errors.Add($"Direct local POST /_blazor/negotiate returned {(int)negotiate.StatusCode} (expected {(int)expectedLocal})");
+            }
         }
         catch (Exception ex)
         {

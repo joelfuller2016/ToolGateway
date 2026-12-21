@@ -1,6 +1,9 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Components.Server.Circuits;
 using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Host.Services;
@@ -62,6 +65,12 @@ public static class GatewayAuthExtensions
             new GatewayAuthOptionsValidator(authOptions.Enabled, authOptions.Jwt, section));
         services.AddHttpContextAccessor();
         services.AddHostedService<GatewayAuthStartupReporter>();
+
+        // A dashboard circuit (Blazor Server) keeps the user of the connection that opened it, and its pages call
+        // services directly. These drop a tailnet user's auth state when Auth:Tailnet stops allowing the login, and end
+        // the circuit at its next activity. Registered after AddRazorComponents, this provider replaces Blazor's.
+        services.AddScoped<AuthenticationStateProvider, TailnetAuthenticationStateProvider>();
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<CircuitHandler, TailnetCircuitHandler>());
 
         // The gateway's own server-side calls to its API (dashboard pages, self-tests) go through one named client,
         // GatewayHttpClients.Self, which carries a per-process internal credential so they keep working with loopback
