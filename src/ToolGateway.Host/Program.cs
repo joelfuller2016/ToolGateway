@@ -97,8 +97,13 @@ builder.Services.AddSingleton<AppProcessManager>();
 
 // ---------------------------------------------------------------------------
 // EF Core SQLite
+// An account worker keeps its database in its account directory. Otherwise Database:Path, the Heystack hub's data
+// folder (HEYSTACK_DATA_DIR) or the content root, in that order (DataLocation); a setting it cannot use stops startup.
 // ---------------------------------------------------------------------------
-var dbPath = accountMode?.DatabasePath ?? Path.Combine(builder.Environment.ContentRootPath, "toolgateway.db");
+var dataLocation = accountMode is null
+    ? DataLocation.Resolve(builder.Configuration, Environment.GetEnvironmentVariable, builder.Environment.ContentRootPath)
+    : null;
+var dbPath = accountMode?.DatabasePath ?? dataLocation!.DatabasePath;
 builder.Services.AddDbContextFactory<ToolGatewayDbContext>(options =>
     options.UseSqlite(new SqliteConnectionStringBuilder { DataSource = dbPath }.ToString()));
 
@@ -298,6 +303,12 @@ if (mcpApiKey is not null)
 // Ensure SQLite database is created + seed on first run
 // ---------------------------------------------------------------------------
 {
+    if (dataLocation is not null)
+    {
+        app.Services.GetRequiredService<ILogger<Program>>().LogInformation(
+            "SQLite database: {DatabasePath} ({DatabaseLocation})", dataLocation.DatabasePath, dataLocation.Description);
+    }
+
     var dbFactory = app.Services.GetRequiredService<IDbContextFactory<ToolGatewayDbContext>>();
     await using var db = dbFactory.CreateDbContext();
     await db.Database.EnsureCreatedAsync();

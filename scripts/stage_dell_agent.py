@@ -31,6 +31,10 @@ def candidate_port(port):
 def candidate_config(template, runtime, client_key, port=5235):
     """Return the staged settings, which hold no credentials and are hashed with the release."""
     config = copy.deepcopy(template)
+    # The candidate's database stays in runtime/, so no Database setting is staged in any key form (a ':' inside a
+    # property name also nests, and keys ignore case); the launcher pins the path and refuses a staged one.
+    for key in [key for key in config if key.split(":")[0].lower() == "database"]:
+        del config[key]
     config["Urls"] = f"http://127.0.0.1:{port}"
     config["Auth"] = {"Enabled": True, "TrustLoopbackForInternal": False,
                       "ApiKeys": [{"Name": "dell-agent-client", "Enabled": True,
@@ -120,9 +124,10 @@ def configuration_key(name):
 
 def runtime_environment():
     # Candidate settings must not inherit production credential/listener overrides in any form .NET reads:
-    # Section:Key, Section__Key, or either with the DOTNET_ or ASPNETCORE_ prefix.
-    sections = {"auth", "mcp", "plugins", "proxy", "kestrel"}
-    blocked = {"urls", "http_ports", "https_ports", "environment"}
+    # Section:Key, Section__Key, or either with the DOTNET_ or ASPNETCORE_ prefix. Database settings and the Heystack
+    # hub's HEYSTACK_DATA_DIR, which the host reads by name, would move the candidate's database out of runtime/.
+    sections = {"auth", "mcp", "plugins", "proxy", "kestrel", "database"}
+    blocked = {"urls", "http_ports", "https_ports", "environment", "heystack_data_dir"}
     env = {}
     for name, value in os.environ.items():
         key = configuration_key(name)
