@@ -295,6 +295,50 @@ class CandidateTests(unittest.TestCase):
         self.assertTrue({name.upper() for name in kept} <= names)
         self.assertEqual("Production", env["ASPNETCORE_ENVIRONMENT"])
 
+    def test_launcher_keeps_the_candidate_database_in_runtime(self):
+        # The host keeps its database at Database:Path, else in the Heystack hub's HEYSTACK_DATA_DIR, and only then in
+        # its content root, runtime/; an inherited value in any form .NET reads must not reach the candidate.
+        dropped = ["Database__Path", "database:path", "DOTNET_Database__Path", "ASPNETCORE_Database:Path", "Database",
+                   "HEYSTACK_DATA_DIR", "heystack_data_dir"]
+        kept = ["DATABASE_URL", "DatabaseBackup__Path", "HEYSTACK_DATA_DIRECTORY"]
+        with (mock.patch.dict(os.environ, {name: r"D:\production\toolgateway.db" for name in dropped + kept}),
+              staged_release() as (root, config)):
+            code, started = launch(root)
+        names = {name.upper() for name in started[0]["env"]}
+        self.assertEqual(0, code)
+        self.assertEqual(root.parent / "runtime", started[0]["cwd"])
+        self.assertFalse(names & {name.upper() for name in dropped})
+        self.assertTrue({name.upper() for name in kept} <= names)
+
+    def test_staging_drops_a_template_database_path(self):
+        # A Database:Path in the template, in any key form JSON configuration reads, would point the candidate there.
+        template = json.loads(TEMPLATE.read_text(encoding="utf-8-sig"))
+        outside = "D:/production/toolgateway.db"
+        forms = {"Database section": {"Database": {"Path": outside}}, "colon-form key": {"Database:Path": outside},
+                 "lower-case section": {"database": {"path": outside}}, "upper-case colon key": {"DATABASE:PATH": outside}}
+        for label, setting in forms.items():
+            with self.subTest(label):
+                config = candidate_config({**template, **setting}, Path("runtime"), "tgk_fixture")
+                self.assertEqual([], [key for key in run_dell_agent.configuration_keys(config) if key.split(":")[0] == "database"])
+                self.assertNotIn(outside, json.dumps(config))
+
+    def test_launcher_refuses_a_staged_database_setting_and_pins_the_runtime_database(self):
+        outside = "D:/production/toolgateway.db"
+        changes = {"Database section": lambda config: config.update(Database={"Path": outside}),
+                   "colon-form key": lambda config: config.update({"Database:Path": outside}),
+                   "lower-case key": lambda config: config.update({"database:path": outside})}
+        for label, change in changes.items():
+            with self.subTest(label), staged_release() as (root, config):
+                # The manifest is rewritten too, so only the Database check can catch these.
+                change(config)
+                write_json(root / "appsettings.json", config)
+                write_json(root / "release.json", release_manifest(root, "0" * 40, config))
+                self.assert_refused(root)
+        with staged_release() as (root, config):
+            code, started = launch(root)
+        self.assertEqual(0, code)
+        self.assertIn(f"--Database:Path={root.parent / 'runtime' / 'toolgateway.db'}", started[0]["command"])
+
     def assert_refused(self, root):
         for options in [("--check",), ()]:
             code, started = launch(root, *options)

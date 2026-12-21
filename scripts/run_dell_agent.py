@@ -17,9 +17,10 @@ def configuration_arguments(key, value):
     return [f"--{key}=" + ("" if value is None else str(value).lower() if isinstance(value, bool) else str(value))]
 
 
-def isolation_arguments(listener, config):
+def isolation_arguments(listener, config, runtime):
     """Pin the isolation settings on the command line, which outranks every file and environment variable."""
-    arguments = ["--urls", listener]
+    # The candidate's own database, wherever a setting or the Heystack hub's HEYSTACK_DATA_DIR would put another.
+    arguments = ["--urls", listener, f"--Database:Path={runtime / 'toolgateway.db'}"]
     # Only settings the plugin has: ToolAgent fails on an unknown one, such as an AutoStart flag it does not have.
     for name in config["Plugins"]:
         arguments.append(f"--Plugins:{name}:Enabled={str(name == 'ToolAgent').lower()}")
@@ -66,6 +67,9 @@ def check_release(root, manifest):
     # Kestrel endpoints replace --urls, and later configuration cannot remove them, so none may be staged.
     if any(key == "kestrel" or key.startswith("kestrel:") for key in configuration_keys(config)):
         raise SystemExit("The staged configuration defines Kestrel settings")
+    # Staging never stages a Database setting: the launcher pins the candidate's database to runtime/.
+    if any(key == "database" or key.startswith("database:") for key in configuration_keys(config)):
+        raise SystemExit("The staged configuration defines Database settings")
     return config
 
 
@@ -103,7 +107,7 @@ def main():
     shutil.copyfile(release / "appsettings.json", settings)
     with (runtime / "candidate.log").open("a", encoding="utf-8") as log:
         process = subprocess.Popen(["dotnet", str(release / "ToolGateway.Host.dll"), "--contentRoot", str(runtime),
-                                    "--webroot", str(release / "wwwroot"), *isolation_arguments(config["Urls"], config)],
+                                    "--webroot", str(release / "wwwroot"), *isolation_arguments(config["Urls"], config, runtime)],
                                    cwd=runtime, env=runtime_environment() | credentials, stdout=log, stderr=subprocess.STDOUT)
         try:
             raise SystemExit(process.wait())
