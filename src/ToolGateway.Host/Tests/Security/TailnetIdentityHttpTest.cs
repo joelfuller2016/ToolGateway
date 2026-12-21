@@ -18,12 +18,13 @@ namespace ToolGateway.Host.Tests.Security;
 /// sends requests shaped like Tailscale Serve's (a loopback peer, the browser's Host, and the identity and forwarding
 /// headers Serve adds) through the complete authentication and authorization pipeline. A listed login at the configured
 /// Host gets the dashboard and an admin API route as a gateway.admin principal named by the login; a request that differs
-/// in one respect (the login, the Host, a Cloudflare header, the peer, a gateway credential, the setting) does not.
+/// in one respect (the login, the Host, a Cloudflare header, the peer, a gateway credential, the setting, or a browser's
+/// mark that a POST, PUT, PATCH or DELETE comes from another site) does not.
 /// </summary>
 public sealed class TailnetIdentityHttpTest : IPluginTest<ProxyGatewayMarker>
 {
     public string TestName => "auth-tailnet-identity-http";
-    public string Description => "Signs in listed tailnet users from Tailscale Serve's identity header over HTTP, only at the Serve Host from loopback, without Cloudflare headers or a gateway credential";
+    public string Description => "Signs in listed tailnet users from Tailscale Serve's identity header over HTTP, only at the Serve Host from loopback, without Cloudflare headers, a gateway credential, or a cross-site mark on a request that changes something";
     public TestCategory Category => TestCategory.Integration;
     public string PluginName => "gateway";
 
@@ -31,9 +32,12 @@ public sealed class TailnetIdentityHttpTest : IPluginTest<ProxyGatewayMarker>
     private const string Alice = "alice@example.com";
     private const string JwtIssuer = "https://idp.tailnet.test/";
 
-    // Routes of the isolated app. "/" stands in for the dashboard and "/api/plugins" for an admin API route: like them,
-    // they carry no authorization metadata, so the gateway's internal fallback policy applies.
+    // Routes of the isolated app. "/" stands in for the dashboard and "/api/plugins" for an admin API route, ActionRoute
+    // (every method) for an admin route that changes something, and NegotiateRoute for the dashboard's Blazor connection:
+    // like them, they carry no authorization metadata, so the gateway's internal fallback policy applies.
     private static readonly string[] AdminRoutes = ["/", "/api/plugins"];
+    private const string ActionRoute = "/api/tests/run";
+    private const string NegotiateRoute = "/_blazor/negotiate";
 
     public async Task<TestResult> RunAsync(CancellationToken ct)
     {
@@ -66,11 +70,12 @@ public sealed class TailnetIdentityHttpTest : IPluginTest<ProxyGatewayMarker>
             return settings;
         }
 
-        async Task Expect(IsolatedApp app, string label, string path, string? host, (string Name, string Value)[] headers, HttpStatusCode expected)
+        async Task Expect(IsolatedApp app, string label, string path, string? host, (string Name, string Value)[] headers, HttpStatusCode expected,
+            HttpMethod? method = null)
         {
-            var (status, _) = await app.SendAsync(path, host, headers, ct);
+            var (status, _) = await app.SendAsync(path, host, headers, ct, method);
             if (status != expected)
-                errors.Add($"{label}: {path} got {(int)status}, expected {(int)expected}");
+                errors.Add($"{label}: {method ?? HttpMethod.Get} {path} got {(int)status}, expected {(int)expected}");
         }
 
         async Task<Whoami?> WhoamiAsync(IsolatedApp app, string label, (string Name, string Value)[] headers)
@@ -130,6 +135,44 @@ public sealed class TailnetIdentityHttpTest : IPluginTest<ProxyGatewayMarker>
 
                 // Requests without the identity header are untouched: a direct local caller keeps loopback trust.
                 await Expect(on, "direct local caller", "/api/plugins", null, [], HttpStatusCode.OK);
+
+                // A request that changes something must come from the gateway's own pages. The dashboard's requests are
+                // same-origin, marked as a browser marks a fetch from the page: its Blazor negotiate POST, and any POST.
+                (string Name, string Value)[] sameOrigin = [("Origin", $"https://{ServeHost}"), ("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Dest", "empty")];
+                await Expect(on, "same-origin POST", ActionRoute, ServeHost, Serve(Alice, sameOrigin), HttpStatusCode.OK, HttpMethod.Post);
+                await Expect(on, "the dashboard's Blazor negotiate POST", $"{NegotiateRoute}?negotiateVersion=1", ServeHost, Serve(Alice, sameOrigin), HttpStatusCode.OK, HttpMethod.Post);
+                await Expect(on, "same-origin POST, Origin in other letter case", ActionRoute, ServeHost, Serve(Alice, ("Origin", $"https://{ServeHost.ToUpperInvariant()}")), HttpStatusCode.OK, HttpMethod.Post);
+                await Expect(on, "POST from a script or tool (no browser marks)", ActionRoute, ServeHost, Serve(Alice), HttpStatusCode.OK, HttpMethod.Post);
+
+                // Each refusal carries one browser mark of a request from elsewhere; it is not signed in, so it gets 401.
+                foreach (var (label, mark) in new[]
+                         {
+                             ("cross-site POST", ("Sec-Fetch-Site", "cross-site")),
+                             ("same-site POST (another address under the tailnet's domain)", ("Sec-Fetch-Site", "same-site")),
+                             ("POST with a foreign Origin", ("Origin", "https://attacker.example")),
+                             ("POST with the Origin of another port on the same machine", ("Origin", "https://gateway.example-tailnet.ts.net:8443")),
+                             ("POST with an http Origin", ("Origin", $"http://{ServeHost}")),
+                             ("POST with Origin: null", ("Origin", "null"))
+                         })
+                {
+                    await Expect(on, label, ActionRoute, ServeHost, Serve(Alice, mark), HttpStatusCode.Unauthorized, HttpMethod.Post);
+                }
+
+                await Expect(on, "cross-site negotiate POST", $"{NegotiateRoute}?negotiateVersion=1", ServeHost,
+                    Serve(Alice, ("Origin", "https://attacker.example"), ("Sec-Fetch-Site", "cross-site")), HttpStatusCode.Unauthorized, HttpMethod.Post);
+
+                // Every method that changes something is checked; GET, HEAD and OPTIONS from elsewhere are still signed in
+                // (another site cannot read the responses), so a link to the dashboard from another site works.
+                (string Name, string Value)[] elsewhere = [("Origin", "https://attacker.example"), ("Sec-Fetch-Site", "cross-site")];
+                foreach (var method in new[] { HttpMethod.Put, HttpMethod.Patch, HttpMethod.Delete })
+                    await Expect(on, "cross-site request that changes something", ActionRoute, ServeHost, Serve(Alice, elsewhere), HttpStatusCode.Unauthorized, method);
+                foreach (var method in new[] { HttpMethod.Get, HttpMethod.Head, HttpMethod.Options })
+                    await Expect(on, "cross-site safe request", ActionRoute, ServeHost, Serve(Alice, elsewhere), HttpStatusCode.OK, method);
+                await Expect(on, "dashboard opened from a link on another site", "/", ServeHost,
+                    Serve(Alice, ("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate")), HttpStatusCode.OK);
+
+                // A gateway credential is still judged alone, wherever the request comes from.
+                await Expect(on, "cross-site POST with an admin key", ActionRoute, ServeHost, Serve(Alice, [.. elsewhere, ("X-API-Key", adminKey)]), HttpStatusCode.OK, HttpMethod.Post);
             }
 
             // A peer that is not loopback never qualifies; an IPv4-mapped loopback peer (a dual-mode listener) does.
@@ -253,6 +296,8 @@ public sealed class TailnetIdentityHttpTest : IPluginTest<ProxyGatewayMarker>
                 app.UseAuthorization();
                 foreach (var route in AdminRoutes)
                     app.MapGet(route, () => "ok");
+                app.MapMethods(ActionRoute, ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"], () => "ok");
+                app.MapPost(NegotiateRoute, () => "ok");
                 app.MapGet("/whoami", (ClaimsPrincipal user) => new Whoami(
                     user.Identity?.Name,
                     user.FindFirst(ClaimTypes.AuthenticationMethod)?.Value,
@@ -270,11 +315,14 @@ public sealed class TailnetIdentityHttpTest : IPluginTest<ProxyGatewayMarker>
             }
         }
 
-        /// <summary>Sends a GET with <paramref name="host"/> as the Host header (the listener's own when null).</summary>
+        /// <summary>
+        /// Sends a request, a GET unless <paramref name="method"/> says otherwise, with <paramref name="host"/> as the
+        /// Host header (the listener's own when null).
+        /// </summary>
         public async Task<(HttpStatusCode Status, string Body)> SendAsync(string path, string? host,
-            (string Name, string Value)[] headers, CancellationToken ct)
+            (string Name, string Value)[] headers, CancellationToken ct, HttpMethod? method = null)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, path);
+            using var request = new HttpRequestMessage(method ?? HttpMethod.Get, path);
             if (host is not null)
                 request.Headers.Host = host;
             foreach (var (name, value) in headers)

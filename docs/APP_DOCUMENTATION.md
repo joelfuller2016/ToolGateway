@@ -660,7 +660,17 @@ otherwise left as it was (unauthenticated, never refused for that reason alone):
 5. No gateway credential: no `X-API-Key` (even an empty one), no bearer gateway key or account worker
    key, and no bearer token at all when `Auth:Jwt` is set. A key or token is judged on its own, so an
    invalid one is still rejected and a scoped one is never raised to admin.
-6. Exactly one `Tailscale-User-Login`, and it is on the list. Serve sends none for tagged devices
+6. A POST, PUT, PATCH or DELETE does not come from another site: `Sec-Fetch-Site` is not
+   `cross-site` or `same-site`, and an `Origin`, when sent, is one of the Serve origins, `https://`
+   followed by a `Hosts` entry (`null` never is). Serve adds the identity to every request from the
+   user's device, including requests that a page from another site, or another app on the tailnet,
+   makes in the same browser; without this check such a page could change things (cross-site request
+   forgery). Such a request is simply not signed in, so it gets 401. GET, HEAD and OPTIONS are not
+   checked, so a link to the dashboard from another site still works. The dashboard's own requests
+   are same-origin: its pages are interactive Blazor components with no HTML forms, and its Blazor
+   connection (the negotiate POST, then a WebSocket) comes from the dashboard's own origin. Scripts
+   and tools, which send neither header, are not affected.
+7. Exactly one `Tailscale-User-Login`, and it is on the list. Serve sends none for tagged devices
    and Funnel requests.
 
 For the gateway the Heystack hub runs at `127.0.0.1:5203` and publishes with Tailscale Serve at
@@ -676,9 +686,15 @@ Limits:
 
 - Any process on the gateway's machine can connect from loopback with these headers, so turn
   tailnet sign-in on only where local processes are trusted, as with `TrustLoopbackForInternal`.
-- The identity is ambient: Serve adds it to every request from the user's device, including requests
-  that a page from another site makes in the same browser. Such a page cannot read the responses,
-  but it can send requests that change things (cross-site request forgery).
+  While `TrustLoopbackForInternal` is on, such a process is already a direct local caller; with it
+  off, tailnet sign-in gives local processes admin access again.
+- The rule depends on Tailscale Serve replacing any `Tailscale-User-*` header a client sends,
+  `Tailscale-User-Login` included, and adding none for tagged devices and Funnel requests, as the
+  hub's own tailnet sign-in does. Check this on the deployed host.
+- GET, HEAD and OPTIONS requests from another site are still signed in. With no CORS policy, that
+  site cannot read the responses, but a GET that does something still runs, such as
+  `/health/plugins` (whose checks can start processes), a GET through `/proxy`, or a plugin's GET
+  route.
 
 ### Account workers
 

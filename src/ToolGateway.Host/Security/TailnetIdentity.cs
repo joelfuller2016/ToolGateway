@@ -28,8 +28,9 @@ internal static class TailnetIdentity
     /// <summary>
     /// The allowed tailnet login of the request, or null when the request is not a tailnet user's. All of these must
     /// hold: tailnet sign-in is on; the peer is loopback; <c>Host</c> is one of <see cref="TailnetOptions.Hosts"/>; no
-    /// Cloudflare header is present; the request carries no gateway credential; and it carries exactly one
-    /// <c>Tailscale-User-Login</c>, one of <see cref="TailnetOptions.AllowedLogins"/>.
+    /// Cloudflare header is present; the request carries no gateway credential; a POST, PUT, PATCH or DELETE does not
+    /// come from another site; and it carries exactly one <c>Tailscale-User-Login</c>, one of
+    /// <see cref="TailnetOptions.AllowedLogins"/>.
     /// </summary>
     public static string? TrustedLogin(HttpContext context, TailnetOptions? options, GatewayCredentialFilter credentials)
     {
@@ -60,6 +61,11 @@ internal static class TailnetIdentity
         if (credentials.PresentsGatewayCredential(request))
             return null;
 
+        // Serve adds the identity to every request from the user's device, including those a page elsewhere makes in
+        // the same browser, so a request that would change something must come from the gateway's own pages.
+        if (IsChange(request.Method) && FromElsewhere(request, options.Hosts))
+            return null;
+
         // Serve sets one value, and none for tagged devices or Funnel requests.
         var logins = request.Headers[LoginHeader];
         if (logins.Count != 1 || logins[0]?.Trim() is not { Length: > 0 } login)
@@ -71,6 +77,23 @@ internal static class TailnetIdentity
     // Configured values are matched without surrounding whitespace, ignoring case.
     private static bool Same(string? configured, string value) =>
         string.Equals(configured?.Trim(), value, StringComparison.OrdinalIgnoreCase);
+
+    // POST, PUT, PATCH and DELETE change something; GET, HEAD and OPTIONS do not.
+    private static bool IsChange(string method) =>
+        HttpMethods.IsPost(method) || HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method);
+
+    // Browsers mark a request from another site in Sec-Fetch-Site (same-site: another address under the same domain,
+    // such as another app on the tailnet), and name the page that sent it in Origin: "null" for a sandboxed page or a
+    // redirect from elsewhere, otherwise a scheme, host and port that must be one of the gateway's Serve addresses.
+    // Scripts and tools send neither header.
+    private static bool FromElsewhere(HttpRequest request, List<string> hosts)
+    {
+        if (request.Headers["Sec-Fetch-Site"].ToString() is "cross-site" or "same-site")
+            return true;
+
+        var origin = request.Headers.Origin;
+        return origin.Count > 0 && !hosts.Any(h => Same($"https://{h?.Trim()}", origin.ToString()));
+    }
 
     /// <summary>The <see cref="GatewayScopes.Admin"/> principal of a tailnet user, named by <paramref name="login"/>.</summary>
     public static AuthenticationTicket Ticket(string login, string scheme)
