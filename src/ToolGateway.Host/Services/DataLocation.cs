@@ -90,12 +90,23 @@ public sealed record DataLocation(string DatabasePath, DataLocationSource Source
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
+            // Not ex.Message, nor ex as the inner exception: both name the folder, and so repeat the configured value.
             throw new InvalidOperationException(
-                $"The folder for the database ({location.Description}) could not be created: {ex.Message}", ex);
+                $"The folder for the database ({location.Description}) could not be created: {FolderFailure(ex)}.");
         }
 
         return location;
     }
+
+    // Why a folder could not be created, without the path that the exception's own message names.
+    private static string FolderFailure(Exception ex) => ex switch
+    {
+        UnauthorizedAccessException => "access was denied",
+        PathTooLongException => "the path is too long",
+        DirectoryNotFoundException or DriveNotFoundException => "a drive or folder above it does not exist",
+        IOException => $"a file is in the way, the drive is not ready, or another I/O error occurred (HRESULT 0x{ex.HResult:X8})",
+        _ => "the path is not supported"
+    };
 
     private static DataLocation Choose(IConfiguration configuration, Func<string, string?> environment, string contentRootPath)
     {

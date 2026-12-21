@@ -11,7 +11,8 @@ namespace ToolGateway.Host.Tests;
 /// Checks that <see cref="DataLocation.Resolve"/> creates the missing folders that hold the database, for
 /// <c>Database:Path</c> (several levels deep) and for <c>HEYSTACK_DATA_DIR</c>, so that SQLite, which creates the
 /// database file but not its folder, can then create the database there; and that a folder it cannot create stops
-/// startup with an error naming the setting. When the host created no folder for its database, every case failed.
+/// startup with an error naming the setting but not its value, in no inner exception either. When the host created no
+/// folder for its database, every case failed.
 /// </summary>
 public sealed class DataLocationFolderTest : IPluginTest<ProxyGatewayMarker>
 {
@@ -75,8 +76,10 @@ public sealed class DataLocationFolderTest : IPluginTest<ProxyGatewayMarker>
                 }
             }
 
-            // A file where a folder belongs: the folder cannot be created, and startup stops naming the setting.
-            var blocker = Path.Combine(root, "blocker");
+            // A file where a folder belongs: the folder cannot be created, and startup stops naming the setting. The
+            // error, its inner exceptions included, never repeats the configured value, which holds this marker.
+            const string marker = "tg-hidden";
+            var blocker = Path.Combine(root, $"{marker}-blocker");
             File.WriteAllText(blocker, "a file where a folder belongs");
             foreach (var (label, configuration, hub, expected) in new (string, IConfiguration, string?, string)[]
                      {
@@ -93,6 +96,8 @@ public sealed class DataLocationFolderTest : IPluginTest<ProxyGatewayMarker>
                 {
                     if (!ex.Message.Contains("could not be created", StringComparison.Ordinal) || !ex.Message.Contains(expected, StringComparison.Ordinal))
                         errors.Add($"{label}: the error does not say the folder could not be created for {expected}: {ex.Message}");
+                    if (ex.ToString().Contains(marker, StringComparison.Ordinal))
+                        errors.Add($"{label}: the error or an inner exception repeats the configured path");
                 }
                 catch (Exception ex)
                 {

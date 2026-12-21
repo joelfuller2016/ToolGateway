@@ -160,9 +160,11 @@ once at startup (`SQLite database: <path> (<which rule chose it>)`). As with the
 the host cannot use stops it at startup instead of putting the database somewhere else: a
 `Database:Path` that is empty (a JSON `null` included), relative (`data\toolgateway.db`,
 `C:toolgateway.db` or `\toolgateway.db`), malformed (a control character, `|`, `*`, `?`, `"`, `<`, `>` or
-a `:` after the drive), a list or an object, or that names a folder; any other key under `Database`, or
-one value for the whole section; and a `HEYSTACK_DATA_DIR` that is relative or malformed or that names
-a file. The error names the setting but not its value. `HEYSTACK_DATA_DIR` is read only when
+a `:` after the drive, in any name as written, even one that a later `..` removes), a list or an object,
+or that names a folder; any other key under `Database`, or one value for the whole section; and a
+`HEYSTACK_DATA_DIR` that is relative or malformed or that names a file. The error names the setting but
+not its value. So does the error when the folder cannot be created, which gives the reason (such as
+access denied, or a file in the way) instead of the path. `HEYSTACK_DATA_DIR` is read only when
 `Database:Path` is not set, and an empty value counts as not set. Both are read once, at startup.
 
 A new location starts with a new, empty database: the host does not copy one from elsewhere. To keep
