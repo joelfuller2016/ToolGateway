@@ -72,6 +72,9 @@ public sealed class DataLocationValidationTest : IPluginTest<ProxyGatewayMarker>
                     ("Database:Path with a wildcard", WithPath(Path.Combine(root, $"{Marker}*.db")), null, "Database:Path is not a valid file path"),
                     ("Database:Path naming a stream", WithPath(Path.Combine(root, $"gateway.db:{Marker}")), null, "Database:Path is not a valid file path"),
                     ("Database:Path with a '<' in a folder name", WithPath(Path.Combine(root, $"{Marker}<", "gateway.db")), null, "Database:Path is not a valid file path"),
+                    // A malformed name is refused even when a ".." after it would remove it from the resolved path.
+                    ("Database:Path with a '*' name that .. removes", WithPath(Path.Combine(root, $"{Marker}*name", "..", "real.db")), null, "Database:Path is not a valid file path"),
+                    ("HEYSTACK_DATA_DIR with a '?' name that .. removes", Empty(), Path.Combine(root, $"{Marker}?dir", "..", "data"), "HEYSTACK_DATA_DIR is not a valid folder path"),
                     ("HEYSTACK_DATA_DIR drive-relative", Empty(), $"C:{Marker}", "HEYSTACK_DATA_DIR must be an absolute folder path"),
                     ("HEYSTACK_DATA_DIR with a '?'", Empty(), Path.Combine(root, $"{Marker}?"), "HEYSTACK_DATA_DIR is not a valid folder path")
                 ]);

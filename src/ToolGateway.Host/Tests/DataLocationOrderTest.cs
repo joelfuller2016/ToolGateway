@@ -38,6 +38,8 @@ public sealed class DataLocationOrderTest : IPluginTest<ProxyGatewayMarker>
                          ("Database:Path and HEYSTACK_DATA_DIR both set", WithPath(configured), hubFolder, configured, DataLocationSource.Setting),
                          ("Database:Path set and HEYSTACK_DATA_DIR relative", WithPath(configured), Path.Combine("relative", "data"), configured, DataLocationSource.Setting),
                          ("Database:Path with a .. segment", WithPath(Path.Combine(root, "configured", "..", "configured", "gateway.sqlite")), null, configured, DataLocationSource.Setting),
+                         ("Database:Path with . and .. segments", WithPath(Path.Combine(root, "configured", ".", "sub", "..", "gateway.sqlite")), null, configured, DataLocationSource.Setting),
+                         ("HEYSTACK_DATA_DIR with . and .. segments", Empty(), Path.Combine(root, "other", "..", "hub-data", "."), inHubFolder, DataLocationSource.HubDataFolder),
                          ("only HEYSTACK_DATA_DIR set", Empty(), hubFolder, inHubFolder, DataLocationSource.HubDataFolder),
                          ("HEYSTACK_DATA_DIR with a trailing separator", Empty(), hubFolder + Path.DirectorySeparatorChar, inHubFolder, DataLocationSource.HubDataFolder),
                          ("HEYSTACK_DATA_DIR empty", Empty(), "", inContentRoot, DataLocationSource.ContentRoot),

@@ -163,7 +163,8 @@ public sealed record DataLocation(string DatabasePath, DataLocationSource Source
     }
 
     // Why value is not an absolute path that can name a file or folder, or null when it is. Path.GetFullPath leaves
-    // characters such as '|', ':' and '*' in place, so each name in the path is checked as well.
+    // characters such as ':' and '*' in place, so each name in the path is checked as well, as written: resolving ".."
+    // first would drop a malformed name before it is seen.
     private static string? PathProblem(string value, string kind, string example)
     {
         // Before the platform's own rules: Linux and macOS refuse only NUL, so a trailing newline would name another file.
@@ -174,20 +175,21 @@ public sealed record DataLocation(string DatabasePath, DataLocationSource Source
         if (!Path.IsPathFullyQualified(value))
             return $"must be an absolute {kind} path, such as {example}. A relative path would depend on the folder the host starts in.";
 
-        string full;
+        // "." and ".." hold no such character, so they pass and are resolved below.
+        var names = value[Path.GetPathRoot(value.AsSpan()).Length..]
+            .Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        if (names.Any(name => name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))
+            return $"is not a valid {kind} path: a folder or file name in it contains a character that names cannot hold, such as ':', '*' or '?'.";
+
         try
         {
-            full = Path.GetFullPath(value);
+            Path.GetFullPath(value);
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
             return $"is not a valid {kind} path.";
         }
 
-        var names = full[(Path.GetPathRoot(full) ?? string.Empty).Length..]
-            .Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
-        return names.Any(name => name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-            ? $"is not a valid {kind} path: a folder or file name in it contains a character that names cannot hold, such as ':', '*' or '?'."
-            : null;
+        return null;
     }
 }
