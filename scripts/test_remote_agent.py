@@ -295,6 +295,21 @@ class CandidateTests(unittest.TestCase):
         self.assertTrue({name.upper() for name in kept} <= names)
         self.assertEqual("Production", env["ASPNETCORE_ENVIRONMENT"])
 
+    def test_launcher_keeps_the_candidate_database_in_runtime(self):
+        # The host keeps its database at Database:Path, else in the Heystack hub's HEYSTACK_DATA_DIR, and only then in
+        # its content root, runtime/; an inherited value in any form .NET reads must not reach the candidate.
+        dropped = ["Database__Path", "database:path", "DOTNET_Database__Path", "ASPNETCORE_Database:Path", "Database",
+                   "HEYSTACK_DATA_DIR", "heystack_data_dir"]
+        kept = ["DATABASE_URL", "DatabaseBackup__Path", "HEYSTACK_DATA_DIRECTORY"]
+        with (mock.patch.dict(os.environ, {name: r"D:\production\toolgateway.db" for name in dropped + kept}),
+              staged_release() as (root, config)):
+            code, started = launch(root)
+        names = {name.upper() for name in started[0]["env"]}
+        self.assertEqual(0, code)
+        self.assertEqual(root.parent / "runtime", started[0]["cwd"])
+        self.assertFalse(names & {name.upper() for name in dropped})
+        self.assertTrue({name.upper() for name in kept} <= names)
+
     def assert_refused(self, root):
         for options in [("--check",), ()]:
             code, started = launch(root, *options)

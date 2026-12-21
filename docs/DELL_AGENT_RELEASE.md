@@ -46,9 +46,10 @@ python scripts/run_dell_agent.py $taskRelease --check
 
 For an approved candidate run, `python scripts/run_dell_agent.py $taskRelease`
 verifies the release, removes inherited listener, environment, `Auth`, `Mcp`,
-`Plugins`, `Proxy` and `Kestrel` overrides in every form .NET reads (`Section:Key`,
-`Section__Key`, or either with a `DOTNET_` or `ASPNETCORE_` prefix) and starts that
-isolated host in the foreground, with `runtime` as its content root and
+`Plugins`, `Proxy`, `Kestrel` and `Database` overrides in every form .NET reads (`Section:Key`,
+`Section__Key`, or either with a `DOTNET_` or `ASPNETCORE_` prefix), removes the Heystack
+hub's `HEYSTACK_DATA_DIR` (it and `Database:Path` would each move the database out of
+`runtime`), and starts that isolated host in the foreground, with `runtime` as its content root and
 `release\wwwroot` as its web root. Before each start it copies the verified settings to
 `runtime\appsettings.json` and passes the credentials as environment variables, which
 outrank the settings files and, unlike arguments, are not visible to other users.

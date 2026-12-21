@@ -120,9 +120,10 @@ def configuration_key(name):
 
 def runtime_environment():
     # Candidate settings must not inherit production credential/listener overrides in any form .NET reads:
-    # Section:Key, Section__Key, or either with the DOTNET_ or ASPNETCORE_ prefix.
-    sections = {"auth", "mcp", "plugins", "proxy", "kestrel"}
-    blocked = {"urls", "http_ports", "https_ports", "environment"}
+    # Section:Key, Section__Key, or either with the DOTNET_ or ASPNETCORE_ prefix. Database settings and the Heystack
+    # hub's HEYSTACK_DATA_DIR, which the host reads by name, would move the candidate's database out of runtime/.
+    sections = {"auth", "mcp", "plugins", "proxy", "kestrel", "database"}
+    blocked = {"urls", "http_ports", "https_ports", "environment", "heystack_data_dir"}
     env = {}
     for name, value in os.environ.items():
         key = configuration_key(name)
