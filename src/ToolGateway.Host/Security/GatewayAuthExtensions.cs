@@ -273,7 +273,15 @@ public static class GatewayAuthExtensions
         }
 
         // Tailnet sign-in: both lists hold non-empty values, and Hosts is required with AllowedLogins, because the Host
-        // check is what ties the identity header to the Tailscale Serve address.
+        // check is what ties the identity header to the Tailscale Serve address. A layered configuration can give a
+        // setting a single value and entries at once, such as an Auth__Tailnet environment variable over appsettings.json;
+        // the binder keeps the entries and ignores the value, so that is rejected rather than run as configured.
+        if (section is not null && HasValueAndChildren(section.GetSection(nameof(GatewayAuthOptions.Tailnet))))
+        {
+            errors.Add("Tailnet has both a single value and settings (for example an Auth__Tailnet environment variable " +
+                       "over appsettings.json); remove the single value");
+        }
+
         var logins = CheckTailnetList(options.Tailnet?.AllowedLogins, section, nameof(TailnetOptions.AllowedLogins), errors);
         var hosts = CheckTailnetList(options.Tailnet?.Hosts, section, nameof(TailnetOptions.Hosts), errors);
         if (logins > 0 && hosts == 0)
@@ -286,7 +294,8 @@ public static class GatewayAuthExtensions
     }
 
     // Reports the blank entries of an Auth:Tailnet list and returns its entry count. The raw section is read when given,
-    // because the binder drops a null entry rather than keeping it.
+    // because the binder drops a null entry rather than keeping it, ignores a single value given beside entries, and
+    // reads every child as an entry, so an object such as {"login": "..."} would become a list.
     private static int CheckTailnetList(List<string>? bound, IConfiguration? section, string list, List<string> errors)
     {
         var name = $"{nameof(GatewayAuthOptions.Tailnet)}:{list}";
@@ -301,6 +310,21 @@ public static class GatewayAuthExtensions
                 errors.Add($"{name}[{key}] is empty; give each entry a value or remove it");
         }
 
+        if (section is not null && HasValueAndChildren(section.GetSection(name)))
+        {
+            errors.Add($"{name} has both a single value and list entries (for example an Auth__Tailnet__{list} environment " +
+                       $"variable over a list in appsettings.json); keep only the entries, such as Auth__Tailnet__{list}__0");
+        }
+
+        if (entries.Any(e => e.Key.Length == 0 || !e.Key.All(char.IsAsciiDigit)))
+        {
+            errors.Add($"{name} has an entry that is not a list index (0, 1, ...); give it as a list, such as " +
+                       $"Auth__Tailnet__{list}__0");
+        }
+
         return entries.Count;
     }
+
+    private static bool HasValueAndChildren(IConfigurationSection section) =>
+        !string.IsNullOrWhiteSpace(section.Value) && section.GetChildren().Any();
 }

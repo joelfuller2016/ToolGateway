@@ -38,6 +38,12 @@ public sealed class TailnetConfigurationShapeTest : IPluginTest<ProxyGatewayMark
         IConfiguration Settings(params (string Key, string? Value)[] settings) => new ConfigurationBuilder()
             .AddInMemoryCollection(settings.Select(s => new KeyValuePair<string, string?>(s.Key, s.Value))).Build();
 
+        // appsettings.json with a valid tailnet list, then a later provider over it, as environment variables are.
+        var shipped = $$"""{"AllowedLogins":["{{Login}}"],"Hosts":["{{Host}}"]}""";
+        IConfiguration Layered(params (string Key, string? Value)[] overrides) => new ConfigurationBuilder()
+            .AddJsonStream(new MemoryStream(Encoding.UTF8.GetBytes("{\"Auth\":{\"Tailnet\":" + shipped + "}}")))
+            .AddInMemoryCollection(overrides.Select(s => new KeyValuePair<string, string?>(s.Key, s.Value))).Build();
+
         var malformed = new (string Label, IConfiguration Configuration, string Expected, string? Hidden)[]
         {
             ("AllowedLogins as one string (an Auth__Tailnet__AllowedLogins environment variable)",
@@ -65,7 +71,22 @@ public sealed class TailnetConfigurationShapeTest : IPluginTest<ProxyGatewayMark
             ("logins without Hosts", Json($$"""{"AllowedLogins":["{{Login}}"]}"""),
                 "Tailnet:Hosts is required when Tailnet:AllowedLogins is set", Login),
             ("logins with an empty Hosts list", Json($$"""{"AllowedLogins":["{{Login}}"],"Hosts":[]}"""),
-                "Tailnet:Hosts is required when Tailnet:AllowedLogins is set", Login)
+                "Tailnet:Hosts is required when Tailnet:AllowedLogins is set", Login),
+
+            // Layered: the binder would keep the list from appsettings.json and ignore the single value set over it.
+            ("a single AllowedLogins value over the list (an Auth__Tailnet__AllowedLogins environment variable)",
+                Layered(("Auth:Tailnet:AllowedLogins", "mallory@example.com")),
+                "Tailnet:AllowedLogins has both a single value and list entries", "mallory@example.com"),
+            ("a single Hosts value over the list", Layered(("Auth:Tailnet:Hosts", "other.example-tailnet.ts.net:8449")),
+                "Tailnet:Hosts has both a single value and list entries", "other.example-tailnet.ts.net"),
+            ("a single Tailnet value over its settings", Layered(("Auth:Tailnet", "tailnet-sign-in-disabled")),
+                "Tailnet has both a single value and settings", "tailnet-sign-in-disabled"),
+
+            // The binder reads every child as an entry, so an object or a named entry would become a list.
+            ("AllowedLogins as an object", Json($$"""{"AllowedLogins":{"login":"{{Login}}"},"Hosts":["{{Host}}"]}"""),
+                "Tailnet:AllowedLogins has an entry that is not a list index", Login),
+            ("a host under a name (Auth__Tailnet__Hosts__main)", Settings(("Auth:Tailnet:AllowedLogins:0", Login), ("Auth:Tailnet:Hosts:main", Host)),
+                "Tailnet:Hosts has an entry that is not a list index", Host)
         };
 
         foreach (var (label, configuration, expected, hidden) in malformed)
@@ -108,7 +129,9 @@ public sealed class TailnetConfigurationShapeTest : IPluginTest<ProxyGatewayMark
             ("empty lists", Json("""{"AllowedLogins":[],"Hosts":[]}""")),
             ("Hosts without logins (off)", Json($$"""{"Hosts":["{{Host}}"]}""")),
             ("two logins and two hosts", Json($$"""{"AllowedLogins":["{{Login}}","bob@example.com"],"Hosts":["{{Host}}","gateway.example-tailnet.ts.net"]}""")),
-            ("environment-style keys, as the hub sets them", Settings(("Auth:Tailnet:AllowedLogins:0", Login), ("Auth:Tailnet:Hosts:0", Host)))
+            ("environment-style keys, as the hub sets them", Settings(("Auth:Tailnet:AllowedLogins:0", Login), ("Auth:Tailnet:Hosts:0", Host))),
+            ("an environment variable over one list entry", Layered(("Auth:Tailnet:AllowedLogins:0", "bob@example.com"))),
+            ("list indexes with a gap", Settings(("Auth:Tailnet:AllowedLogins:0", Login), ("Auth:Tailnet:AllowedLogins:5", "bob@example.com"), ("Auth:Tailnet:Hosts:0", Host)))
         };
         foreach (var (label, configuration) in accepted)
         {

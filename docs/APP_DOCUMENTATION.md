@@ -644,8 +644,10 @@ in as a `gateway.admin` principal named by the login, with the authentication me
 | `Auth:Tailnet:AllowedLogins` | Tailnet login names, such as `user@example.com`, matched ignoring case. Empty, the default, turns tailnet sign-in off. |
 | `Auth:Tailnet:Hosts` | The `Host` of the Serve address as browsers send it, port included, such as `machine.tailnet.ts.net:8449` (a browser leaves out `:443`), matched ignoring case. Required with `AllowedLogins`. |
 
-Both are lists of non-empty strings, checked at startup and on reload like the rest of `Auth`; valid
-changes apply without a restart. A request is signed in only when all of these hold, and is
+Both are lists of non-empty strings, checked at startup and on reload like the rest of `Auth`, with
+entries numbered `0`, `1`, …: an object, a named entry, or a single value set over a list (an
+`Auth__Tailnet__AllowedLogins` environment variable over a list in `appsettings.json`, say) is
+rejected rather than read as some other list. Valid changes apply without a restart. A request is signed in only when all of these hold, and is
 otherwise left as it was (unauthenticated, never refused for that reason alone):
 
 1. `AllowedLogins` is set. Not every tailnet user, nor every user a node is shared with, should be
