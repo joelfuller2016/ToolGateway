@@ -27,10 +27,10 @@ public sealed class GatewayCredentialFilter
     public bool JwtEnabled { get; }
 
     /// <summary>
-    /// Removes the gateway credential from <paramref name="outgoing"/>: <c>X-API-Key</c> always, and
-    /// <c>Authorization</c> when <paramref name="incoming"/> used it to authenticate with the gateway. An
-    /// <c>Authorization</c> header the client sent for the backend (alongside <c>X-API-Key</c>, or as a direct
-    /// local caller) is kept.
+    /// Removes the gateway credential from <paramref name="outgoing"/>: <c>X-API-Key</c> and Tailscale Serve's
+    /// <c>Tailscale-User-*</c> identity headers always, and <c>Authorization</c> when <paramref name="incoming"/> used it
+    /// to authenticate with the gateway. An <c>Authorization</c> header the client sent for the backend (alongside
+    /// <c>X-API-Key</c>, or as a direct local caller) is kept.
     /// </summary>
     public void RemoveGatewayCredentials(HttpRequest incoming, HttpRequestMessage outgoing)
     {
@@ -40,6 +40,11 @@ public sealed class GatewayCredentialFilter
         outgoing.Headers.Remove(ApiKeyAuthenticationHandler.HeaderName);
         if (AuthorizationCarriesGatewayCredential(incoming))
             outgoing.Headers.Remove(AuthorizationHeader);
+
+        // The identity Serve added for the gateway's sign-in is not the backend's to see, and a backend that trusts it
+        // from loopback must not get one through the proxy, whoever sent it.
+        foreach (var name in outgoing.Headers.NonValidated.Select(h => h.Key).Where(TailnetIdentity.IsUserHeader).ToList())
+            outgoing.Headers.Remove(name);
     }
 
     /// <summary>

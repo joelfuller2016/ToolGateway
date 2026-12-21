@@ -1,6 +1,9 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Components.Server.Circuits;
 using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using ToolGateway.Contracts;
 using ToolGateway.Host.Services;
@@ -62,6 +65,12 @@ public static class GatewayAuthExtensions
             new GatewayAuthOptionsValidator(authOptions.Enabled, authOptions.Jwt, section));
         services.AddHttpContextAccessor();
         services.AddHostedService<GatewayAuthStartupReporter>();
+
+        // A dashboard circuit (Blazor Server) keeps the user of the connection that opened it, and its pages call
+        // services directly. These drop a tailnet user's auth state when Auth:Tailnet stops allowing the login, and end
+        // the circuit at its next activity. Registered after AddRazorComponents, this provider replaces Blazor's.
+        services.AddScoped<AuthenticationStateProvider, TailnetAuthenticationStateProvider>();
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<CircuitHandler, TailnetCircuitHandler>());
 
         // The gateway's own server-side calls to its API (dashboard pages, self-tests) go through one named client,
         // GatewayHttpClients.Self, which carries a per-process internal credential so they keep working with loopback
@@ -272,6 +281,59 @@ public static class GatewayAuthExtensions
                        "such as https://localhost:5001");
         }
 
+        // Tailnet sign-in: both lists hold non-empty values, and Hosts is required with AllowedLogins, because the Host
+        // check is what ties the identity header to the Tailscale Serve address. A layered configuration can give a
+        // setting a single value and entries at once, such as an Auth__Tailnet environment variable over appsettings.json;
+        // the binder keeps the entries and ignores the value, so that is rejected rather than run as configured.
+        if (section is not null && HasValueAndChildren(section.GetSection(nameof(GatewayAuthOptions.Tailnet))))
+        {
+            errors.Add("Tailnet has both a single value and settings (for example an Auth__Tailnet environment variable " +
+                       "over appsettings.json); remove the single value");
+        }
+
+        var logins = CheckTailnetList(options.Tailnet?.AllowedLogins, section, nameof(TailnetOptions.AllowedLogins), errors);
+        var hosts = CheckTailnetList(options.Tailnet?.Hosts, section, nameof(TailnetOptions.Hosts), errors);
+        if (logins > 0 && hosts == 0)
+        {
+            errors.Add("Tailnet:Hosts is required when Tailnet:AllowedLogins is set; list the Host of the gateway's " +
+                       "Tailscale Serve address as browsers send it, port included, such as machine.tailnet.ts.net:8449");
+        }
+
         return errors;
     }
+
+    // Reports the blank entries of an Auth:Tailnet list and returns its entry count. The raw section is read when given,
+    // because the binder drops a null entry rather than keeping it, ignores a single value given beside entries, and
+    // reads every child as an entry, so an object such as {"login": "..."} would become a list.
+    private static int CheckTailnetList(List<string>? bound, IConfiguration? section, string list, List<string> errors)
+    {
+        var name = $"{nameof(GatewayAuthOptions.Tailnet)}:{list}";
+        var entries = section is null
+            ? (bound ?? []).Select((value, index) => (Key: $"{index}", Value: (string?)value, Nested: false)).ToList()
+            : section.GetSection(name).GetChildren().Select(c => (c.Key, c.Value, Nested: c.GetChildren().Any())).ToList();
+
+        // A nested entry is a shape error, which GatewayAuthConfigurationShape reports.
+        foreach (var (key, value, nested) in entries)
+        {
+            if (!nested && string.IsNullOrWhiteSpace(value))
+                errors.Add($"{name}[{key}] is empty; give each entry a value or remove it");
+        }
+
+        if (section is not null && HasValueAndChildren(section.GetSection(name)))
+        {
+            errors.Add($"{name} has both a single value and list entries (for example an Auth__Tailnet__{list} environment " +
+                       $"variable over a list in appsettings.json); keep only the entries, such as Auth__Tailnet__{list}__0");
+        }
+
+        if (entries.Any(e => e.Key.Length == 0 || !e.Key.All(char.IsAsciiDigit)))
+        {
+            errors.Add($"{name} has an entry that is not a list index (0, 1, ...); give it as a list, such as " +
+                       $"Auth__Tailnet__{list}__0");
+        }
+
+        return entries.Count;
+    }
+
+    private static bool HasValueAndChildren(IConfigurationSection section) =>
+        !string.IsNullOrWhiteSpace(section.Value) && section.GetChildren().Any();
 }

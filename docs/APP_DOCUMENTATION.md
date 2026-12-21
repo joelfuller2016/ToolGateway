@@ -606,7 +606,7 @@ from `scope` (space-delimited) or `scp` claims.
 |---------|-------------|
 | `/health/live` | Anonymous |
 | `/mcp` (mapped only when `Mcp:ApiKey` is set) | The `Mcp:ApiKey` bearer, checked first; exempt from the rule below |
-| Everything else (`/api/*`, plugin routes, `/proxy/*`, `/health`, `/openapi`, dashboard) | `gateway.admin`, **or** a direct local caller |
+| Everything else (`/api/*`, plugin routes, `/proxy/*`, `/health`, `/openapi`, dashboard) | `gateway.admin` (an API key, a JWT, or a listed [tailnet user](#tailnet-sign-in) through Tailscale Serve), **or** a direct local caller |
 
 The `Mcp:ApiKey` bearer is not a gateway credential and opens no other route. `/mcp` needs none:
 its own key is checked before gateway authentication runs, and gateway authorization exempts the
@@ -654,11 +654,13 @@ on one of the gateway's ports whose name the certificate covers, such as `https:
 Certificate validation is never turned off.
 
 Proxy logs (`GET /api/proxy/logs`) store `[REDACTED]` in place of `Authorization`,
-`Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`, `Cookie`, and `Set-Cookie` header values.
+`Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`, `Cookie`, and `Set-Cookie` header values, and of
+Tailscale Serve's `Tailscale-User-*` identity headers.
 
-Proxied requests never carry the gateway credential: `/proxy/{name}/…` removes `X-API-Key`, and
-removes `Authorization` when the gateway authenticated with it (a `tgk_` key, or the OAuth token when
-`Auth:Jwt` is configured), before the backend's `DefaultHeaders` are applied. Put a backend's own
+Proxied requests never carry the gateway credential: `/proxy/{name}/…` removes `X-API-Key` and every
+`Tailscale-User-*` identity header, and removes `Authorization` when the gateway authenticated with it
+(a `tgk_` key, or the OAuth token when `Auth:Jwt` is configured), before the backend's
+`DefaultHeaders` are applied. Put a backend's own
 credential in its `DefaultHeaders`; an `Authorization` header sent for the backend alongside
 `X-API-Key`, or by a direct local caller, is forwarded unchanged.
 
@@ -671,17 +673,108 @@ credential in its `DefaultHeaders`; an `Authorization` header sent for the backe
 > ```bash
 > tailscale funnel --bg --set-path /v1 http://127.0.0.1:5234/v1
 > ```
+>
+> The one exception is Tailscale Serve (tailnet only, not Funnel) with tailnet sign-in, below.
+
+### Tailnet sign-in
+
+Off by default. Without it, a browser on the tailnet cannot use the dashboard or API through the
+gateway's Tailscale Serve address: it cannot attach an API key, and Serve connects from loopback
+but keeps the browser's `Host`, so its requests are not direct local callers. Tailnet sign-in uses
+the identity Serve adds instead. Serve puts the signed-in tailnet user's login in
+`Tailscale-User-Login` (replacing any value the client sent), and the gateway signs a listed login
+in as a `gateway.admin` principal named by the login, with the authentication method `tailnet`.
+
+| Setting | Meaning |
+|---------|---------|
+| `Auth:Tailnet:AllowedLogins` | Tailnet login names, such as `user@example.com`, matched ignoring case. Empty, the default, turns tailnet sign-in off. |
+| `Auth:Tailnet:Hosts` | The `Host` of the Serve address as browsers send it, port included, such as `machine.tailnet.ts.net:8449` (a browser leaves out `:443`), matched ignoring case. Required with `AllowedLogins`. |
+
+Both are lists of non-empty strings, checked at startup and on reload like the rest of `Auth`, with
+entries numbered `0`, `1`, …: an object, a named entry, or a single value set over a list (an
+`Auth__Tailnet__AllowedLogins` environment variable over a list in `appsettings.json`, say) is
+rejected rather than read as some other list. Valid changes apply without a restart. A request is signed in only when all of these hold, and is
+otherwise left as it was (unauthenticated, never refused for that reason alone):
+
+1. `AllowedLogins` is set. Not every tailnet user, nor every user a node is shared with, should be
+   an admin.
+2. The peer address is loopback. Serve connects from loopback; any other peer reached the port
+   another way and could send any header.
+3. `Host` equals one of `Hosts`. Other front doors to the same port, such as cloudflared, another
+   proxy, or another Serve or Funnel address, also connect from loopback but send another name. This
+   also defeats DNS rebinding.
+4. No `Cf-Connecting-IP`, `Cf-Ray` or `Cf-Access-Jwt-Assertion` header. Cloudflare forwards headers
+   a client sends, so a request through a Cloudflare tunnel could carry a made-up
+   `Tailscale-User-Login`; Cloudflare adds the first two to every request (the third behind
+   Cloudflare Access), and a client cannot remove them.
+5. No gateway credential: no `X-API-Key` (even an empty one), no bearer gateway key or account worker
+   key, and no bearer token at all when `Auth:Jwt` is set. A key or token is judged on its own, so an
+   invalid one is still rejected and a scoped one is never raised to admin.
+6. The request is not one that a page from another site makes in the background. Serve adds the
+   identity to every request from the user's device, including requests that a page from another
+   site, or another app on the tailnet, makes in the same browser; without this check such a page
+   could act as the user (cross-site request forgery). Such a request is simply not signed in, so it
+   gets 401:
+   - a POST, PUT, PATCH or DELETE when `Sec-Fetch-Site` is `cross-site` or `same-site`, or when it
+     sends an `Origin` that is not one of the Serve origins, `https://` followed by a `Hosts` entry
+     (`null` never is);
+   - a GET or HEAD when `Sec-Fetch-Site` is `cross-site` or `same-site` and it is not a top-level
+     navigation (`Sec-Fetch-Mode: navigate` with `Sec-Fetch-Dest: document`): an image, script,
+     frame or fetch from another page is not signed in, while a link the user clicks on another site
+     still opens the dashboard.
+
+   OPTIONS is not checked, and requests without these headers (scripts and tools) are not affected.
+   The dashboard's own requests are same-origin: its pages are interactive Blazor components with no
+   HTML forms, and its Blazor connection (the negotiate POST, then a WebSocket) comes from the
+   dashboard's own origin.
+7. Exactly one `Tailscale-User-Login`, and it is on the list. Serve sends none for tagged devices
+   and Funnel requests.
+
+An open dashboard page keeps a live connection (a Blazor circuit) with the sign-in it was opened
+with, and its pages call services directly. When `Auth:Tailnet` stops listing that login, tailnet
+sign-in is turned off, or the `Auth` configuration becomes invalid, the connection's auth state
+drops at the change, and its next activity from the browser (an event such as a click, a
+navigation, a JavaScript call, or the acknowledgement of an update the server pushed) is refused,
+which ends the connection. Listing the login again does not reopen it; reloading the page signs in
+again under the current settings.
+
+For the gateway the Heystack hub runs at `127.0.0.1:5203` and publishes with Tailscale Serve at
+`https://toriesdesktop-1.tail85d2f2.ts.net:8449/`, set these in the gateway's environment (add more
+logins as `Auth__Tailnet__AllowedLogins__1` and so on):
+
+```powershell
+$env:Auth__Tailnet__AllowedLogins__0 = "<tailnet login, such as user@example.com>"
+$env:Auth__Tailnet__Hosts__0 = "toriesdesktop-1.tail85d2f2.ts.net:8449"
+```
+
+Limits:
+
+- Any process on the gateway's machine can connect from loopback with these headers, so turn
+  tailnet sign-in on only where local processes are trusted, as with `TrustLoopbackForInternal`.
+  While `TrustLoopbackForInternal` is on, such a process is already a direct local caller; with it
+  off, tailnet sign-in gives local processes admin access again.
+- The rule depends on Tailscale Serve replacing any `Tailscale-User-*` header a client sends,
+  `Tailscale-User-Login` included, and adding none for tagged devices and Funnel requests, as the
+  hub's own tailnet sign-in does. Check this on the deployed host.
+- The checks on GET and HEAD rely on the `Sec-Fetch-*` headers that current browsers send; for a
+  browser that sends none, only the `Origin` check on POST, PUT, PATCH and DELETE applies. A page
+  from another site can also still send the browser to a gateway address as a top-level navigation
+  (a link or a redirect), which is signed in like a link the user clicks. With no CORS policy that
+  page cannot read the result, but a GET that does something still runs, such as
+  `/health/plugins` (whose checks can start processes), a GET through `/proxy`, or a plugin's GET
+  route.
 
 ### Account workers
 
 An account worker ([account-mode.md](account-mode.md)) keeps gateway authentication on. It replaces
-every inherited setting, so it has no API keys, no OAuth settings, and `TrustLoopbackForInternal`
-off: every caller of a worker connects over loopback. Its only credential is its worker key, which
-the account portal sends as `Authorization: Bearer` and which the worker's own middleware checks
-first, together with the worker's route filter. Gateway authentication then accepts the same key,
-which need not start with `tgk_`, as the principal `account-portal` (`account:<account id>`) with
-`gateway.admin`, bounded by that route filter. Like every gateway credential, `/proxy` would never
-forward it, and account workers refuse `/proxy` in any case.
+every inherited setting, so it has no API keys, no OAuth settings, no tailnet sign-in, and
+`TrustLoopbackForInternal` off: every caller of a worker connects over loopback. Its only
+credential is its worker key, which the account portal sends as `Authorization: Bearer` and which
+the worker's own middleware checks first, together with the worker's route filter. Gateway
+authentication then accepts the same key, which need not start with `tgk_`, as the principal
+`account-portal` (`account:<account id>`) with `gateway.admin`, bounded by that route filter. Like
+every gateway credential, `/proxy` would never forward it, and account workers refuse `/proxy` in
+any case.
 
 ### Minting an API key
 

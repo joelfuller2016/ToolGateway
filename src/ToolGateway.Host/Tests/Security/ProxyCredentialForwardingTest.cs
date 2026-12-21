@@ -140,6 +140,26 @@ public sealed class ProxyCredentialForwardingTest : IPluginTest<ProxyGatewayMark
             }
         }
 
+        // 11. Tailscale Serve's identity headers never reach a backend, in any letter case, with or without a gateway
+        //     credential and whatever the backend's defaults, while Serve's other headers are forwarded.
+        (string Name, string Value)[] serveIdentity =
+        [
+            ("Tailscale-User-Login", "alice@example.com"), ("Tailscale-User-Name", "Alice Example"),
+            ("Tailscale-User-Profile-Pic", "https://example.com/alice.png"), ("tailscale-user-anything", "x"),
+            ("Tailscale-Headers-Info", "https://tailscale.com/s/serve-headers")
+        ];
+        foreach (var filter in new[] { apiKeysOnly, withJwt })
+        {
+            foreach (var extra in new (string Name, string Value)[][] { [], [("X-API-Key", gatewayKey)] })
+            {
+                outgoing = await TransformAsync(filter, backendDefaults, ct, [.. serveIdentity, .. extra]);
+                var leaked = outgoing.Headers.NonValidated.Select(h => h.Key)
+                    .Where(n => n.StartsWith("Tailscale-User-", StringComparison.OrdinalIgnoreCase)).ToList();
+                Check(leaked.Count == 0, $"Tailscale identity headers reached the backend (jwtEnabled={filter.JwtEnabled}, gateway key={extra.Length > 0}): {string.Join(", ", leaked)}");
+                Check(Header(outgoing, "Tailscale-Headers-Info") is not null, $"Serve's other headers were not forwarded (jwtEnabled={filter.JwtEnabled})");
+            }
+        }
+
         sw.Stop();
         return new TestResult(errors.Count == 0, TestName, PluginName, Category,
             errors.Count == 0 ? "Proxied requests drop the gateway credential, apply backend defaults, and keep upstream credentials" : $"{errors.Count} check(s) failed",

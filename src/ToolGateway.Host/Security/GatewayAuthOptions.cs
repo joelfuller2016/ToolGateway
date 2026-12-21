@@ -11,6 +11,7 @@ namespace ToolGateway.Host.Security;
 ///   <c>dotnet run -- generate-api-key</c>.</item>
 ///   <item>OAuth 2.0 / OIDC access tokens (JWT) from the configured <see cref="JwtOptions.Authority"/>.</item>
 /// </list>
+/// A request with neither can be signed in as a tailnet user through Tailscale Serve when <see cref="Tailnet"/> allows it.
 /// </remarks>
 public sealed class GatewayAuthOptions
 {
@@ -51,6 +52,31 @@ public sealed class GatewayAuthOptions
     /// listener, then an HTTP wildcard listener, then an HTTPS wildcard listener.
     /// </summary>
     public string? SelfCallBaseAddress { get; set; }
+
+    /// <summary>
+    /// Optional sign-in of tailnet users who reach the gateway through Tailscale Serve. Off unless
+    /// <see cref="TailnetOptions.AllowedLogins"/> is set; see <see cref="TailnetIdentity"/> for the rule.
+    /// </summary>
+    public TailnetOptions? Tailnet { get; set; }
+}
+
+/// <summary>
+/// Tailnet sign-in: a request that Tailscale Serve forwards with a listed tailnet user's identity is that user, with
+/// the <see cref="GatewayScopes.Admin"/> scope (<see cref="TailnetIdentity"/>).
+/// </summary>
+public sealed class TailnetOptions
+{
+    /// <summary>
+    /// Tailnet login names (the <c>Tailscale-User-Login</c> value, such as <c>user@example.com</c>), matched ignoring
+    /// case. Empty, the default, turns tailnet sign-in off.
+    /// </summary>
+    public List<string> AllowedLogins { get; set; } = [];
+
+    /// <summary>
+    /// The exact <c>Host</c> values of the gateway's Tailscale Serve address as browsers send them, port included
+    /// (for example <c>machine.tailnet.ts.net:8449</c>), matched ignoring case. Required with <see cref="AllowedLogins"/>.
+    /// </summary>
+    public List<string> Hosts { get; set; } = [];
 }
 
 /// <summary>
