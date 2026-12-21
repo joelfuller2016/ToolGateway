@@ -9,10 +9,10 @@ namespace ToolGateway.Host.Tests;
 /// <summary>
 /// Checks that <see cref="DataLocation.Resolve"/> stops startup, rather than keep the database somewhere else, for every
 /// setting it cannot use: a <c>Database:Path</c> that is empty (a JSON null included), whitespace, relative,
-/// drive-relative, malformed, a list or an object, or that names a folder; another key under <c>Database</c>, or one
-/// value for the whole section; and a <c>HEYSTACK_DATA_DIR</c> that is relative, malformed or names a file. Each error
-/// names the setting without repeating its value, and a refused setting creates nothing. When the host ignored both
-/// settings, none of these stopped startup.
+/// drive-relative, malformed (a control character on every platform), a list or an object, or that names a folder;
+/// another key under <c>Database</c>, or one value for the whole section; and a <c>HEYSTACK_DATA_DIR</c> that is
+/// relative, malformed or names a file. Each error names the setting without repeating its value, and a refused setting
+/// creates nothing. When the host ignored both settings, none of these stopped startup.
 /// </summary>
 public sealed class DataLocationValidationTest : IPluginTest<ProxyGatewayMarker>
 {
@@ -44,7 +44,10 @@ public sealed class DataLocationValidationTest : IPluginTest<ProxyGatewayMarker>
                 ("Database:Path an empty list", Json("""{"Database":{"Path":[]}}"""), null, "Database:Path is set but empty"),
                 ("Database:Path whitespace", WithPath(" \t "), null, "Database:Path is set but empty"),
                 ("Database:Path relative", WithPath(Path.Combine("data", $"{Marker}.db")), null, "Database:Path must be an absolute file path"),
-                ("Database:Path with a newline", WithPath(Path.Combine(root, $"{Marker}.db") + "\n"), null, "Database:Path is not a valid file path"),
+                ("Database:Path with a newline", WithPath(Path.Combine(root, $"{Marker}.db") + "\n"), null, "Database:Path is not a valid file path: it contains a control character"),
+                // Control characters that Windows file names can hold are refused as well, on every platform.
+                ("Database:Path with a DEL character", WithPath(Path.Combine(root, $"{Marker}\u007f.db")), null, "Database:Path is not a valid file path: it contains a control character"),
+                ("Database:Path with a next-line character", WithPath(Path.Combine(root, $"{Marker}.db\u0085")), null, "Database:Path is not a valid file path: it contains a control character"),
                 ("Database:Path ending in a separator", WithPath(Path.Combine(root, $"{Marker}-new") + sep), null, "Database:Path must name the database file, not a folder"),
                 ("Database:Path ending in ..", WithPath(Path.Combine(root, $"{Marker}-new", "..")), null, "Database:Path must name the database file, not a folder"),
                 ("Database:Path naming an existing folder", WithPath(existingFolder), null, "Database:Path names a folder"),
@@ -55,7 +58,8 @@ public sealed class DataLocationValidationTest : IPluginTest<ProxyGatewayMarker>
                 ("another key beside a valid Database:Path", DatabaseJson(new { Path = Path.Combine(root, "ok.db"), File = Marker }), null, "Database:File is not a setting"),
                 ("HEYSTACK_DATA_DIR relative", Empty(), Path.Combine("data", Marker), "HEYSTACK_DATA_DIR must be an absolute folder path"),
                 ("HEYSTACK_DATA_DIR whitespace", Empty(), "   ", "HEYSTACK_DATA_DIR must be an absolute folder path"),
-                ("HEYSTACK_DATA_DIR with a control character", Empty(), Path.Combine(root, $"{Marker}\u0001"), "HEYSTACK_DATA_DIR is not a valid folder path"),
+                ("HEYSTACK_DATA_DIR with a control character", Empty(), Path.Combine(root, $"{Marker}\u0001"), "HEYSTACK_DATA_DIR is not a valid folder path: it contains a control character"),
+                ("HEYSTACK_DATA_DIR with a C1 control character", Empty(), Path.Combine(root, $"{Marker}\u009b"), "HEYSTACK_DATA_DIR is not a valid folder path: it contains a control character"),
                 ("HEYSTACK_DATA_DIR naming a file", Empty(), existingFile, "HEYSTACK_DATA_DIR names a file")
             };
             if (OperatingSystem.IsWindows())

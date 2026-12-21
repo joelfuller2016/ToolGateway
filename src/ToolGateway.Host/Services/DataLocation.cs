@@ -166,8 +166,11 @@ public sealed record DataLocation(string DatabasePath, DataLocationSource Source
     // characters such as '|', ':' and '*' in place, so each name in the path is checked as well.
     private static string? PathProblem(string value, string kind, string example)
     {
+        // Before the platform's own rules: Linux and macOS refuse only NUL, so a trailing newline would name another file.
+        if (value.Any(char.IsControl))
+            return $"is not a valid {kind} path: it contains a control character.";
         if (value.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
-            return $"is not a valid {kind} path: it contains a control character or another character that paths cannot hold.";
+            return $"is not a valid {kind} path: it contains a character that paths cannot hold.";
         if (!Path.IsPathFullyQualified(value))
             return $"must be an absolute {kind} path, such as {example}. A relative path would depend on the folder the host starts in.";
 
