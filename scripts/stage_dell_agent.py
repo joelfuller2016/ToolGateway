@@ -31,6 +31,10 @@ def candidate_port(port):
 def candidate_config(template, runtime, client_key, port=5235):
     """Return the staged settings, which hold no credentials and are hashed with the release."""
     config = copy.deepcopy(template)
+    # The candidate's database stays in runtime/, so no Database setting is staged in any key form (a ':' inside a
+    # property name also nests, and keys ignore case); the launcher pins the path and refuses a staged one.
+    for key in [key for key in config if key.split(":")[0].lower() == "database"]:
+        del config[key]
     config["Urls"] = f"http://127.0.0.1:{port}"
     config["Auth"] = {"Enabled": True, "TrustLoopbackForInternal": False,
                       "ApiKeys": [{"Name": "dell-agent-client", "Enabled": True,

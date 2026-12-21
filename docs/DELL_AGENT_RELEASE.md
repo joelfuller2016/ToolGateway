@@ -66,9 +66,11 @@ an `appsettings.*.json` file, which the host would layer over the staged setting
 listener is the hashed `Urls` value, which must be on `http://127.0.0.1` and a port
 staging allows (1024-65535, none of 3000, 5123, 5234, 8080 or 11434); `release.json`
 may only repeat it. The staged configuration may define no Kestrel settings in any key
-form, because Kestrel endpoints replace `--urls`.
+form, because Kestrel endpoints replace `--urls`, and no `Database` settings, which
+staging drops from the template.
 As defense in depth, the launch also passes the isolation settings as command-line
 configuration, which outranks every file and environment variable: the listener,
+`Database:Path` set to `runtime\toolgateway.db`,
 `Enabled` of each staged plugin (only ToolAgent on), each plugin's own start switch
 (`DaemonAutoStart` for OpenCli and JobSpy, `AutoStart` for FlareSolverr,
 `ContainerAutoStart` for JobOps and RxResume; only switches a plugin has, because
