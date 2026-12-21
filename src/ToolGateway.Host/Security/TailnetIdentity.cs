@@ -15,6 +15,9 @@ internal static class TailnetIdentity
     /// <summary>Login name of the signed-in tailnet user, added by Tailscale Serve.</summary>
     public const string LoginHeader = "Tailscale-User-Login";
 
+    // Tailscale Serve's identity headers: Tailscale-User-Login, -Name, -Profile-Pic.
+    private const string UserHeaderPrefix = "Tailscale-User-";
+
     /// <summary>
     /// Authentication method of a tailnet principal: its identity's authentication type and its
     /// <see cref="ClaimTypes.AuthenticationMethod"/> claim.
@@ -77,6 +80,12 @@ internal static class TailnetIdentity
 
         return options.AllowedLogins.Any(a => Same(a, login)) ? login : null;
     }
+
+    /// <summary>
+    /// True for a Tailscale Serve identity header (<c>Tailscale-User-Login</c>, <c>-Name</c>, <c>-Profile-Pic</c> or any
+    /// other <c>Tailscale-User-*</c>), which the proxy never forwards and its logs never keep.
+    /// </summary>
+    public static bool IsUserHeader(string name) => name.StartsWith(UserHeaderPrefix, StringComparison.OrdinalIgnoreCase);
 
     // Configured values are matched without surrounding whitespace, ignoring case.
     private static bool Same(string? configured, string value) =>

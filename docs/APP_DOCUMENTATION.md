@@ -608,11 +608,13 @@ on one of the gateway's ports whose name the certificate covers, such as `https:
 Certificate validation is never turned off.
 
 Proxy logs (`GET /api/proxy/logs`) store `[REDACTED]` in place of `Authorization`,
-`Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`, `Cookie`, and `Set-Cookie` header values.
+`Proxy-Authorization`, `X-API-Key`, `X-Auth-Token`, `Cookie`, and `Set-Cookie` header values, and of
+Tailscale Serve's `Tailscale-User-*` identity headers.
 
-Proxied requests never carry the gateway credential: `/proxy/{name}/…` removes `X-API-Key`, and
-removes `Authorization` when the gateway authenticated with it (a `tgk_` key, or the OAuth token when
-`Auth:Jwt` is configured), before the backend's `DefaultHeaders` are applied. Put a backend's own
+Proxied requests never carry the gateway credential: `/proxy/{name}/…` removes `X-API-Key` and every
+`Tailscale-User-*` identity header, and removes `Authorization` when the gateway authenticated with it
+(a `tgk_` key, or the OAuth token when `Auth:Jwt` is configured), before the backend's
+`DefaultHeaders` are applied. Put a backend's own
 credential in its `DefaultHeaders`; an `Authorization` header sent for the backend alongside
 `X-API-Key`, or by a direct local caller, is forwarded unchanged.
 

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using ToolGateway.Host.Security;
 
 namespace ToolGateway.Host.Services;
 
@@ -188,8 +189,9 @@ public sealed class ProxyLoggingMiddleware
     }
 
     /// <summary>
-    /// Copies headers for logging, replacing the values of <see cref="SensitiveHeaders"/> with
-    /// <see cref="RedactedValue"/> so credentials are never retained.
+    /// Copies headers for logging, replacing the values of <see cref="SensitiveHeaders"/> and of Tailscale Serve's
+    /// <c>Tailscale-User-*</c> identity headers with <see cref="RedactedValue"/> so credentials and tailnet identities are
+    /// never retained.
     /// </summary>
     internal static Dictionary<string, string> CaptureHeaders(IHeaderDictionary headers)
     {
@@ -198,7 +200,7 @@ public sealed class ProxyLoggingMiddleware
         var captured = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var header in headers)
         {
-            captured[header.Key] = SensitiveHeaders.Contains(header.Key)
+            captured[header.Key] = SensitiveHeaders.Contains(header.Key) || TailnetIdentity.IsUserHeader(header.Key)
                 ? RedactedValue
                 : header.Value.ToString();
         }

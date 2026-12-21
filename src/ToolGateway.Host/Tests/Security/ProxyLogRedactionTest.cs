@@ -36,13 +36,18 @@ public sealed class ProxyLogRedactionTest : IPluginTest<ProxyGatewayMarker>
             ["Cookie"] = "session=abc123",
             ["Set-Cookie"] = "session=abc123; HttpOnly",
             ["X-Auth-Token"] = "legacy-token",
+            ["Tailscale-User-Login"] = "alice@example.com",
+            ["Tailscale-User-Name"] = "Alice Example",
+            ["Tailscale-User-Profile-Pic"] = "https://example.com/alice.png",
+            ["tailscale-user-anything"] = "alice-other",
             ["Accept"] = "application/json",
             ["X-Trace-Id"] = "trace-42"
         };
 
         var captured = ProxyLoggingMiddleware.CaptureHeaders(headers);
 
-        foreach (var name in new[] { "Authorization", "X-API-Key", "Proxy-Authorization", "Cookie", "Set-Cookie", "X-Auth-Token" })
+        foreach (var name in new[] { "Authorization", "X-API-Key", "Proxy-Authorization", "Cookie", "Set-Cookie", "X-Auth-Token",
+                     "Tailscale-User-Login", "Tailscale-User-Name", "Tailscale-User-Profile-Pic", "tailscale-user-anything" })
         {
             Check(captured.TryGetValue(name, out var value) && value == ProxyLoggingMiddleware.RedactedValue,
                 $"{name} was not redacted (got '{(captured.TryGetValue(name, out var v) ? v : "<missing>")}')");
@@ -55,6 +60,7 @@ public sealed class ProxyLogRedactionTest : IPluginTest<ProxyGatewayMarker>
         var serialized = JsonSerializer.Serialize(captured);
         Check(!serialized.Contains(key, StringComparison.Ordinal), "Raw API key appears in captured headers");
         Check(!serialized.Contains("abc123", StringComparison.Ordinal), "Cookie value appears in captured headers");
+        Check(!serialized.Contains("alice", StringComparison.OrdinalIgnoreCase), "A tailnet identity appears in captured headers");
 
         sw.Stop();
         return Task.FromResult(new TestResult(errors.Count == 0, TestName, PluginName, Category,
